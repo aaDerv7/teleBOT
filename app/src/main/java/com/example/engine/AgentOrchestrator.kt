@@ -125,7 +125,7 @@ class AgentOrchestrator(
     val analystDispatcherJob = scope.launch {
       for (candidate in scoutQueue) {
         if (!isActive) break
-        dispatchScoutToAnalyst(candidate)
+        dispatchScoutToAnalyst(candidate, _currentConfig.value)
       }
     }
 
@@ -258,13 +258,14 @@ class AgentOrchestrator(
       "Queued ${signal.symbol} for native security + market analysis",
       signal.contractAddress
     )
-    scoutQueue.trySend(signal).onFailure {
+    val queued = scoutQueue.trySend(signal)
+    if (queued.isFailure) {
       repository.addLog(AgentType.ANALYST, LogLevel.WARN, "Analyst queue full; candidate not submitted", signal.contractAddress)
     }
   }
 
 
-  private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal) {
+  private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
       "Analyzing ${candidate.symbol} • RugCheck + DexScreener parallel", candidate.contractAddress)
 
