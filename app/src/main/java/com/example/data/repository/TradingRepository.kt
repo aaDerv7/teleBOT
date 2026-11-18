@@ -40,12 +40,23 @@ class TradingRepository(private val database: AppDatabase) {
 
   suspend fun ensureInitialized(solPriceUsd: Double = 144.78) {
     database.withTransaction {
-      if (walletDao.getWalletOnce("paper") == null) {
-        val paper = defaultWallet(isPaper = true)
-        walletDao.upsert(paper)
-        if (snapshotDao.countForMode(isPaper = true) == 0) {
-          seedInitialSnapshots(isPaper = true, initialSol = paper.solBalance, solPriceUsd = solPriceUsd)
-        }
+      val existingPaper = walletDao.getWalletOnce("paper")
+      if (existingPaper == null) {
+        walletDao.upsert(defaultWallet(isPaper = true))
+      } else if (kotlin.math.abs(existingPaper.initialSolBalance - 14.85) < 0.000001) {
+        // One-time migration from the old demo wallet to a $10 USD paper account.
+        val initialSol = 10.0 / solPriceUsd.coerceAtLeast(0.000001)
+        walletDao.upsert(existingPaper.copy(
+          solBalance = initialSol,
+          initialSolBalance = initialSol,
+          realizedPnlSol = 0.0,
+          updatedAtMillis = System.currentTimeMillis()
+        ))
+        snapshotDao.deleteAllForMode(isPaper = true)
+      }
+      if (snapshotDao.countForMode(isPaper = true) == 0) {
+        val paper = walletDao.getWalletOnce("paper") ?: defaultWallet(isPaper = true)
+        seedInitialSnapshots(isPaper = true, initialSol = paper.solBalance, solPriceUsd = solPriceUsd)
       }
       if (walletDao.getWalletOnce("live") == null) {
         val live = defaultWallet(isPaper = false)
@@ -94,7 +105,9 @@ class TradingRepository(private val database: AppDatabase) {
           )
         )
       }
-      val resetWallet = defaultWallet(isPaper = true)
+      val baseWallet = defaultWallet(isPaper = true)
+      val resetSol = 10.0 / solPriceUsd.coerceAtLeast(0.000001)
+      val resetWallet = baseWallet.copy(solBalance = resetSol, initialSolBalance = resetSol)
       walletDao.upsert(resetWallet)
       snapshotDao.deleteAllForMode(isPaper = true)
       seedInitialSnapshots(isPaper = true, initialSol = resetWallet.solBalance, solPriceUsd = solPriceUsd)
@@ -102,7 +115,7 @@ class TradingRepository(private val database: AppDatabase) {
     addLog(
       agent = AgentType.BANK,
       level = LogLevel.INFO,
-      message = "Paper account reset to 14.85 SOL ($${String.format("%.2f", 14.85 * solPriceUsd)})"
+      message = "Paper account reset to $10.00 USD"
     )
   }
 
@@ -331,7 +344,7 @@ class TradingRepository(private val database: AppDatabase) {
   private fun walletId(isPaper: Boolean): String = if (isPaper) "paper" else "live"
 
   private fun defaultWallet(isPaper: Boolean): WalletBalanceEntity {
-    val initialSol = if (isPaper) 14.85 else 0.0
+    val initialSol = if (isPaper) 10.0 / 144.78 else 0.0
     return WalletBalanceEntity(
       id = walletId(isPaper),
       solBalance = initialSol,
