@@ -44,7 +44,7 @@ class TelegramClientManager(private val context: Context) :
 
   companion object {
     private const val TAG = "TelegramClientManager"
-    val CORE_BOTS = listOf("@DefinedBot", "@RickBurpBot", "@solana_trojanbot")
+    val CORE_BOTS = listOf("@gmgnsignals", "@RickBurpBot", "@solana_trojanbot")
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
