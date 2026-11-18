@@ -162,7 +162,7 @@ fun SettingsScreen(
             label = "Source Bot / Channel",
             value = sourceBot,
             onValueChange = { sourceBot = it },
-            placeholder = "@DefinedBot"
+            placeholder = "@gmgnsignals"
           )
         }
       }
