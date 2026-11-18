@@ -1,0 +1,172 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.engine.AnalystAuditRecord
+import com.example.engine.AnalystDecision
+import com.example.ui.components.TerminalCard
+import com.example.ui.theme.AnalystTint
+import com.example.ui.theme.LossRed
+import com.example.ui.theme.ProfitGreen
+import com.example.ui.theme.TerminalBackground
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun AnalystScreen(
+  audits: List<AnalystAuditRecord>,
+  modifier: Modifier = Modifier
+) {
+  val formatter = SimpleDateFormat("HH:mm:ss", Locale.US)
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .background(TerminalBackground)
+      .padding(horizontal = 16.dp, vertical = 14.dp)
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+      Column {
+        Text("NATIVE ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+        Text("RugCheck + DexScreener • parallel audit", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+      }
+      Surface(
+        color = TerminalSurface,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, TerminalBorder)
+      ) {
+        Text(
+          "${audits.size} / 50",
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+          color = AnalystTint,
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.Bold
+        )
+      }
+    }
+    Spacer(Modifier.height(12.dp))
+    if (audits.isEmpty()) {
+      Surface(
+        color = TerminalSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, TerminalBorder),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("Belum ada hasil audit", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+          Text("Saat PumpPortal mendeteksi token migrasi, hasil RugCheck dan DexScreener akan muncul di sini.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+      }
+    } else {
+      LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        items(audits, key = { it.mint }) { audit ->
+          AnalystAuditCard(audit = audit, timeLabel = formatter.format(Date(audit.checkedAtMillis)))
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
+  val decisionColor = when (audit.decision) {
+    AnalystDecision.PASS -> ProfitGreen
+    AnalystDecision.REJECTED -> LossRed
+    AnalystDecision.PENDING -> WarningAmber
+  }
+  TerminalCard {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("${audit.symbol} • ${audit.pool}", color = TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+          Text("${audit.mint.take(8)}…${audit.mint.takeLast(6)} • $timeLabel", color = TextMuted, style = MaterialTheme.typography.labelSmall)
+        }
+        Surface(color = decisionColor.copy(alpha = 0.13f), shape = RoundedCornerShape(7.dp)) {
+          Text(
+            when (audit.decision) {
+              AnalystDecision.PASS -> "LOLOS"
+              AnalystDecision.REJECTED -> "DITOLAK"
+              AnalystDecision.PENDING -> "PENDING"
+            },
+            color = decisionColor,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold
+          )
+        }
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("RugCheck", audit.riskLevel)
+        Metric("Score", audit.riskScore?.let { String.format(Locale.US, "%.0f", it) } ?: "—")
+        Metric("Top 10", audit.top10HoldersPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Dev", audit.devHoldingPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
+        Metric("Insider", audit.insiderPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
+        Metric("Liquidity", audit.liquidityUsd?.let { "$${compact(it)}" } ?: "—")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Market Cap / FDV", audit.marketCapUsd?.let { "$${compact(it)}" } ?: "—")
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        audit.reasons.forEach { reason ->
+          Text("• $reason", color = if (audit.decision == AnalystDecision.REJECTED) LossRed else TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun Metric(label: String, value: String) {
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Text(label, color = TextMuted, style = MaterialTheme.typography.labelSmall)
+    Text(value, color = TextPrimary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+  }
+}
+
+private fun compact(value: Double): String = when {
+  value >= 1_000_000 -> String.format(Locale.US, "%.2fM", value / 1_000_000)
+  value >= 1_000 -> String.format(Locale.US, "%.1fK", value / 1_000)
+  else -> String.format(Locale.US, "%.0f", value)
+}
