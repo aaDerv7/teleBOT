@@ -72,7 +72,6 @@ fun SettingsScreen(
   // Local form states synchronized when DataStore updates
   var minLiq by remember { mutableStateOf(config.minLiquidityUsd.toInt().toString()) }
   var maxMc by remember { mutableStateOf(config.maxMarketCapUsd.toInt().toString()) }
-  var sourceBot by remember { mutableStateOf(config.sourceBotUsername) }
 
   var maxTop10 by remember { mutableStateOf(config.maxTop10HoldersPct.toString()) }
   var maxDev by remember { mutableStateOf(config.maxDevHoldingPct.toString()) }
@@ -98,7 +97,6 @@ fun SettingsScreen(
   LaunchedEffect(config) {
     minLiq = config.minLiquidityUsd.toInt().toString()
     maxMc = config.maxMarketCapUsd.toInt().toString()
-    sourceBot = config.sourceBotUsername
     maxTop10 = config.maxTop10HoldersPct.toString()
     maxDev = config.maxDevHoldingPct.toString()
     maxBundle = config.maxInsiderBundlePct.toString()
@@ -158,11 +156,10 @@ fun SettingsScreen(
               modifier = Modifier.weight(1f)
             )
           }
-          TerminalTextField(
-            label = "Source Bot / Channel",
-            value = sourceBot,
-            onValueChange = { sourceBot = it },
-            placeholder = "@gmgnsignals"
+          Text(
+            text = "Source: PumpPortal WebSocket • migration events",
+            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall
           )
         }
       }
@@ -340,7 +337,6 @@ fun SettingsScreen(
               val next = config.copy(
                 minLiquidityUsd = minLiq.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.minLiquidityUsd,
                 maxMarketCapUsd = maxMc.toDoubleOrNull()?.coerceAtLeast(100.0) ?: config.maxMarketCapUsd,
-                sourceBotUsername = sourceBot.ifBlank { "@DefinedBot" },
                 maxTop10HoldersPct = maxTop10.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxTop10HoldersPct,
                 maxDevHoldingPct = maxDev.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.maxDevHoldingPct,
                 maxInsiderBundlePct = maxBundle.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.maxInsiderBundlePct,
