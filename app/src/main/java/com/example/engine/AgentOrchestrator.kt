@@ -15,7 +15,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,9 +49,7 @@ class AgentOrchestrator(
   private val pumpPortal: PumpPortalWebSocketClient
 ) {
   companion object {
-    const val RICK_BOT = "@RickBurpBot"
     const val TROJAN_BOT = "@solana_trojanbot"
-    private const val SCOUT_RATE_LIMIT_MS = 3_000L
     private const val RISK_POLL_INTERVAL_MS = 15_000L
     private const val SEEN_CA_TTL_MS = 30L * 60L * 1000L
   }
@@ -62,9 +62,11 @@ class AgentOrchestrator(
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
   private val scoutQueue = Channel<NewPairSignal>(capacity = 64)
+  private val nativeAnalyst = NativeAnalystClient()
+  private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
+  val analystAudits: StateFlow<List<AnalystAuditRecord>> = _analystAudits.asStateFlow()
   private val seenContracts = ConcurrentHashMap<String, Long>()
-  private val pendingAudits = ConcurrentHashMap<String, NewPairSignal>()
-  private val pendingLiveBuys = ConcurrentHashMap<String, RickAuditReport>()
+  private val pendingLiveBuys = ConcurrentHashMap<String, AnalystAuditRecord>()
 
   private var pipelineJobs: List<Job> = emptyList()
 
@@ -95,7 +97,7 @@ class AgentOrchestrator(
       sniperStatus = AgentStatus.ARMED,
       riskStatus = AgentStatus.WATCHING,
       bankStatus = AgentStatus.READY,
-      pendingAudits = pendingAudits.size
+      pendingAudits = 0
     )
 
     val configListenerJob = scope.launch {
@@ -120,11 +122,10 @@ class AgentOrchestrator(
       }
     }
 
-    val scoutDispatcherJob = scope.launch {
+    val analystDispatcherJob = scope.launch {
       for (candidate in scoutQueue) {
         if (!isActive) break
-        dispatchScoutToRick(candidate)
-        delay(SCOUT_RATE_LIMIT_MS)
+        dispatchScoutToAnalyst(candidate)
       }
     }
 
@@ -135,7 +136,7 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, messageRouterJob, pumpPortalJob, scoutDispatcherJob, riskPollJob)
+    pipelineJobs = listOf(configListenerJob, messageRouterJob, pumpPortalJob, analystDispatcherJob, riskPollJob)
   }
 
   fun stop() {
@@ -191,22 +192,10 @@ class AgentOrchestrator(
   private suspend fun handleIncomingMessage(msg: IncomingTelegramMessage) {
     val config = _currentConfig.value
     val senderLower = msg.senderUsername.lowercase(Locale.US)
-    when {
-      senderLower.contains("rickburpbot") || senderLower == RICK_BOT.lowercase(Locale.US) -> {
-        handleRickReply(msg.text, config)
-      }
-      senderLower.contains("solana_trojanbot") || senderLower == TROJAN_BOT.lowercase(Locale.US) -> {
-        handleTrojanReply(msg.text, config)
-      }
-      else -> {
-        // Fallback detection if chatId wasn't mapped yet via SearchPublicChat
-        val ca = BotMessageParser.extractContractAddress(msg.text)
-        if (ca != null && pendingAudits.containsKey(ca)) {
-          handleRickReply(msg.text, config)
-        } else if (BotMessageParser.parseTrojanMessage(msg.text) != null) {
-          handleTrojanReply(msg.text, config)
-        }
-      }
+    if (senderLower.contains("solana_trojanbot") || senderLower == TROJAN_BOT.lowercase(Locale.US)) {
+      handleTrojanReply(msg.text, config)
+    } else if (BotMessageParser.parseTrojanMessage(msg.text) != null) {
+      handleTrojanReply(msg.text, config)
     }
   }
 
@@ -214,23 +203,19 @@ class AgentOrchestrator(
     migration: PumpPortalMigration,
     config: AgentConfig
   ) {
-    val dex = pumpPortal.fetchDexMetadata(migration.mint)
     val pool = when {
       migration.pool.contains("raydium", true) -> "Raydium"
       migration.pool.contains("pump", true) -> "PumpSwap"
-      dex?.pool?.equals("Raydium", true) == true -> "Raydium"
-      dex?.pool?.equals("PumpSwap", true) == true -> "PumpSwap"
       else -> migration.pool
     }
-    val symbol = dex?.symbol?.takeIf { it.isNotBlank() }
-      ?: migration.cachedSymbol?.takeIf { it.isNotBlank() }
+    val symbol = migration.cachedSymbol?.takeIf { it.isNotBlank() }
       ?: migration.cachedName?.takeIf { it.isNotBlank() }
       ?: migration.mint.take(4)
     val signal = NewPairSignal(
       contractAddress = migration.mint,
       symbol = symbol.uppercase(Locale.US),
-      liquidityUsd = dex?.liquidityUsd ?: 0.0,
-      marketCapUsd = dex?.marketCapUsd ?: 0.0,
+      liquidityUsd = 0.0,
+      marketCapUsd = 0.0,
       pool = pool
     )
     repository.addLog(
@@ -268,136 +253,87 @@ class AgentOrchestrator(
       return
     }
 
-    if (signal.liquidityUsd > 0.0 && signal.liquidityUsd < config.minLiquidityUsd) {
-      repository.addLog(
-        AgentType.SCOUT,
-        LogLevel.INFO,
-        "Skipped $${signal.symbol}: Liq $${formatCompact(signal.liquidityUsd)} < min $${formatCompact(config.minLiquidityUsd)}",
-        signal.contractAddress
-      )
-      return
-    }
-
-    if (signal.marketCapUsd > 0.0 && signal.marketCapUsd > config.maxMarketCapUsd) {
-      repository.addLog(
-        AgentType.SCOUT,
-        LogLevel.INFO,
-        "Skipped $${signal.symbol}: MC $${formatCompact(signal.marketCapUsd)} > max $${formatCompact(config.maxMarketCapUsd)}",
-        signal.contractAddress
-      )
-      return
-    }
-
     repository.addLog(
-      AgentType.SCOUT,
-      LogLevel.PASS,
-      "Queued $${signal.symbol} (${signal.pool}) • Liq $${formatCompact(signal.liquidityUsd)} • MC $${formatCompact(signal.marketCapUsd)}",
+      AgentType.SCOUT, LogLevel.INFO,
+      "Queued ${signal.symbol} for native security + market analysis",
       signal.contractAddress
     )
-    scoutQueue.trySend(signal)
-  }
-
-  private suspend fun dispatchScoutToRick(candidate: NewPairSignal) {
-    if (telegramGateway.authState.value != TelegramAuthState.Ready) {
-      repository.addLog(
-        AgentType.SCOUT,
-        LogLevel.WARN,
-        "Skipped Rick audit for $${candidate.symbol}: Telegram not connected",
-        candidate.contractAddress
-      )
-      return
-    }
-
-    pendingAudits[candidate.contractAddress] = candidate
-    _status.value = _status.value.copy(pendingAudits = pendingAudits.size)
-
-    val result = telegramGateway.sendMessageToBot(RICK_BOT, candidate.contractAddress)
-    if (result.isSuccess) {
-      repository.addLog(
-        AgentType.SCOUT,
-        LogLevel.INFO,
-        "Sent $${candidate.symbol} CA to $RICK_BOT (3s rate limit)",
-        candidate.contractAddress
-      )
-    } else {
-      pendingAudits.remove(candidate.contractAddress)
-      _status.value = _status.value.copy(pendingAudits = pendingAudits.size)
-      repository.addLog(
-        AgentType.SCOUT,
-        LogLevel.ERROR,
-        "Failed sending CA to $RICK_BOT: ${result.exceptionOrNull()?.message}",
-        candidate.contractAddress
-      )
+    scoutQueue.trySend(signal).onFailure {
+      repository.addLog(AgentType.ANALYST, LogLevel.WARN, "Analyst queue full; candidate not submitted", signal.contractAddress)
     }
   }
 
-  private suspend fun handleRickReply(text: String, config: AgentConfig) {
-    val report = BotMessageParser.parseRickAuditReport(text) ?: return
 
-    report.solPriceUsd?.let { solPrice ->
-      preferences.updateSolPriceUsd(solPrice)
-    }
+  private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal) {
+    repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+      "Analyzing ${candidate.symbol} • RugCheck + DexScreener parallel", candidate.contractAddress)
 
-    // 1. Check if this is a Risk price update for an active position
-    val activePos = repository.findActiveByContract(report.contractAddress, isPaper = !config.isLiveMode)
-    if (activePos != null) {
-      evaluateRiskOnRickUpdate(activePos, report, config)
-      return
+    val (rug, firstDex) = coroutineScope {
+      val security = async { runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull() }
+      val market = async { runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull() }
+      security.await() to market.await()
     }
+    var dex = firstDex
+    if (dex == null) { delay(1_500L); dex = nativeAnalyst.fetchDexMarket(candidate.contractAddress) }
+    if (dex == null) { delay(2_500L); dex = nativeAnalyst.fetchDexMarket(candidate.contractAddress) }
 
-    // 2. Otherwise evaluate as an Analyst audit
-    val candidate = pendingAudits.remove(report.contractAddress)
-    _status.value = _status.value.copy(pendingAudits = pendingAudits.size)
-    if (candidate == null && !_status.value.isRunning) return
+    val reasons = mutableListOf<String>()
+    val riskLevel = rug?.riskLevel ?: "Unavailable"
+    val symbol = dex?.symbol?.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
+    val liquidity = dex?.liquidityUsd
+    val marketCap = dex?.marketCapUsd
+    if (rug == null) reasons += "RugCheck report unavailable"
+    if (dex == null) reasons += "DexScreener pair not indexed"
 
-    val failures = mutableListOf<String>()
-    if (report.marketCapUsd > config.maxMarketCapUsd) {
-      failures += "MC $${formatCompact(report.marketCapUsd)} > $${formatCompact(config.maxMarketCapUsd)}"
-    }
-    if (report.liquidityUsd > 0.0 && report.liquidityUsd < config.minLiquidityUsd) {
-      failures += "Liq $${formatCompact(report.liquidityUsd)} < $${formatCompact(config.minLiquidityUsd)}"
-    }
-    if (report.top10HoldersPct > config.maxTop10HoldersPct) {
-      failures += "Top10 ${formatPct(report.top10HoldersPct)}% > ${formatPct(config.maxTop10HoldersPct)}%"
-    }
-    if (report.devHoldingPct > config.maxDevHoldingPct) {
-      failures += "Dev ${formatPct(report.devHoldingPct)}% > ${formatPct(config.maxDevHoldingPct)}%"
-    }
-    if (report.insiderBundlePct > config.maxInsiderBundlePct) {
-      failures += "Bundle ${formatPct(report.insiderBundlePct)}% > ${formatPct(config.maxInsiderBundlePct)}%"
-    }
-    if (report.snipersCount > config.maxSnipersCount) {
-      failures += "Snipers ${report.snipersCount} > ${config.maxSnipersCount}"
-    }
-    if (config.requireMintDisabled && !report.mintDisabled) {
-      failures += "Mint Auth Active"
-    }
-    if (config.requireFreezeDisabled && !report.freezeDisabled) {
-      failures += "Freeze Auth Active"
-    }
+    var decision = AnalystDecision.PENDING
+    if (rug != null && dex != null) {
+      if (config.requireMintDisabled && !rug.mintDisabled) reasons += "Mint authority active"
+      if (config.requireFreezeDisabled && !rug.freezeDisabled) reasons += "Freeze authority active"
+      if (rug.top10HoldersPct == null) reasons += "Top 10 holder data unavailable"
+      else if (rug.top10HoldersPct > config.maxTop10HoldersPct) reasons += "Top 10 holders ${formatPct(rug.top10HoldersPct)}% > ${formatPct(config.maxTop10HoldersPct)}%"
+      if (rug.devHoldingPct == null) reasons += "Creator holding data unavailable"
+      else if (rug.devHoldingPct > config.maxDevHoldingPct) reasons += "Dev holding ${formatPct(rug.devHoldingPct)}% > ${formatPct(config.maxDevHoldingPct)}%"
+      if (rug.insiderPct != null && rug.insiderPct > config.maxInsiderBundlePct) reasons += "Insider holding ${formatPct(rug.insiderPct)}% > ${formatPct(config.maxInsiderBundlePct)}%"
+      if (rug.riskLevel.equals("Danger", true)) reasons += "RugCheck risk level: Danger"
+      if (rug.riskLevel.equals("Warn", true)) reasons += "RugCheck risk level: Warn — manual review required"
+      if (rug.riskLevel.equals("Unknown", true)) reasons += "RugCheck risk classification unavailable"
+      if (liquidity == null || liquidity <= 0.0) reasons += "Liquidity data unavailable"
+      else if (liquidity < config.minLiquidityUsd) reasons += "Liquidity $${formatCompact(liquidity)} < min $${formatCompact(config.minLiquidityUsd)}"
+      if (marketCap == null || marketCap <= 0.0) reasons += "Market cap / FDV unavailable"
+      else if (marketCap > config.maxMarketCapUsd) reasons += "Market cap $${formatCompact(marketCap)} > max $${formatCompact(config.maxMarketCapUsd)}"
 
-    if (failures.isNotEmpty()) {
-      repository.addLog(
-        AgentType.ANALYST,
-        LogLevel.WARN,
-        "Rejected $${report.symbol}: ${failures.joinToString(" • ")}",
-        report.contractAddress
-      )
-      return
+      val hardFailure = reasons.any { it.contains("active", true) || it.contains(" > ") || it.contains("Danger", true) }
+      decision = when {
+        reasons.isEmpty() -> AnalystDecision.PASS
+        hardFailure -> AnalystDecision.REJECTED
+        else -> AnalystDecision.PENDING
+      }
     }
 
-    repository.addLog(
-      AgentType.ANALYST,
-      LogLevel.PASS,
-      "SAFE $${report.symbol} • Top10 ${formatPct(report.top10HoldersPct)}% • MC $${formatCompact(report.marketCapUsd)}",
-      report.contractAddress
+    val audit = AnalystAuditRecord(
+      mint = candidate.contractAddress, symbol = symbol, pool = dex?.pool ?: candidate.pool,
+      decision = decision, riskLevel = riskLevel, riskScore = rug?.riskScore,
+      top10HoldersPct = rug?.top10HoldersPct, devHoldingPct = rug?.devHoldingPct,
+      insiderPct = rug?.insiderPct, liquidityUsd = liquidity, marketCapUsd = marketCap,
+      reasons = reasons.ifEmpty { listOf("RugCheck Good • configured security and market checks passed") }
     )
-
-    triggerSniper(report, candidate?.pool ?: BotMessageParser.detectPool(text), config)
+    _analystAudits.value = (listOf(audit) + _analystAudits.value).take(50)
+    when (decision) {
+      AnalystDecision.PASS -> {
+        repository.addLog(AgentType.ANALYST, LogLevel.PASS,
+          "LOLOS ${audit.symbol} • RugCheck ${audit.riskLevel} • Top10 ${formatPct(audit.top10HoldersPct ?: 0.0)}% • Liq $${formatCompact(liquidity ?: 0.0)} • MC $${formatCompact(marketCap ?: 0.0)}",
+          audit.mint)
+        triggerSniper(audit, audit.pool, config)
+      }
+      AnalystDecision.REJECTED -> repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+        "DITOLAK ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
+      AnalystDecision.PENDING -> repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+        "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
+    }
   }
 
   private suspend fun triggerSniper(
-    report: RickAuditReport,
+    report: AnalystAuditRecord,
     pool: String,
     config: AgentConfig
   ) {
@@ -408,14 +344,14 @@ class AgentOrchestrator(
         AgentType.SNIPER,
         LogLevel.WARN,
         "Skipped $${report.symbol}: max concurrent positions (${active.size}/${config.maxConcurrentPositions}) reached",
-        report.contractAddress
+        report.mint
       )
       return
     }
 
     if (config.isLiveMode) {
-      pendingLiveBuys[report.contractAddress] = report
-      val sendRes = telegramGateway.sendMessageToBot(TROJAN_BOT, report.contractAddress)
+      pendingLiveBuys[report.mint] = report
+      val sendRes = telegramGateway.sendMessageToBot(TROJAN_BOT, report.mint)
       if (sendRes.isSuccess) {
         repository.addLog(
           AgentType.SNIPER,
@@ -437,7 +373,7 @@ class AgentOrchestrator(
         contractAddress = report.contractAddress,
         symbol = report.symbol,
         pool = pool,
-        entryMarketCapUsd = report.marketCapUsd,
+        entryMarketCapUsd = report.marketCapUsd ?: return,
         investedSol = config.tradeSizeSol,
         isPaper = true,
         solPriceUsd = config.solPriceUsd
@@ -474,13 +410,13 @@ class AgentOrchestrator(
 
         val ca = event.contractAddress ?: matchedReport?.contractAddress ?: return
         val symbol = event.symbol ?: matchedReport?.symbol ?: ca.take(4)
-        val entryMc = event.entryMarketCapUsd ?: matchedReport?.marketCapUsd ?: 50_000.0
+        val entryMc = event.entryMarketCapUsd ?: matchedReport?.marketCapUsd ?: return
         val spentSol = event.spentSol ?: config.tradeSizeSol
 
         val result = repository.openPosition(
           contractAddress = ca,
           symbol = symbol,
-          pool = config.targetPool.label,
+          pool = matchedReport?.pool ?: config.targetPool.label,
           entryMarketCapUsd = entryMc,
           investedSol = spentSol,
           isPaper = false,
@@ -523,25 +459,23 @@ class AgentOrchestrator(
 
   private suspend fun pollOpenPositions() {
     val config = _currentConfig.value
-    if (telegramGateway.authState.value != TelegramAuthState.Ready) return
-
     val activePositions = repository.getActivePositionsOnce(isPaper = !config.isLiveMode)
     if (activePositions.isEmpty()) return
-
     for (position in activePositions) {
-      telegramGateway.sendMessageToBot(RICK_BOT, position.contractAddress)
-      delay(1_200L)
+      val market = nativeAnalyst.fetchDexMarket(position.contractAddress) ?: continue
+      if (market.marketCapUsd > 0.0) evaluateRiskOnMarketUpdate(position, market.marketCapUsd, config)
+      delay(250L)
     }
   }
 
-  private suspend fun evaluateRiskOnRickUpdate(
+  private suspend fun evaluateRiskOnMarketUpdate(
     position: PositionEntity,
-    report: RickAuditReport,
+    marketCapUsd: Double,
     config: AgentConfig
   ) {
     val updated = repository.updatePositionMarketCap(
       positionId = position.id,
-      newMarketCapUsd = report.marketCapUsd,
+      newMarketCapUsd = marketCapUsd,
       solPriceUsd = config.solPriceUsd
     ) ?: return
 
