@@ -190,9 +190,7 @@ class AgentOrchestrator(
       senderLower.contains("solana_trojanbot") || senderLower == TROJAN_BOT.lowercase(Locale.US) -> {
         handleTrojanReply(msg.text, config)
       }
-      senderLower == configuredSourceLower ||
-        senderLower.contains("definedbot") ||
-        senderLower.contains("pumpfunnewpairs") -> {
+      senderLower == configuredSourceLower -> {
         handleScoutSignal(msg.text, config)
       }
       else -> {
