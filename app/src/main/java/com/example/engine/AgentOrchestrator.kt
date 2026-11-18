@@ -221,8 +221,8 @@ class AgentOrchestrator(
     repository.addLog(
       AgentType.SCOUT,
       LogLevel.INFO,
-      "PumpPortal migration • \${signal.symbol} • \${signal.pool}" +
-        if (migration.signature.isNotBlank()) " • tx \${migration.signature.take(8)}..." else "",
+      "PumpPortal migration • ${signal.symbol} • ${signal.pool}" +
+        if (migration.signature.isNotBlank()) " • tx ${migration.signature.take(8)}..." else "",
       signal.contractAddress
     )
     processScoutSignal(signal, config)
