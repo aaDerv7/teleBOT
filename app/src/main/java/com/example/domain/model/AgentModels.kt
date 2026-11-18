@@ -59,7 +59,7 @@ data class AgentConfig(
   // 1. Scout
   val minLiquidityUsd: Double = 10_000.0,
   val maxMarketCapUsd: Double = 100_000.0,
-  val sourceBotUsername: String = "@DefinedBot",
+  val sourceBotUsername: String = "@gmgnsignals",
 
   // 2. Analyst
   val maxTop10HoldersPct: Double = 25.0,
