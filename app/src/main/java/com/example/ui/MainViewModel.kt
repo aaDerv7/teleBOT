@@ -69,6 +69,8 @@ class MainViewModel(
   val logsState: StateFlow<List<AgentLogEntity>> = repository.observeLatestLogs()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+  val analystAudits = orchestrator.analystAudits
+
   private val activePositionsFlow = configState.flatMapLatest { cfg ->
     repository.observeActivePositions(isPaper = !cfg.isLiveMode)
   }
