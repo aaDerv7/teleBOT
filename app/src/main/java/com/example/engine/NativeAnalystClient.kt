@@ -95,14 +95,6 @@ class NativeAnalystClient {
           root.has("scoreNormalised") -> root.optDouble("scoreNormalised")
           else -> Double.NaN
         }
-        val riskLevelRaw = root.optString("riskLevel").ifBlank {
-          when {
-            normalized.isNaN() -> "Unknown"
-            normalized <= 30.0 -> "Good"
-            normalized <= 60.0 -> "Warn"
-            else -> "Danger"
-          }
-        }
         val risksArray = root.optJSONArray("risks") ?: JSONArray()
         val risks = (0 until risksArray.length()).mapNotNull { i ->
           val risk = risksArray.optJSONObject(i) ?: return@mapNotNull null
@@ -110,6 +102,17 @@ class NativeAnalystClient {
           val name = risk.optString("name").ifBlank { "Risk flag" }
           val value = risk.optString("value")
           if (value.isBlank()) "$level: $name" else "$level: $name ($value)"
+        }
+        val riskLevelRaw = root.optString("riskLevel").ifBlank {
+          when {
+            !normalized.isNaN() && normalized <= 30.0 -> "Good"
+            !normalized.isNaN() && normalized <= 60.0 -> "Warn"
+            !normalized.isNaN() -> "Danger"
+            risksArray.length() == 0 -> "Good"
+            (0 until risksArray.length()).any { risksArray.optJSONObject(it)?.optString("level")?.equals("danger", true) == true } -> "Danger"
+            (0 until risksArray.length()).any { risksArray.optJSONObject(it)?.optString("level")?.equals("warn", true) == true } -> "Warn"
+            else -> "Unknown"
+          }
         }
         RugCheckData(
           name = meta.optString("name"),
