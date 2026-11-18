@@ -61,6 +61,11 @@ class SettingsPreferencesRepository(private val context: Context) {
   val agentConfigFlow: Flow<AgentConfig> = context.dataStore.data.map { prefs ->
     val poolStr = prefs[Keys.TARGET_POOL] ?: TargetPool.ALL.name
     val pool = runCatching { TargetPool.valueOf(poolStr) }.getOrDefault(TargetPool.ALL)
+    val savedScoutSource = prefs[Keys.SOURCE_BOT_USERNAME]
+    val scoutSource = if (savedScoutSource.isNullOrBlank() ||
+      savedScoutSource.equals("@DefinedBot", ignoreCase = true) ||
+      savedScoutSource.equals("DefinedBot", ignoreCase = true)
+    ) "@gmgnsignals" else savedScoutSource
 
     AgentConfig(
       isLiveMode = prefs[Keys.IS_LIVE_MODE] ?: false,
@@ -71,7 +76,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       phoneNumber = prefs[Keys.PHONE_NUMBER] ?: "",
       minLiquidityUsd = prefs[Keys.MIN_LIQUIDITY_USD] ?: 10_000.0,
       maxMarketCapUsd = prefs[Keys.MAX_MARKET_CAP_USD] ?: 100_000.0,
-      sourceBotUsername = prefs[Keys.SOURCE_BOT_USERNAME] ?: "@gmgnsignals",
+      sourceBotUsername = scoutSource,
       maxTop10HoldersPct = prefs[Keys.MAX_TOP10_HOLDERS_PCT] ?: 25.0,
       maxDevHoldingPct = prefs[Keys.MAX_DEV_HOLDING_PCT] ?: 5.0,
       maxInsiderBundlePct = prefs[Keys.MAX_INSIDER_BUNDLE_PCT] ?: 10.0,
