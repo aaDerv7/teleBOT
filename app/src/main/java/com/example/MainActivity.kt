@@ -17,10 +17,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -54,6 +56,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ui.MainViewModel
 import com.example.ui.navigation.AppRoute
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.AnalystScreen
 import com.example.ui.screens.PositionsAndLogsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TelegramAuthScreen
@@ -100,6 +103,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
   val authState by viewModel.authState.collectAsStateWithLifecycle()
   val resolvedBots by viewModel.resolvedBots.collectAsStateWithLifecycle()
   val logsState by viewModel.logsState.collectAsStateWithLifecycle()
+  val analystAudits by viewModel.analystAudits.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
@@ -121,6 +125,13 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
         selectedIcon = Icons.Rounded.Dashboard,
         unselectedIcon = Icons.Outlined.Dashboard,
         testTag = "nav_dashboard"
+      ),
+      BottomNavTab(
+        route = AppRoute.Analyst,
+        labelRes = R.string.nav_analyst,
+        selectedIcon = Icons.Rounded.Security,
+        unselectedIcon = Icons.Outlined.Security,
+        testTag = "nav_analyst"
       ),
       BottomNavTab(
         route = AppRoute.Settings,
@@ -226,6 +237,9 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             onToggleEngine = viewModel::toggleEngineService,
             onNavigateToSettings = { navigateToRoute(AppRoute.Settings) }
           )
+        }
+        composable<AppRoute.Analyst> {
+          AnalystScreen(audits = analystAudits)
         }
         composable<AppRoute.Settings> {
           SettingsScreen(
