@@ -1,0 +1,74 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface PositionDao {
+  @Query("SELECT * FROM positions WHERE isPaper = :isPaper AND status != 'CLOSED' ORDER BY openedAtMillis DESC")
+  fun observeActivePositions(isPaper: Boolean): Flow<List<PositionEntity>>
+
+  @Query("SELECT * FROM positions WHERE isPaper = :isPaper AND status != 'CLOSED' ORDER BY openedAtMillis DESC")
+  suspend fun getActivePositionsOnce(isPaper: Boolean): List<PositionEntity>
+
+  @Query("SELECT * FROM positions WHERE isPaper = :isPaper AND status = 'CLOSED' ORDER BY closedAtMillis DESC LIMIT 50")
+  fun observeClosedPositions(isPaper: Boolean): Flow<List<PositionEntity>>
+
+  @Query("SELECT * FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED' LIMIT 1")
+  suspend fun findActiveByContract(ca: String, isPaper: Boolean): PositionEntity?
+
+  @Query("SELECT * FROM positions WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): PositionEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(position: PositionEntity): Long
+
+  @Update
+  suspend fun update(position: PositionEntity)
+}
+
+@Dao
+interface PortfolioSnapshotDao {
+  @Query("SELECT * FROM portfolio_snapshots WHERE isPaper = :isPaper ORDER BY timestampMillis ASC")
+  fun observeSnapshots(isPaper: Boolean): Flow<List<PortfolioSnapshotEntity>>
+
+  @Query("SELECT COUNT(*) FROM portfolio_snapshots WHERE isPaper = :isPaper")
+  suspend fun countForMode(isPaper: Boolean): Int
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(snapshot: PortfolioSnapshotEntity)
+
+  @Query("DELETE FROM portfolio_snapshots WHERE isPaper = :isPaper")
+  suspend fun deleteAllForMode(isPaper: Boolean)
+}
+
+@Dao
+interface AgentLogDao {
+  @Query("SELECT * FROM agent_logs ORDER BY timestampMillis DESC, id DESC LIMIT 50")
+  fun observeLatestLogs(): Flow<List<AgentLogEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(log: AgentLogEntity)
+
+  @Query("DELETE FROM agent_logs WHERE id NOT IN (SELECT id FROM agent_logs ORDER BY timestampMillis DESC, id DESC LIMIT 200)")
+  suspend fun pruneOldLogs()
+
+  @Query("DELETE FROM agent_logs")
+  suspend fun clearAll()
+}
+
+@Dao
+interface WalletBalanceDao {
+  @Query("SELECT * FROM wallet_balances WHERE id = :id LIMIT 1")
+  fun observeWallet(id: String): Flow<WalletBalanceEntity?>
+
+  @Query("SELECT * FROM wallet_balances WHERE id = :id LIMIT 1")
+  suspend fun getWalletOnce(id: String): WalletBalanceEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(wallet: WalletBalanceEntity)
+}

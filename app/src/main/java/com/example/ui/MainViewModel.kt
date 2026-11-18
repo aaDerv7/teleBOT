@@ -1,0 +1,237 @@
+package com.example.ui
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.SolBotApplication
+import com.example.data.local.AgentLogEntity
+import com.example.data.local.PortfolioSnapshotEntity
+import com.example.data.local.PositionEntity
+import com.example.data.local.WalletBalanceEntity
+import com.example.data.preferences.SettingsPreferencesRepository
+import com.example.data.repository.TradingRepository
+import com.example.domain.model.AgentConfig
+import com.example.domain.model.AgentType
+import com.example.domain.model.LogLevel
+import com.example.domain.model.TelegramAuthState
+import com.example.domain.model.Timeframe
+import com.example.engine.AgentOrchestrator
+import com.example.engine.OrchestratorStatus
+import com.example.service.TradingForegroundService
+import com.example.telegram.TelegramClientManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class DashboardUiState(
+  val config: AgentConfig = AgentConfig(),
+  val wallet: WalletBalanceEntity = WalletBalanceEntity("paper", 14.85, 14.85, 0.0),
+  val activePositions: List<PositionEntity> = emptyList(),
+  val closedPositions: List<PositionEntity> = emptyList(),
+  val chartPoints: List<PortfolioSnapshotEntity> = emptyList(),
+  val selectedTimeframe: Timeframe = Timeframe.LIVE,
+  val orchestratorStatus: OrchestratorStatus = OrchestratorStatus(),
+  val totalBalanceUsd: Double = 2150.0,
+  val totalPnlUsd: Double = 0.0,
+  val totalPnlPct: Double = 0.0,
+  val multiplier: Double = 1.0,
+  val isServiceRunning: Boolean = false
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(
+  private val appContext: Context,
+  private val preferences: SettingsPreferencesRepository,
+  private val repository: TradingRepository,
+  private val telegramClientManager: TelegramClientManager,
+  private val orchestrator: AgentOrchestrator
+) : ViewModel() {
+
+  private val _selectedTimeframe = MutableStateFlow(Timeframe.LIVE)
+  val selectedTimeframe: StateFlow<Timeframe> = _selectedTimeframe.asStateFlow()
+
+  val configState: StateFlow<AgentConfig> = preferences.agentConfigFlow
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AgentConfig())
+
+  val authState: StateFlow<TelegramAuthState> = telegramClientManager.authState
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TelegramAuthState.Disconnected)
+
+  val resolvedBots: StateFlow<Map<String, Long>> = telegramClientManager.resolvedBots
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+  val logsState: StateFlow<List<AgentLogEntity>> = repository.observeLatestLogs()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  private val activePositionsFlow = configState.flatMapLatest { cfg ->
+    repository.observeActivePositions(isPaper = !cfg.isLiveMode)
+  }
+
+  private val closedPositionsFlow = configState.flatMapLatest { cfg ->
+    repository.observeClosedPositions(isPaper = !cfg.isLiveMode)
+  }
+
+  private val walletFlow = configState.flatMapLatest { cfg ->
+    repository.observeWallet(isPaper = !cfg.isLiveMode)
+  }
+
+  private val snapshotsFlow = configState.flatMapLatest { cfg ->
+    repository.observePortfolioSnapshots(isPaper = !cfg.isLiveMode)
+  }
+
+  val dashboardState: StateFlow<DashboardUiState> = combine(
+    configState,
+    walletFlow,
+    activePositionsFlow,
+    closedPositionsFlow,
+    snapshotsFlow,
+    _selectedTimeframe,
+    orchestrator.status,
+    TradingForegroundService.isServiceRunning
+  ) { values ->
+    @Suppress("UNCHECKED_CAST")
+    val cfg = values[0] as AgentConfig
+    val wallet = values[1] as WalletBalanceEntity
+    val active = values[2] as List<PositionEntity>
+    val closed = values[3] as List<PositionEntity>
+    val snapshots = values[4] as List<PortfolioSnapshotEntity>
+    val timeframe = values[5] as Timeframe
+    val orchStatus = values[6] as OrchestratorStatus
+    val serviceRunning = values[7] as Boolean
+
+    val openValueSol = active.sumOf { it.currentValueSol }
+    val totalSol = wallet.solBalance + openValueSol
+    val totalUsd = totalSol * cfg.solPriceUsd
+
+    val initialSol = wallet.initialSolBalance.takeIf { it > 0.0 } ?: totalSol
+    val pnlSol = totalSol - initialSol
+    val pnlUsd = pnlSol * cfg.solPriceUsd
+    val pnlPct = if (initialSol > 0.0) (pnlSol / initialSol) * 100.0 else 0.0
+    val multiplier = if (initialSol > 0.0) totalSol / initialSol else 1.0
+
+    val now = System.currentTimeMillis()
+    val filteredChart = if (timeframe == Timeframe.ALL) {
+      snapshots
+    } else {
+      val cutoff = now - timeframe.durationMillis
+      snapshots.filter { it.timestampMillis >= cutoff }.ifEmpty { snapshots.takeLast(12) }
+    }
+
+    DashboardUiState(
+      config = cfg,
+      wallet = wallet,
+      activePositions = active,
+      closedPositions = closed,
+      chartPoints = filteredChart,
+      selectedTimeframe = timeframe,
+      orchestratorStatus = orchStatus,
+      totalBalanceUsd = totalUsd,
+      totalPnlUsd = pnlUsd,
+      totalPnlPct = pnlPct,
+      multiplier = multiplier,
+      isServiceRunning = serviceRunning
+    )
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardUiState())
+
+  fun selectTimeframe(timeframe: Timeframe) {
+    _selectedTimeframe.value = timeframe
+  }
+
+  fun toggleTradingMode(isLive: Boolean) {
+    viewModelScope.launch {
+      preferences.setLiveMode(isLive)
+      repository.addLog(
+        AgentType.TDLIB,
+        LogLevel.INFO,
+        "Switched terminal to ${if (isLive) "LIVE MODE" else "PAPER MODE"}"
+      )
+    }
+  }
+
+  fun toggleEngineService() {
+    if (TradingForegroundService.isServiceRunning.value) {
+      TradingForegroundService.stopService(appContext)
+    } else {
+      TradingForegroundService.startService(appContext)
+    }
+  }
+
+  fun saveAgentSettings(updated: AgentConfig) {
+    viewModelScope.launch {
+      preferences.updateAllAgentSettings(updated)
+      repository.addLog(
+        AgentType.TDLIB,
+        LogLevel.INFO,
+        "Updated 5-agent configuration parameters"
+      )
+    }
+  }
+
+  fun resetPaperAccount() {
+    viewModelScope.launch {
+      repository.resetPaperAccount(configState.value.solPriceUsd)
+    }
+  }
+
+  fun panicSell(position: PositionEntity) {
+    viewModelScope.launch {
+      orchestrator.panicSell(position)
+    }
+  }
+
+  fun clearLogs() {
+    viewModelScope.launch {
+      repository.clearLogs()
+    }
+  }
+
+  fun initializeTelegram(apiIdRaw: String, apiHash: String, phoneNumber: String) {
+    val apiId = apiIdRaw.trim().toIntOrNull() ?: 0
+    val cleanHash = apiHash.trim()
+    val cleanPhone = phoneNumber.trim()
+    viewModelScope.launch {
+      preferences.saveTelegramCredentials(apiId, cleanHash, cleanPhone)
+      telegramClientManager.initializeClient(apiId, cleanHash)
+    }
+  }
+
+  fun submitPhoneNumber(phone: String) {
+    val cleaned = phone.trim()
+    viewModelScope.launch {
+      val current = configState.value
+      preferences.saveTelegramCredentials(current.apiId, current.apiHash, cleaned)
+      telegramClientManager.submitPhoneNumber(cleaned)
+    }
+  }
+
+  fun submitAuthCode(code: String) {
+    telegramClientManager.submitAuthCode(code)
+  }
+
+  fun submitPassword(password: String) {
+    telegramClientManager.submitPassword(password)
+  }
+
+  fun logoutTelegram() {
+    telegramClientManager.logout()
+  }
+
+  class Factory(private val application: SolBotApplication) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+      return MainViewModel(
+        appContext = application.applicationContext,
+        preferences = application.preferences,
+        repository = application.repository,
+        telegramClientManager = application.telegramClientManager,
+        orchestrator = application.orchestrator
+      ) as T
+    }
+  }
+}

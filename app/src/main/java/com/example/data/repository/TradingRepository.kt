@@ -1,0 +1,342 @@
+package com.example.data.repository
+
+import androidx.room.withTransaction
+import com.example.data.local.AgentLogEntity
+import com.example.data.local.AppDatabase
+import com.example.data.local.PortfolioSnapshotEntity
+import com.example.data.local.PositionEntity
+import com.example.data.local.WalletBalanceEntity
+import com.example.domain.model.AgentType
+import com.example.domain.model.LogLevel
+import com.example.domain.model.PositionStatus
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+class TradingRepository(private val database: AppDatabase) {
+
+  private val positionDao = database.positionDao()
+  private val snapshotDao = database.portfolioSnapshotDao()
+  private val logDao = database.agentLogDao()
+  private val walletDao = database.walletBalanceDao()
+
+  fun observeActivePositions(isPaper: Boolean): Flow<List<PositionEntity>> =
+    positionDao.observeActivePositions(isPaper)
+
+  fun observeClosedPositions(isPaper: Boolean): Flow<List<PositionEntity>> =
+    positionDao.observeClosedPositions(isPaper)
+
+  fun observePortfolioSnapshots(isPaper: Boolean): Flow<List<PortfolioSnapshotEntity>> =
+    snapshotDao.observeSnapshots(isPaper)
+
+  fun observeLatestLogs(): Flow<List<AgentLogEntity>> =
+    logDao.observeLatestLogs()
+
+  fun observeWallet(isPaper: Boolean): Flow<WalletBalanceEntity> {
+    val walletId = walletId(isPaper)
+    return walletDao.observeWallet(walletId).map { existing ->
+      existing ?: defaultWallet(isPaper)
+    }
+  }
+
+  suspend fun ensureInitialized(solPriceUsd: Double = 144.78) {
+    database.withTransaction {
+      if (walletDao.getWalletOnce("paper") == null) {
+        val paper = defaultWallet(isPaper = true)
+        walletDao.upsert(paper)
+        if (snapshotDao.countForMode(isPaper = true) == 0) {
+          seedInitialSnapshots(isPaper = true, initialSol = paper.solBalance, solPriceUsd = solPriceUsd)
+        }
+      }
+      if (walletDao.getWalletOnce("live") == null) {
+        val live = defaultWallet(isPaper = false)
+        walletDao.upsert(live)
+        if (snapshotDao.countForMode(isPaper = false) == 0) {
+          seedInitialSnapshots(isPaper = false, initialSol = live.solBalance, solPriceUsd = solPriceUsd)
+        }
+      }
+    }
+  }
+
+  suspend fun getActivePositionsOnce(isPaper: Boolean): List<PositionEntity> =
+    positionDao.getActivePositionsOnce(isPaper)
+
+  suspend fun findActiveByContract(ca: String, isPaper: Boolean): PositionEntity? =
+    positionDao.findActiveByContract(ca, isPaper)
+
+  suspend fun getWalletOnce(isPaper: Boolean): WalletBalanceEntity =
+    walletDao.getWalletOnce(walletId(isPaper)) ?: defaultWallet(isPaper)
+
+  suspend fun setLiveWalletBalance(solBalance: Double, solPriceUsd: Double) {
+    database.withTransaction {
+      val current = walletDao.getWalletOnce("live") ?: defaultWallet(isPaper = false)
+      val initial = if (current.initialSolBalance <= 0.0 && solBalance > 0.0) solBalance else current.initialSolBalance
+      walletDao.upsert(
+        current.copy(
+          solBalance = solBalance.coerceAtLeast(0.0),
+          initialSolBalance = initial,
+          updatedAtMillis = System.currentTimeMillis()
+        )
+      )
+    }
+    recordPortfolioSnapshot(isPaper = false, solPriceUsd = solPriceUsd)
+  }
+
+  suspend fun resetPaperAccount(solPriceUsd: Double) {
+    database.withTransaction {
+      val openPositions = positionDao.getActivePositionsOnce(isPaper = true)
+      val now = System.currentTimeMillis()
+      for (pos in openPositions) {
+        positionDao.update(
+          pos.copy(
+            status = PositionStatus.CLOSED.name,
+            closedAtMillis = now,
+            closeReason = "PAPER_RESET"
+          )
+        )
+      }
+      val resetWallet = defaultWallet(isPaper = true)
+      walletDao.upsert(resetWallet)
+      snapshotDao.deleteAllForMode(isPaper = true)
+      seedInitialSnapshots(isPaper = true, initialSol = resetWallet.solBalance, solPriceUsd = solPriceUsd)
+    }
+    addLog(
+      agent = AgentType.BANK,
+      level = LogLevel.INFO,
+      message = "Paper account reset to 14.85 SOL ($${String.format("%.2f", 14.85 * solPriceUsd)})"
+    )
+  }
+
+  suspend fun openPosition(
+    contractAddress: String,
+    symbol: String,
+    pool: String,
+    entryMarketCapUsd: Double,
+    investedSol: Double,
+    isPaper: Boolean,
+    solPriceUsd: Double
+  ): Result<PositionEntity> {
+    return database.withTransaction {
+      val existing = positionDao.findActiveByContract(contractAddress, isPaper)
+      if (existing != null) {
+        return@withTransaction Result.failure(IllegalStateException("Position already active for $contractAddress"))
+      }
+
+      val wallet = walletDao.getWalletOnce(walletId(isPaper)) ?: defaultWallet(isPaper)
+      if (isPaper && wallet.solBalance < investedSol) {
+        return@withTransaction Result.failure(
+          IllegalStateException("Insufficient paper SOL (${String.format("%.2f", wallet.solBalance)} < $investedSol)")
+        )
+      }
+
+      if (isPaper) {
+        walletDao.upsert(
+          wallet.copy(
+            solBalance = (wallet.solBalance - investedSol).coerceAtLeast(0.0),
+            updatedAtMillis = System.currentTimeMillis()
+          )
+        )
+      } else if (wallet.solBalance >= investedSol) {
+        walletDao.upsert(
+          wallet.copy(
+            solBalance = (wallet.solBalance - investedSol).coerceAtLeast(0.0),
+            updatedAtMillis = System.currentTimeMillis()
+          )
+        )
+      }
+
+      val position = PositionEntity(
+        contractAddress = contractAddress,
+        symbol = symbol,
+        pool = pool,
+        entryMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
+        currentMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
+        peakMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
+        investedSol = investedSol,
+        currentValueSol = investedSol,
+        pnlPct = 0.0,
+        pnlSol = 0.0,
+        isPaper = isPaper,
+        status = PositionStatus.OPEN.name,
+        openedAtMillis = System.currentTimeMillis()
+      )
+      val id = positionDao.insert(position)
+      Result.success(position.copy(id = id))
+    }.also { result ->
+      if (result.isSuccess) {
+        recordPortfolioSnapshot(isPaper = isPaper, solPriceUsd = solPriceUsd)
+      }
+    }
+  }
+
+  suspend fun updatePositionMarketCap(
+    positionId: Long,
+    newMarketCapUsd: Double,
+    solPriceUsd: Double
+  ): PositionEntity? {
+    val updated = database.withTransaction {
+      val pos = positionDao.getById(positionId) ?: return@withTransaction null
+      if (pos.status == PositionStatus.CLOSED.name) return@withTransaction pos
+
+      val safeEntryMc = pos.entryMarketCapUsd.coerceAtLeast(1.0)
+      val multiplier = newMarketCapUsd / safeEntryMc
+      val newPnlPct = (multiplier - 1.0) * 100.0
+      val newValueSol = (pos.investedSol * multiplier).coerceAtLeast(0.0)
+      val newPnlSol = newValueSol - pos.investedSol
+      val newPeak = maxOf(pos.peakMarketCapUsd, newMarketCapUsd)
+
+      val next = pos.copy(
+        currentMarketCapUsd = newMarketCapUsd,
+        peakMarketCapUsd = newPeak,
+        currentValueSol = newValueSol,
+        pnlPct = newPnlPct,
+        pnlSol = newPnlSol
+      )
+      positionDao.update(next)
+      next
+    }
+    if (updated != null) {
+      recordPortfolioSnapshot(isPaper = updated.isPaper, solPriceUsd = solPriceUsd)
+    }
+    return updated
+  }
+
+  suspend fun markPositionPendingSell(positionId: Long) {
+    database.withTransaction {
+      val pos = positionDao.getById(positionId) ?: return@withTransaction
+      if (pos.status == PositionStatus.OPEN.name) {
+        positionDao.update(pos.copy(status = PositionStatus.PENDING_SELL.name))
+      }
+    }
+  }
+
+  suspend fun closePosition(
+    positionId: Long,
+    exitPnlPct: Double? = null,
+    exitPnlSol: Double? = null,
+    sellFraction: Double = 1.0,
+    reason: String,
+    solPriceUsd: Double
+  ): PositionEntity? {
+    val closed = database.withTransaction {
+      val pos = positionDao.getById(positionId) ?: return@withTransaction null
+      if (pos.status == PositionStatus.CLOSED.name) return@withTransaction null
+
+      val clampedFraction = sellFraction.coerceIn(0.05, 1.0)
+      val realizedPnlSol = exitPnlSol ?: (pos.pnlSol * clampedFraction)
+      val realizedPnlPct = exitPnlPct ?: pos.pnlPct
+      val returnedSol = (pos.investedSol * clampedFraction + realizedPnlSol).coerceAtLeast(0.0)
+
+      val wallet = walletDao.getWalletOnce(walletId(pos.isPaper)) ?: defaultWallet(pos.isPaper)
+      walletDao.upsert(
+        wallet.copy(
+          solBalance = wallet.solBalance + returnedSol,
+          realizedPnlSol = wallet.realizedPnlSol + realizedPnlSol,
+          updatedAtMillis = System.currentTimeMillis()
+        )
+      )
+
+      val next = if (clampedFraction >= 0.99) {
+        pos.copy(
+          status = PositionStatus.CLOSED.name,
+          pnlPct = realizedPnlPct,
+          pnlSol = realizedPnlSol,
+          currentValueSol = returnedSol,
+          closedAtMillis = System.currentTimeMillis(),
+          closeReason = reason
+        )
+      } else {
+        // Partial sell leaves remaining exposure open
+        val remainingRatio = 1.0 - clampedFraction
+        pos.copy(
+          status = PositionStatus.OPEN.name,
+          investedSol = pos.investedSol * remainingRatio,
+          currentValueSol = pos.currentValueSol * remainingRatio,
+          pnlSol = pos.pnlSol * remainingRatio,
+          pnlPct = realizedPnlPct
+        )
+      }
+      positionDao.update(next)
+      next
+    }
+    if (closed != null) {
+      recordPortfolioSnapshot(isPaper = closed.isPaper, solPriceUsd = solPriceUsd)
+    }
+    return closed
+  }
+
+  suspend fun recordPortfolioSnapshot(isPaper: Boolean, solPriceUsd: Double) {
+    val wallet = walletDao.getWalletOnce(walletId(isPaper)) ?: defaultWallet(isPaper)
+    val openPositions = positionDao.getActivePositionsOnce(isPaper)
+    val positionsValueSol = openPositions.sumOf { it.currentValueSol }
+    val totalSol = wallet.solBalance + positionsValueSol
+    val totalUsd = totalSol * solPriceUsd
+    val initialSol = wallet.initialSolBalance.takeIf { it > 0.0 } ?: totalSol
+    val pnlSol = totalSol - initialSol
+    val pnlUsd = pnlSol * solPriceUsd
+    val pnlPct = if (initialSol > 0.0) (pnlSol / initialSol) * 100.0 else 0.0
+
+    snapshotDao.insert(
+      PortfolioSnapshotEntity(
+        timestampMillis = System.currentTimeMillis(),
+        totalValueUsd = totalUsd,
+        totalValueSol = totalSol,
+        pnlUsd = pnlUsd,
+        pnlPct = pnlPct,
+        isPaper = isPaper
+      )
+    )
+  }
+
+  suspend fun addLog(
+    agent: AgentType,
+    level: LogLevel,
+    message: String,
+    contractAddress: String? = null
+  ) {
+    logDao.insert(
+      AgentLogEntity(
+        timestampMillis = System.currentTimeMillis(),
+        agentName = agent.name,
+        level = level.name,
+        message = message,
+        contractAddress = contractAddress
+      )
+    )
+    logDao.pruneOldLogs()
+  }
+
+  suspend fun clearLogs() {
+    logDao.clearAll()
+  }
+
+  private suspend fun seedInitialSnapshots(isPaper: Boolean, initialSol: Double, solPriceUsd: Double) {
+    val now = System.currentTimeMillis()
+    val baseUsd = initialSol * solPriceUsd
+    val points = 12
+    val stepMs = 5L * 60L * 1000L
+    for (i in 0..points) {
+      snapshotDao.insert(
+        PortfolioSnapshotEntity(
+          timestampMillis = now - (points - i) * stepMs,
+          totalValueUsd = baseUsd,
+          totalValueSol = initialSol,
+          pnlUsd = 0.0,
+          pnlPct = 0.0,
+          isPaper = isPaper
+        )
+      )
+    }
+  }
+
+  private fun walletId(isPaper: Boolean): String = if (isPaper) "paper" else "live"
+
+  private fun defaultWallet(isPaper: Boolean): WalletBalanceEntity {
+    val initialSol = if (isPaper) 14.85 else 0.0
+    return WalletBalanceEntity(
+      id = walletId(isPaper),
+      solBalance = initialSol,
+      initialSolBalance = initialSol,
+      realizedPnlSol = 0.0
+    )
+  }
+}

@@ -1,0 +1,551 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.LayersClear
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.local.AgentLogEntity
+import com.example.data.local.PositionEntity
+import com.example.domain.model.PositionStatus
+import com.example.ui.components.TerminalCard
+import com.example.ui.theme.AnalystTint
+import com.example.ui.theme.BankTint
+import com.example.ui.theme.LossRed
+import com.example.ui.theme.LossRedMuted
+import com.example.ui.theme.ProfitGreen
+import com.example.ui.theme.ProfitGreenMuted
+import com.example.ui.theme.RiskTint
+import com.example.ui.theme.ScoutTint
+import com.example.ui.theme.SniperTint
+import com.example.ui.theme.TerminalBackground
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TerminalSurfaceElevated
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun PositionsAndLogsScreen(
+  activePositions: List<PositionEntity>,
+  closedPositions: List<PositionEntity>,
+  logs: List<AgentLogEntity>,
+  onPanicSell: (PositionEntity) -> Unit,
+  onClearLogs: () -> Unit,
+  onShowFeedback: (String) -> Unit,
+  modifier: Modifier = Modifier
+) {
+  var selectedTab by remember { mutableIntStateOf(0) }
+  val clipboardManager = LocalClipboardManager.current
+  val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+  Box(
+    modifier = modifier
+      .fillMaxSize()
+      .background(TerminalBackground),
+    contentAlignment = Alignment.TopCenter
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .widthIn(max = 600.dp)
+        .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+      // Segmented Control
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = TerminalSurface,
+        border = BorderStroke(1.dp, TerminalBorder),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(4.dp)
+        ) {
+          SegmentedTabItem(
+            title = "${stringResource(R.string.tab_active_positions)} (${activePositions.size})",
+            selected = selectedTab == 0,
+            onClick = { selectedTab = 0 },
+            tag = "tab_positions",
+            modifier = Modifier.weight(1f)
+          )
+          SegmentedTabItem(
+            title = "${stringResource(R.string.tab_live_logs)} (${logs.size})",
+            selected = selectedTab == 1,
+            onClick = { selectedTab = 1 },
+            tag = "tab_logs",
+            modifier = Modifier.weight(1f)
+          )
+        }
+      }
+
+      Spacer(modifier = Modifier.height(12.dp))
+
+      if (selectedTab == 0) {
+        if (activePositions.isEmpty() && closedPositions.isEmpty()) {
+          EmptyTerminalState(
+            icon = Icons.Rounded.LayersClear,
+            title = stringResource(R.string.empty_positions_title),
+            subtitle = stringResource(R.string.empty_positions_subtitle)
+          )
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            if (activePositions.isNotEmpty()) {
+              items(activePositions, key = { it.id }) { pos ->
+                ActivePositionCard(
+                  position = pos,
+                  onCopyCa = {
+                    clipboardManager.setText(AnnotatedString(pos.contractAddress))
+                    onShowFeedback("Copied CA ${pos.contractAddress.take(6)}...")
+                  },
+                  onPanicSell = { onPanicSell(pos) }
+                )
+              }
+            }
+
+            if (closedPositions.isNotEmpty()) {
+              item {
+                Text(
+                  text = "Recent Closed Trades",
+                  style = MaterialTheme.typography.titleMedium,
+                  color = TextSecondary,
+                  modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                )
+              }
+              items(closedPositions, key = { "closed_${it.id}" }) { closed ->
+                ClosedPositionRow(position = closed, timeFormatter = timeFormatter)
+              }
+            }
+          }
+        }
+      } else {
+        if (logs.isNotEmpty()) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "Last ${logs.size} pipeline events",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextMuted
+            )
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = TerminalSurface,
+              border = BorderStroke(1.dp, TerminalBorder),
+              modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onClearLogs)
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.DeleteOutline,
+                  contentDescription = "Clear logs",
+                  tint = TextSecondary,
+                  modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                  text = "Clear",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = TextSecondary
+                )
+              }
+            }
+          }
+        }
+
+        if (logs.isEmpty()) {
+          EmptyTerminalState(
+            icon = Icons.Outlined.Terminal,
+            title = stringResource(R.string.empty_logs_title),
+            subtitle = stringResource(R.string.empty_logs_subtitle)
+          )
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            items(logs, key = { it.id }) { log ->
+              AgentLogRow(log = log, timeFormatter = timeFormatter)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SegmentedTabItem(
+  title: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+  tag: String,
+  modifier: Modifier = Modifier
+) {
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(9.dp))
+      .background(if (selected) TerminalSurfaceElevated else Color.Transparent)
+      .clickable(onClick = onClick)
+      .testTag(tag)
+      .padding(vertical = 10.dp, horizontal = 8.dp),
+    contentAlignment = Alignment.Center
+  ) {
+    Text(
+      text = title,
+      style = MaterialTheme.typography.labelLarge,
+      color = if (selected) TextPrimary else TextMuted,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis
+    )
+  }
+}
+
+@Composable
+private fun ActivePositionCard(
+  position: PositionEntity,
+  onCopyCa: () -> Unit,
+  onPanicSell: () -> Unit
+) {
+  val isProfit = position.pnlPct >= 0.0
+  val pnlColor = if (isProfit) ProfitGreen else LossRed
+  val isPendingSell = position.status == PositionStatus.PENDING_SELL.name
+
+  TerminalCard {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Text(
+            text = "$${position.symbol}",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary
+          )
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = TerminalSurfaceElevated,
+            border = BorderStroke(1.dp, TerminalBorder)
+          ) {
+            Text(
+              text = position.pool,
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+          }
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = if (position.isPaper) ProfitGreenMuted else Color(0x1AF59E0B)
+          ) {
+            Text(
+              text = if (position.isPaper) "PAPER" else "LIVE",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (position.isPaper) ProfitGreen else WarningAmber,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+          }
+        }
+
+        Text(
+          text = String.format(Locale.US, "%+.2f%% (%+.3f SOL)", position.pnlPct, position.pnlSol),
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.Bold,
+          color = pnlColor
+        )
+      }
+
+      // CA Row
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+      ) {
+        Text(
+          text = "${position.contractAddress.take(10)}...${position.contractAddress.takeLast(8)}",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextMuted
+        )
+        IconButton(
+          onClick = onCopyCa,
+          modifier = Modifier.size(32.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ContentCopy,
+            contentDescription = "Copy Contract Address",
+            tint = TextSecondary,
+            modifier = Modifier.size(15.dp)
+          )
+        }
+      }
+
+      // Metrics Row
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+      ) {
+        MetricColumn("Entry MC", "$${formatCompactNumber(position.entryMarketCapUsd)}")
+        MetricColumn("Current MC", "$${formatCompactNumber(position.currentMarketCapUsd)}")
+        MetricColumn("Size", "${String.format(Locale.US, "%.2f", position.investedSol)} SOL")
+      }
+
+      OutlinedButton(
+        onClick = onPanicSell,
+        enabled = !isPendingSell,
+        modifier = Modifier
+          .fillMaxWidth()
+          .minimumInteractiveComponentSize()
+          .testTag("panic_sell_${position.id}"),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, LossRed.copy(alpha = 0.55f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+          containerColor = LossRedMuted,
+          contentColor = LossRed
+        )
+      ) {
+        Text(
+          text = if (isPendingSell) "Closing..." else stringResource(R.string.action_panic_sell),
+          style = MaterialTheme.typography.labelLarge
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ClosedPositionRow(
+  position: PositionEntity,
+  timeFormatter: SimpleDateFormat
+) {
+  val isProfit = position.pnlSol >= 0.0
+  val pnlColor = if (isProfit) ProfitGreen else LossRed
+  TerminalCard {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 10.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Column {
+        Text(
+          text = "$${position.symbol} • ${position.closeReason ?: "CLOSED"}",
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = TextPrimary
+        )
+        val ts = position.closedAtMillis ?: position.openedAtMillis
+        Text(
+          text = "${timeFormatter.format(Date(ts))} • Entry $${formatCompactNumber(position.entryMarketCapUsd)}",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextMuted
+        )
+      }
+      Text(
+        text = String.format(Locale.US, "%+.1f%% (%+.3f SOL)", position.pnlPct, position.pnlSol),
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.SemiBold,
+        color = pnlColor
+      )
+    }
+  }
+}
+
+@Composable
+private fun MetricColumn(label: String, value: String) {
+  Column {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = TextMuted
+    )
+    Text(
+      text = value,
+      style = MaterialTheme.typography.bodySmall,
+      fontWeight = FontWeight.Medium,
+      color = TextPrimary
+    )
+  }
+}
+
+@Composable
+private fun AgentLogRow(
+  log: AgentLogEntity,
+  timeFormatter: SimpleDateFormat
+) {
+  val agentColor = when (log.agentName) {
+    "SCOUT" -> ScoutTint
+    "ANALYST" -> AnalystTint
+    "SNIPER" -> SniperTint
+    "RISK" -> RiskTint
+    "BANK" -> BankTint
+    else -> TextSecondary
+  }
+  val levelColor = when (log.level) {
+    "PASS" -> ProfitGreen
+    "EXEC" -> ProfitGreen
+    "WARN" -> WarningAmber
+    "ERROR" -> LossRed
+    else -> TextSecondary
+  }
+
+  TerminalCard {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 9.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          Text(
+            text = "[${log.agentName}]",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = agentColor
+          )
+          Text(
+            text = log.level,
+            style = MaterialTheme.typography.labelSmall,
+            color = levelColor
+          )
+        }
+        Text(
+          text = timeFormatter.format(Date(log.timestampMillis)),
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMuted
+        )
+      }
+      Text(
+        text = log.message,
+        style = MaterialTheme.typography.bodySmall,
+        color = TextPrimary
+      )
+    }
+  }
+}
+
+@Composable
+private fun EmptyTerminalState(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  title: String,
+  subtitle: String
+) {
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .padding(24.dp),
+    contentAlignment = Alignment.Center
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = TextMuted,
+        modifier = Modifier.size(36.dp)
+      )
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        color = TextPrimary
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodyMedium,
+        color = TextSecondary
+      )
+    }
+  }
+}
+
+private fun formatCompactNumber(value: Double): String {
+  return when {
+    value >= 1_000_000.0 -> String.format(Locale.US, "%.2fM", value / 1_000_000.0)
+    value >= 1_000.0 -> String.format(Locale.US, "%.1fK", value / 1_000.0)
+    else -> String.format(Locale.US, "%.0f", value)
+  }
+}

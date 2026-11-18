@@ -1,0 +1,6 @@
+{
+  "name": "SolBot",
+  "description": "Automated Solana memecoin trading orchestration terminal via embedded Telegram TDLib bots.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

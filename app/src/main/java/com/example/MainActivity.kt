@@ -1,0 +1,266 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CandlestickChart
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.CandlestickChart
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.MainViewModel
+import com.example.ui.navigation.AppRoute
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.PositionsAndLogsScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TelegramAuthScreen
+import com.example.ui.theme.ProfitGreen
+import com.example.ui.theme.ProfitGreenMuted
+import com.example.ui.theme.SolBotTheme
+import com.example.ui.theme.TerminalBackground
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    val app = application as SolBotApplication
+    setContent {
+      SolBotTheme {
+        val viewModel: MainViewModel = viewModel(factory = MainViewModel.Factory(app))
+        SolBotTerminalApp(viewModel = viewModel)
+      }
+    }
+  }
+}
+
+private data class BottomNavTab(
+  val route: AppRoute,
+  val labelRes: Int,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+  val testTag: String
+)
+
+@Composable
+fun SolBotTerminalApp(viewModel: MainViewModel) {
+  val navController = rememberNavController()
+  val backStackEntry by navController.currentBackStackEntryAsState()
+  val currentDestination = backStackEntry?.destination
+
+  val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
+  val configState by viewModel.configState.collectAsStateWithLifecycle()
+  val authState by viewModel.authState.collectAsStateWithLifecycle()
+  val resolvedBots by viewModel.resolvedBots.collectAsStateWithLifecycle()
+  val logsState by viewModel.logsState.collectAsStateWithLifecycle()
+
+  val snackbarHostState = remember { SnackbarHostState() }
+  val scope = rememberCoroutineScope()
+
+  val showFeedback: (String) -> Unit = remember {
+    { message ->
+      scope.launch {
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(message)
+      }
+    }
+  }
+
+  val tabs = remember {
+    listOf(
+      BottomNavTab(
+        route = AppRoute.Dashboard,
+        labelRes = R.string.nav_dashboard,
+        selectedIcon = Icons.Rounded.Dashboard,
+        unselectedIcon = Icons.Outlined.Dashboard,
+        testTag = "nav_dashboard"
+      ),
+      BottomNavTab(
+        route = AppRoute.Settings,
+        labelRes = R.string.nav_settings,
+        selectedIcon = Icons.Rounded.Tune,
+        unselectedIcon = Icons.Outlined.Tune,
+        testTag = "nav_settings"
+      ),
+      BottomNavTab(
+        route = AppRoute.Positions,
+        labelRes = R.string.nav_positions,
+        selectedIcon = Icons.Rounded.CandlestickChart,
+        unselectedIcon = Icons.Outlined.CandlestickChart,
+        testTag = "nav_positions"
+      ),
+      BottomNavTab(
+        route = AppRoute.Telegram,
+        labelRes = R.string.nav_telegram,
+        selectedIcon = Icons.Rounded.Send,
+        unselectedIcon = Icons.Outlined.Send,
+        testTag = "nav_telegram"
+      )
+    )
+  }
+
+  val navigateToRoute: (AppRoute) -> Unit = { route ->
+    navController.navigate(route) {
+      popUpTo(navController.graph.findStartDestination().id) {
+        saveState = true
+      }
+      launchSingleTop = true
+      restoreState = true
+    }
+  }
+
+  Scaffold(
+    modifier = Modifier.fillMaxSize(),
+    containerColor = TerminalBackground,
+    contentWindowInsets = WindowInsets.safeDrawing,
+    snackbarHost = {
+      SnackbarHost(hostState = snackbarHostState) { data ->
+        Snackbar(
+          snackbarData = data,
+          containerColor = TerminalSurface,
+          contentColor = TextPrimary
+        )
+      }
+    },
+    bottomBar = {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = TerminalBorder)
+        NavigationBar(
+          containerColor = TerminalSurface,
+          tonalElevation = 0.dp
+        ) {
+          tabs.forEach { tab ->
+            val selected = currentDestination?.hasRoute(tab.route::class) == true
+            val label = stringResource(tab.labelRes)
+            NavigationBarItem(
+              selected = selected,
+              onClick = { navigateToRoute(tab.route) },
+              modifier = Modifier.testTag(tab.testTag),
+              icon = {
+                Icon(
+                  imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                  contentDescription = label
+                )
+              },
+              label = {
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.labelSmall
+                )
+              },
+              colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = ProfitGreen,
+                selectedTextColor = TextPrimary,
+                indicatorColor = ProfitGreenMuted,
+                unselectedIconColor = TextMuted,
+                unselectedTextColor = TextMuted
+              )
+            )
+          }
+        }
+      }
+    }
+  ) { innerPadding ->
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(TerminalBackground)
+        .padding(innerPadding)
+    ) {
+      NavHost(
+        navController = navController,
+        startDestination = AppRoute.Dashboard
+      ) {
+        composable<AppRoute.Dashboard> {
+          DashboardScreen(
+            state = dashboardState,
+            onSelectTimeframe = viewModel::selectTimeframe,
+            onToggleMode = viewModel::toggleTradingMode,
+            onToggleEngine = viewModel::toggleEngineService,
+            onNavigateToSettings = { navigateToRoute(AppRoute.Settings) }
+          )
+        }
+        composable<AppRoute.Settings> {
+          SettingsScreen(
+            config = configState,
+            onSaveSettings = viewModel::saveAgentSettings,
+            onResetPaperAccount = viewModel::resetPaperAccount,
+            onShowFeedback = showFeedback
+          )
+        }
+        composable<AppRoute.Positions> {
+          PositionsAndLogsScreen(
+            activePositions = dashboardState.activePositions,
+            closedPositions = dashboardState.closedPositions,
+            logs = logsState,
+            onPanicSell = viewModel::panicSell,
+            onClearLogs = viewModel::clearLogs,
+            onShowFeedback = showFeedback
+          )
+        }
+        composable<AppRoute.Telegram> {
+          TelegramAuthScreen(
+            config = configState,
+            authState = authState,
+            resolvedBots = resolvedBots,
+            isServiceRunning = dashboardState.isServiceRunning,
+            onInitializeTdlib = viewModel::initializeTelegram,
+            onSubmitPhone = viewModel::submitPhoneNumber,
+            onSubmitCode = viewModel::submitAuthCode,
+            onSubmitPassword = viewModel::submitPassword,
+            onLogout = viewModel::logoutTelegram,
+            onToggleService = viewModel::toggleEngineService,
+            onShowFeedback = showFeedback
+          )
+        }
+      }
+    }
+  }
+}
