@@ -313,7 +313,7 @@ fun TelegramAuthScreen(
                 .testTag("telegram_phone_input")
             )
 
-            OutlinedTextField(
+            if (authState is TelegramAuthState.WaitCode) OutlinedTextField(
               value = otpCodeInput,
               onValueChange = { otpCodeInput = it },
               label = { Text(stringResource(R.string.telegram_code_label)) },
@@ -327,7 +327,7 @@ fun TelegramAuthScreen(
                 .testTag("telegram_otp_input")
             )
 
-            OutlinedTextField(
+            if (authState is TelegramAuthState.WaitPassword) OutlinedTextField(
               value = passwordInput,
               onValueChange = { passwordInput = it },
               label = { Text(stringResource(R.string.telegram_password_label)) },
@@ -353,7 +353,7 @@ fun TelegramAuthScreen(
                   shape = RoundedCornerShape(10.dp),
                   colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
                 ) {
-                  Text(stringResource(R.string.telegram_send_phone_btn))
+                  Text("Get OTP")
                 }
               }
               is TelegramAuthState.WaitCode -> {
