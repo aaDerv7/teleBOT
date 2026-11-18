@@ -357,20 +357,20 @@ class AgentOrchestrator(
           AgentType.SNIPER,
           LogLevel.EXEC,
           "LIVE BUY sent to $TROJAN_BOT for $${report.symbol} (${String.format(Locale.US, "%.2f", config.tradeSizeSol)} SOL)",
-          report.contractAddress
+          report.mint
         )
       } else {
-        pendingLiveBuys.remove(report.contractAddress)
+        pendingLiveBuys.remove(report.mint)
         repository.addLog(
           AgentType.SNIPER,
           LogLevel.ERROR,
           "LIVE BUY failed for $${report.symbol}: ${sendRes.exceptionOrNull()?.message}",
-          report.contractAddress
+          report.mint
         )
       }
     } else {
       val openResult = repository.openPosition(
-        contractAddress = report.contractAddress,
+        contractAddress = report.mint,
         symbol = report.symbol,
         pool = pool,
         entryMarketCapUsd = report.marketCapUsd ?: return,
@@ -382,15 +382,15 @@ class AgentOrchestrator(
         repository.addLog(
           AgentType.SNIPER,
           LogLevel.EXEC,
-          "PAPER BUY $${report.symbol} • ${String.format(Locale.US, "%.2f", config.tradeSizeSol)} SOL @ MC $${formatCompact(report.marketCapUsd)}",
-          report.contractAddress
+          "PAPER BUY $${report.symbol} • ${String.format(Locale.US, "%.2f", config.tradeSizeSol)} SOL @ MC $${formatCompact(report.marketCapUsd ?: 0.0)}",
+          report.mint
         )
       } else {
         repository.addLog(
           AgentType.SNIPER,
           LogLevel.WARN,
           "PAPER BUY blocked for $${report.symbol}: ${openResult.exceptionOrNull()?.message}",
-          report.contractAddress
+          report.mint
         )
       }
     }
@@ -408,7 +408,7 @@ class AgentOrchestrator(
             event.symbol != null && r.symbol.equals(event.symbol, ignoreCase = true)
           }?.also { pendingLiveBuys.remove(it.key) }?.value
 
-        val ca = event.contractAddress ?: matchedReport?.contractAddress ?: return
+        val ca = event.contractAddress ?: matchedReport?.mint ?: return
         val symbol = event.symbol ?: matchedReport?.symbol ?: ca.take(4)
         val entryMc = event.entryMarketCapUsd ?: matchedReport?.marketCapUsd ?: return
         val spentSol = event.spentSol ?: config.tradeSizeSol
