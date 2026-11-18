@@ -43,7 +43,8 @@ data class OrchestratorStatus(
 class AgentOrchestrator(
   private val telegramGateway: TelegramGateway,
   private val repository: TradingRepository,
-  private val preferences: SettingsPreferencesRepository
+  private val preferences: SettingsPreferencesRepository,
+  private val pumpPortal: PumpPortalWebSocketClient
 ) {
   companion object {
     const val RICK_BOT = "@RickBurpBot"
@@ -101,13 +102,21 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.TDLIB,
         LogLevel.INFO,
-        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • source ${cfg.sourceBotUsername}"
+        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal migrations"
       )
     }
 
     val messageRouterJob = scope.launch {
       telegramGateway.incomingMessages.collect { msg ->
         handleIncomingMessage(msg)
+      }
+    }
+
+    pumpPortal.start()
+
+    val pumpPortalJob = scope.launch {
+      pumpPortal.migrations.collect { migration ->
+        handlePumpPortalMigration(migration, _currentConfig.value)
       }
     }
 
@@ -126,12 +135,13 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, messageRouterJob, scoutDispatcherJob, riskPollJob)
+    pipelineJobs = listOf(configListenerJob, messageRouterJob, pumpPortalJob, scoutDispatcherJob, riskPollJob)
   }
 
   fun stop() {
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
+    pumpPortal.stop()
     _status.value = OrchestratorStatus(isRunning = false)
     scope.launch {
       repository.addLog(AgentType.TDLIB, LogLevel.INFO, "Orchestrator paused")
@@ -181,17 +191,12 @@ class AgentOrchestrator(
   private suspend fun handleIncomingMessage(msg: IncomingTelegramMessage) {
     val config = _currentConfig.value
     val senderLower = msg.senderUsername.lowercase(Locale.US)
-    val configuredSourceLower = config.sourceBotUsername.lowercase(Locale.US)
-
     when {
       senderLower.contains("rickburpbot") || senderLower == RICK_BOT.lowercase(Locale.US) -> {
         handleRickReply(msg.text, config)
       }
       senderLower.contains("solana_trojanbot") || senderLower == TROJAN_BOT.lowercase(Locale.US) -> {
         handleTrojanReply(msg.text, config)
-      }
-      senderLower == configuredSourceLower -> {
-        handleScoutSignal(msg.text, config)
       }
       else -> {
         // Fallback detection if chatId wasn't mapped yet via SearchPublicChat
@@ -205,8 +210,40 @@ class AgentOrchestrator(
     }
   }
 
-  private suspend fun handleScoutSignal(text: String, config: AgentConfig) {
-    val signal = BotMessageParser.parseNewPairMessage(text) ?: return
+  private suspend fun handlePumpPortalMigration(
+    migration: PumpPortalMigration,
+    config: AgentConfig
+  ) {
+    val dex = pumpPortal.fetchDexMetadata(migration.mint)
+    val pool = when {
+      migration.pool.contains("raydium", true) -> "Raydium"
+      migration.pool.contains("pump", true) -> "PumpSwap"
+      dex?.pool?.equals("Raydium", true) == true -> "Raydium"
+      dex?.pool?.equals("PumpSwap", true) == true -> "PumpSwap"
+      else -> migration.pool
+    }
+    val symbol = dex?.symbol?.takeIf { it.isNotBlank() }
+      ?: migration.cachedSymbol?.takeIf { it.isNotBlank() }
+      ?: migration.cachedName?.takeIf { it.isNotBlank() }
+      ?: migration.mint.take(4)
+    val signal = NewPairSignal(
+      contractAddress = migration.mint,
+      symbol = symbol.uppercase(Locale.US),
+      liquidityUsd = dex?.liquidityUsd ?: 0.0,
+      marketCapUsd = dex?.marketCapUsd ?: 0.0,
+      pool = pool
+    )
+    repository.addLog(
+      AgentType.SCOUT,
+      LogLevel.INFO,
+      "PumpPortal migration • \${signal.symbol} • \${signal.pool}" +
+        if (migration.signature.isNotBlank()) " • tx \${migration.signature.take(8)}..." else "",
+      signal.contractAddress
+    )
+    processScoutSignal(signal, config)
+  }
+
+  private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig) {
     val now = System.currentTimeMillis()
 
     // Prune expired entries
