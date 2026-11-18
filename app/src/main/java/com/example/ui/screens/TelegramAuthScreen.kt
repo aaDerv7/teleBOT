@@ -97,6 +97,14 @@ fun TelegramAuthScreen(
   var phoneInput by remember { mutableStateOf(config.phoneNumber) }
   var otpCodeInput by remember { mutableStateOf("") }
   var passwordInput by remember { mutableStateOf("") }
+  var requestOtpAfterInit by remember { mutableStateOf(false) }
+
+  LaunchedEffect(authState, requestOtpAfterInit) {
+    if (requestOtpAfterInit && authState is TelegramAuthState.WaitPhoneNumber) {
+      requestOtpAfterInit = false
+      onSubmitPhone(phoneInput)
+    }
+  }
 
   LaunchedEffect(config.apiId, config.apiHash, config.phoneNumber) {
     if (apiIdInput.isBlank() && config.apiId > 0) apiIdInput = config.apiId.toString()
@@ -341,21 +349,9 @@ fun TelegramAuthScreen(
                 .testTag("telegram_password_input")
             )
 
-            // Context-aware Primary Action
+            // Keep the OTP action visible while TDLib initializes. If the client
+            // is not ready yet, queue the phone submission for WaitPhoneNumber.
             when (authState) {
-              is TelegramAuthState.WaitPhoneNumber -> {
-                Button(
-                  onClick = { onSubmitPhone(phoneInput) },
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .testTag("telegram_send_phone_btn"),
-                  shape = RoundedCornerShape(10.dp),
-                  colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
-                ) {
-                  Text("Get OTP")
-                }
-              }
               is TelegramAuthState.WaitCode -> {
                 Button(
                   onClick = { onSubmitCode(otpCodeInput) },
@@ -366,7 +362,7 @@ fun TelegramAuthScreen(
                   shape = RoundedCornerShape(10.dp),
                   colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
                 ) {
-                  Text(stringResource(R.string.telegram_verify_code_btn))
+                  Text("Verify OTP")
                 }
               }
               is TelegramAuthState.WaitPassword -> {
@@ -398,15 +394,23 @@ fun TelegramAuthScreen(
               }
               else -> {
                 Button(
-                  onClick = { onInitializeTdlib(apiIdInput, apiHashInput, phoneInput) },
+                  onClick = {
+                    if (authState is TelegramAuthState.WaitPhoneNumber) {
+                      requestOtpAfterInit = false
+                      onSubmitPhone(phoneInput)
+                    } else {
+                      requestOtpAfterInit = true
+                      onInitializeTdlib(apiIdInput, apiHashInput, phoneInput)
+                    }
+                  },
                   modifier = Modifier
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
-                    .testTag("telegram_connect_btn"),
+                    .testTag("telegram_send_phone_btn"),
                   shape = RoundedCornerShape(10.dp),
                   colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
                 ) {
-                  Text(stringResource(R.string.telegram_connect_btn))
+                  Text("Get OTP")
                 }
               }
             }
