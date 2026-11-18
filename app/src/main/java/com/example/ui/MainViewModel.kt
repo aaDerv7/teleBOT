@@ -32,13 +32,13 @@ import kotlinx.coroutines.launch
 
 data class DashboardUiState(
   val config: AgentConfig = AgentConfig(),
-  val wallet: WalletBalanceEntity = WalletBalanceEntity("paper", 14.85, 14.85, 0.0),
+  val wallet: WalletBalanceEntity = WalletBalanceEntity("paper", 10.0 / 144.78, 10.0 / 144.78, 0.0),
   val activePositions: List<PositionEntity> = emptyList(),
   val closedPositions: List<PositionEntity> = emptyList(),
   val chartPoints: List<PortfolioSnapshotEntity> = emptyList(),
   val selectedTimeframe: Timeframe = Timeframe.LIVE,
   val orchestratorStatus: OrchestratorStatus = OrchestratorStatus(),
-  val totalBalanceUsd: Double = 2150.0,
+  val totalBalanceUsd: Double = 10.0,
   val totalPnlUsd: Double = 0.0,
   val totalPnlPct: Double = 0.0,
   val multiplier: Double = 1.0,
