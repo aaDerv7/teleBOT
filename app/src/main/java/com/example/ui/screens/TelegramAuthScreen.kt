@@ -321,6 +321,19 @@ fun TelegramAuthScreen(
                 .testTag("telegram_phone_input")
             )
 
+            Text(
+              text = "OTP Verification",
+              style = MaterialTheme.typography.titleSmall,
+              color = TextPrimary
+            )
+            if (authState !is TelegramAuthState.WaitCode) {
+              Text(
+                text = "Enter your phone number and tap GET OTP. The code field appears here when Telegram sends the login code.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+              )
+            }
+
             if (authState is TelegramAuthState.WaitCode) OutlinedTextField(
               value = otpCodeInput,
               onValueChange = { otpCodeInput = it },
