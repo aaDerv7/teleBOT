@@ -71,7 +71,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       phoneNumber = prefs[Keys.PHONE_NUMBER] ?: "",
       minLiquidityUsd = prefs[Keys.MIN_LIQUIDITY_USD] ?: 10_000.0,
       maxMarketCapUsd = prefs[Keys.MAX_MARKET_CAP_USD] ?: 100_000.0,
-      sourceBotUsername = prefs[Keys.SOURCE_BOT_USERNAME] ?: "@DefinedBot",
+      sourceBotUsername = prefs[Keys.SOURCE_BOT_USERNAME] ?: "@gmgnsignals",
       maxTop10HoldersPct = prefs[Keys.MAX_TOP10_HOLDERS_PCT] ?: 25.0,
       maxDevHoldingPct = prefs[Keys.MAX_DEV_HOLDING_PCT] ?: 5.0,
       maxInsiderBundlePct = prefs[Keys.MAX_INSIDER_BUNDLE_PCT] ?: 10.0,
@@ -153,6 +153,6 @@ class SettingsPreferencesRepository(private val context: Context) {
 
   private fun normalizeBotUsername(raw: String): String {
     val trimmed = raw.trim()
-    return if (trimmed.isEmpty()) "@DefinedBot" else if (trimmed.startsWith("@")) trimmed else "@$trimmed"
+    return if (trimmed.isEmpty()) "@gmgnsignals" else if (trimmed.startsWith("@")) trimmed else "@$trimmed"
   }
 }
