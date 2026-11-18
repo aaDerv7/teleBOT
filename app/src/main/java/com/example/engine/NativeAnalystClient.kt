@@ -78,7 +78,10 @@ class NativeAnalystClient {
         val devPct = if (supply > 0.0 && creatorBalance.isFinite()) {
           (creatorBalance / supply) * 100.0
         } else null
-        val insiderPct = if (holders.length() == 0) null else {
+        val hasInsiderFlags = (0 until holders.length()).any { i ->
+          holders.optJSONObject(i)?.has("insider") == true
+        }
+        val insiderPct = if (holders.length() == 0 || !hasInsiderFlags) null else {
           (0 until holders.length()).sumOf { i ->
             val holder = holders.optJSONObject(i) ?: JSONObject()
             if (holder.optBoolean("insider", false)) holder.optDouble("pct", 0.0) else 0.0
