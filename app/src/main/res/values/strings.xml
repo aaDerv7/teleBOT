@@ -3,6 +3,7 @@
 
     <!-- Navigation -->
     <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_analyst">Analyst</string>
     <string name="nav_settings">Settings</string>
     <string name="nav_positions">Positions</string>
     <string name="nav_telegram">Telegram</string>
@@ -39,7 +40,7 @@
 
     <!-- Telegram Auth -->
     <string name="telegram_auth_title">Telegram TDLib Session</string>
-    <string name="telegram_auth_subtitle">Headless native client for @DefinedBot, @RickBurpBot, and @solana_trojanbot</string>
+    <string name="telegram_auth_subtitle">Headless native client for @DefinedBot, and @solana_trojanbot</string>
     <string name="telegram_api_id_label">API ID (my.telegram.org)</string>
     <string name="telegram_api_hash_label">API Hash</string>
     <string name="telegram_phone_label">Phone Number (e.g. +15551234567)</string>
