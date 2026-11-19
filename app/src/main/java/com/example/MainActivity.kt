@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
@@ -59,7 +59,7 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.AnalystScreen
 import com.example.ui.screens.PositionsAndLogsScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.TelegramAuthScreen
+import com.example.ui.screens.WalletScreen
 import com.example.ui.theme.ProfitGreen
 import com.example.ui.theme.ProfitGreenMuted
 import com.example.ui.theme.SolBotTheme
@@ -100,8 +100,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
 
   val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
   val configState by viewModel.configState.collectAsStateWithLifecycle()
-  val authState by viewModel.authState.collectAsStateWithLifecycle()
-  val resolvedBots by viewModel.resolvedBots.collectAsStateWithLifecycle()
+  val walletState by viewModel.walletUiState.collectAsStateWithLifecycle()
   val logsState by viewModel.logsState.collectAsStateWithLifecycle()
   val analystAudits by viewModel.analystAudits.collectAsStateWithLifecycle()
 
@@ -148,11 +147,11 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
         testTag = "nav_positions"
       ),
       BottomNavTab(
-        route = AppRoute.Telegram,
-        labelRes = R.string.nav_telegram,
-        selectedIcon = Icons.Rounded.Send,
-        unselectedIcon = Icons.Outlined.Send,
-        testTag = "nav_telegram"
+        route = AppRoute.Wallet,
+        labelRes = R.string.nav_wallet,
+        selectedIcon = Icons.Rounded.AccountBalanceWallet,
+        unselectedIcon = Icons.Outlined.AccountBalanceWallet,
+        testTag = "nav_wallet"
       )
     )
   }
@@ -259,19 +258,16 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             onShowFeedback = showFeedback
           )
         }
-        composable<AppRoute.Telegram> {
-          TelegramAuthScreen(
-            config = configState,
-            authState = authState,
-            resolvedBots = resolvedBots,
-            isServiceRunning = dashboardState.isServiceRunning,
-            onInitializeTdlib = viewModel::initializeTelegram,
-            onSubmitPhone = viewModel::submitPhoneNumber,
-            onSubmitCode = viewModel::submitAuthCode,
-            onSubmitPassword = viewModel::submitPassword,
-            onLogout = viewModel::logoutTelegram,
-            onToggleService = viewModel::toggleEngineService,
-            onShowFeedback = showFeedback
+        composable<AppRoute.Wallet> {
+          WalletScreen(
+            address = walletState.publicAddress,
+            apiKeySaved = walletState.apiKeySaved,
+            balanceSol = walletState.balanceSol,
+            refreshing = walletState.isRefreshing,
+            onSave = viewModel::saveLightningWallet,
+            onRefresh = viewModel::refreshLightningBalance,
+            onDisconnect = viewModel::disconnectLightningWallet,
+            feedback = showFeedback
           )
         }
       }
