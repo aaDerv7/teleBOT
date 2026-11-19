@@ -117,6 +117,7 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
     AnalystDecision.PASS -> ProfitGreen
     AnalystDecision.REJECTED -> LossRed
     AnalystDecision.PENDING -> WarningAmber
+    AnalystDecision.SKIPPED -> TextMuted
   }
   TerminalCard {
     Column(
@@ -153,6 +154,7 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
               AnalystDecision.PASS -> "LOLOS"
               AnalystDecision.REJECTED -> "DITOLAK"
               AnalystDecision.PENDING -> "PENDING"
+              AnalystDecision.SKIPPED -> "SKIP"
             },
             color = decisionColor,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
