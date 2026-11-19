@@ -61,6 +61,7 @@ class AgentOrchestrator(
   private val scoutQueue = Channel<NewPairSignal>(capacity = 64)
   private val nativeAnalyst = NativeAnalystClient()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
+  private val analystAuditsLock = Any()
   val analystAudits: StateFlow<List<AnalystAuditRecord>> = _analystAudits.asStateFlow()
   private val seenContracts = ConcurrentHashMap<String, Long>()
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
@@ -113,10 +114,12 @@ class AgentOrchestrator(
       }
     }
 
-    val analystDispatcherJob = scope.launch {
-      for (candidate in scoutQueue) {
-        if (!isActive) break
-        dispatchScoutToAnalyst(candidate, _currentConfig.value)
+    val analystDispatcherJobs = (1..3).map {
+      scope.launch {
+        for (candidate in scoutQueue) {
+          if (!isActive) break
+          dispatchScoutToAnalyst(candidate, _currentConfig.value)
+        }
       }
     }
 
@@ -127,7 +130,7 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpPortalJob, analystDispatcherJob, riskPollJob)
+    pipelineJobs = listOf(configListenerJob, pumpPortalJob, riskPollJob) + analystDispatcherJobs
   }
 
   fun stop() {
@@ -214,6 +217,23 @@ class AgentOrchestrator(
 
 
   private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
+    val placeholder = AnalystAuditRecord(
+      mint = candidate.contractAddress,
+      symbol = candidate.symbol,
+      pool = candidate.pool,
+      decision = AnalystDecision.PENDING,
+      riskLevel = "Checking",
+      riskScore = null,
+      top10HoldersPct = null,
+      devHoldingPct = null,
+      insiderPct = null,
+      liquidityUsd = null,
+      marketCapUsd = null,
+      reasons = listOf("RugCheck + DexScreener audit in progress")
+    )
+    synchronized(analystAuditsLock) {
+      _analystAudits.value = (listOf(placeholder) + _analystAudits.value.filterNot { it.mint == candidate.contractAddress }).take(50)
+    }
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
       "Analyzing ${candidate.symbol} • RugCheck + DexScreener parallel", candidate.contractAddress)
 
@@ -223,8 +243,8 @@ class AgentOrchestrator(
       security.await() to market.await()
     }
     var dex = firstDex
-    if (dex == null) { delay(1_500L); dex = nativeAnalyst.fetchDexMarket(candidate.contractAddress) }
-    if (dex == null) { delay(2_500L); dex = nativeAnalyst.fetchDexMarket(candidate.contractAddress) }
+    if (dex == null) { delay(1_500L); dex = runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull() }
+    if (dex == null) { delay(2_500L); dex = runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull() }
 
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
@@ -269,7 +289,9 @@ class AgentOrchestrator(
       tokenName = dex?.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
       imageUrl = dex?.imageUrl
     )
-    _analystAudits.value = (listOf(audit) + _analystAudits.value).take(50)
+    synchronized(analystAuditsLock) {
+      _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
+    }
     when (decision) {
       AnalystDecision.PASS -> {
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
