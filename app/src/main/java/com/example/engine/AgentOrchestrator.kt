@@ -107,15 +107,15 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.SCOUT,
         LogLevel.INFO,
-        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal migrations"
+        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal New Pairs"
       )
     }
 
     pumpPortal.start()
 
     val pumpPortalJob = scope.launch {
-      pumpPortal.migrations.collect { migration ->
-        handlePumpPortalMigration(migration, _currentConfig.value)
+      pumpPortal.newPairs.collect { migration ->
+        handlePumpPortalNewPair(migration, _currentConfig.value)
       }
     }
 
@@ -155,8 +155,8 @@ class AgentOrchestrator(
     else processClosedPosition(position, position.pnlPct, position.pnlSol, 1.0, "PANIC_SELL", config)
   }
 
-  private suspend fun handlePumpPortalMigration(
-    migration: PumpPortalMigration,
+  private suspend fun handlePumpPortalNewPair(
+    migration: PumpPortalNewPair,
     config: AgentConfig
   ) {
     val pool = when {
@@ -179,7 +179,7 @@ class AgentOrchestrator(
     repository.addLog(
       AgentType.SCOUT,
       LogLevel.INFO,
-      "PumpPortal migration • ${signal.symbol} • ${signal.pool}" +
+      "PumpPortal NEW PAIR • ${signal.symbol} • ${signal.pool}" +
         if (migration.signature.isNotBlank()) " • tx ${migration.signature.take(8)}..." else "",
       signal.contractAddress
     )
@@ -187,7 +187,7 @@ class AgentOrchestrator(
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig) {
     if (!config.scoutAutoEnabled) {
-      repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Auto Mode OFF • migration ignored", signal.contractAddress)
+      repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Auto Mode OFF • new pair ignored", signal.contractAddress)
       return
     }
     val now = System.currentTimeMillis()
@@ -198,21 +198,8 @@ class AgentOrchestrator(
       return
     }
 
-    // Pool filter
-    val poolMatches = when (config.targetPool) {
-      TargetPool.ALL -> true
-      TargetPool.RAYDIUM -> signal.pool.equals("Raydium", ignoreCase = true)
-      TargetPool.PUMPSWAP -> signal.pool.equals("PumpSwap", ignoreCase = true)
-    }
-    if (!poolMatches) {
-      repository.addLog(
-        AgentType.SCOUT,
-        LogLevel.INFO,
-        "Filtered $${signal.symbol} (${signal.pool} != ${config.targetPool.label})",
-        signal.contractAddress
-      )
-      return
-    }
+    // New tokens arrive before their DEX is indexed. Never discard an unknown pool at Scout intake.
+    // The target-pool constraint is enforced after DexScreener resolves the actual pool.
 
     // Publish the Analyst row at Scout intake, not when a worker eventually dequeues it.
     val placeholder = AnalystAuditRecord(
@@ -306,12 +293,26 @@ class AgentOrchestrator(
       if (rug.riskLevel.equals("Danger", true)) reasons += "RugCheck risk level: Danger"
       if (rug.riskLevel.equals("Warn", true)) reasons += "RugCheck risk level: Warn — manual review required"
       if (rug.riskLevel.equals("Unknown", true)) reasons += "RugCheck risk classification unavailable"
+      if (config.targetPool != TargetPool.ALL) {
+        val resolvedPool = dex.pool
+        val poolKnown = resolvedPool.isNotBlank() && !resolvedPool.equals("unknown", true)
+        if (!poolKnown) {
+          reasons += "Target pool unresolved; waiting for DEX metadata"
+        } else {
+          val matchesTarget = when (config.targetPool) {
+            TargetPool.ALL -> true
+            TargetPool.RAYDIUM -> resolvedPool.equals("Raydium", true)
+            TargetPool.PUMPSWAP -> resolvedPool.equals("PumpSwap", true)
+          }
+          if (!matchesTarget) reasons += "Target pool mismatch: $resolvedPool != ${config.targetPool.label}"
+        }
+      }
       if (liquidity == null || liquidity <= 0.0) reasons += "Liquidity data unavailable"
       else if (liquidity < config.minLiquidityUsd) reasons += "Liquidity $${formatCompact(liquidity)} < min $${formatCompact(config.minLiquidityUsd)}"
       if (marketCap == null || marketCap <= 0.0) reasons += "Market cap / FDV unavailable"
       else if (marketCap > config.maxMarketCapUsd) reasons += "Market cap $${formatCompact(marketCap)} > max $${formatCompact(config.maxMarketCapUsd)}"
 
-      val hardFailure = reasons.any { it.contains("active", true) || it.contains(" > ") || it.contains("Danger", true) }
+      val hardFailure = reasons.any { it.contains("active", true) || it.contains(" > ") || it.contains("Danger", true) || it.startsWith("Target pool mismatch") }
       decision = when {
         hardFailure -> AnalystDecision.REJECTED
         reasons.isEmpty() -> AnalystDecision.PASS
@@ -404,10 +405,12 @@ class AgentOrchestrator(
           "LIVE BUY BLOCKED • Lightning wallet is not connected", report.mint)
         return@withLock null
       }
-      // Keep the existing fresh confirmed-balance check for every LIVE entry.
-      val walletBalanceSol = lightningClient.getSolBalance(walletAddress) ?: run {
-        repository.addLog(AgentType.SNIPER, LogLevel.ERROR,
-          "LIVE BUY BLOCKED • cannot verify current on-chain SOL balance", report.mint)
+      // Read the shared Wallet tab balance. Wallet is the single balance source;
+      // the reservation lock prevents parallel Sniper entries from allocating the same SOL.
+      val walletBalanceSol = repository.getWalletOnce(isPaper = false).solBalance.coerceAtLeast(0.0)
+      if (walletBalanceSol <= 0.0) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "LIVE BUY BLOCKED • Wallet balance is empty or not refreshed yet", report.mint)
         return@withLock null
       }
       val reserveSol = config.walletReserveSol.coerceAtLeast(0.0)
@@ -456,9 +459,7 @@ class AgentOrchestrator(
         config.solPriceUsd, report.tokenName, report.imageUrl
       )
       if (openResult.isSuccess) {
-        lightningClient.getSolBalance(allocation.walletAddress)?.let {
-          repository.setLiveWalletBalance(it, config.solPriceUsd)
-        }
+        // openPosition already deducts the confirmed entry from the shared Wallet balance.
         repository.addLog(AgentType.SNIPER, LogLevel.PASS,
           "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", allocation.entrySizeSol)} SOL • ${signature.take(10)}…",
           report.mint)
@@ -535,7 +536,6 @@ class AgentOrchestrator(
       }
       val fraction = percent / 100.0
       processClosedPosition(position, position.pnlPct, position.pnlSol * fraction, fraction, reason, config)
-      lightningClient.getSolBalance(walletAddress)?.let { repository.setLiveWalletBalance(it, config.solPriceUsd) }
     } finally {
       pendingLiveSells.remove(position.id)
     }
