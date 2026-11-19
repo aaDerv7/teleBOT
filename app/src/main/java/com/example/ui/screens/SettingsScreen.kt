@@ -74,6 +74,7 @@ fun SettingsScreen(
   var analystAuto by remember { mutableStateOf(config.analystAutoEnabled) }
   var riskAuto by remember { mutableStateOf(config.riskAutoEnabled) }
   var bankAuto by remember { mutableStateOf(config.bankAutoEnabled) }
+  var sniperAuto by remember { mutableStateOf(config.sniperAutoEnabled) }
   var minLiq by remember { mutableStateOf(config.minLiquidityUsd.toInt().toString()) }
   var maxMc by remember { mutableStateOf(config.maxMarketCapUsd.toInt().toString()) }
 
@@ -86,6 +87,7 @@ fun SettingsScreen(
 
   var tradeSizeSol by remember { mutableStateOf(config.tradeSizeSol.toString()) }
   var autoSizing by remember { mutableStateOf(config.autoSizingEnabled) }
+  var walletReserveSol by remember { mutableStateOf(config.walletReserveSol.toString()) }
   var maxTradeSizeSol by remember { mutableStateOf(config.maxTradeSizeSol.toString()) }
   var riskPerTradePct by remember { mutableStateOf(config.riskPerTradePct.toString()) }
   var liquidityUsageCapPct by remember { mutableStateOf(config.liquidityUsageCapPct.toString()) }
@@ -109,6 +111,7 @@ fun SettingsScreen(
     analystAuto = config.analystAutoEnabled
     riskAuto = config.riskAutoEnabled
     bankAuto = config.bankAutoEnabled
+    sniperAuto = config.sniperAutoEnabled
     minLiq = config.minLiquidityUsd.toInt().toString()
     maxMc = config.maxMarketCapUsd.toInt().toString()
     maxTop10 = config.maxTop10HoldersPct.toString()
@@ -119,6 +122,7 @@ fun SettingsScreen(
     requireFreezeDisabled = config.requireFreezeDisabled
     tradeSizeSol = config.tradeSizeSol.toString()
     autoSizing = config.autoSizingEnabled
+    walletReserveSol = config.walletReserveSol.toString()
     maxTradeSizeSol = config.maxTradeSizeSol.toString()
     riskPerTradePct = config.riskPerTradePct.toString()
     liquidityUsageCapPct = config.liquidityUsageCapPct.toString()
@@ -229,16 +233,10 @@ fun SettingsScreen(
       // 3. Sniper
       item {
         AgentConfigSection(title = "3. Sniper • Execution", accentColor = SniperTint) {
-          TerminalSwitchRow(
-            label = "Auto Mode • Dynamic Position Sizing",
-            checked = autoSizing,
-            onCheckedChange = { autoSizing = it }
-          )
-          Text(
-            text = if (autoSizing) "Entry size adapts to wallet risk budget and market liquidity. Manual Trade Size is used when Auto Mode is off." else "Manual mode uses a fixed Trade Size for each approved token.",
-            color = TextSecondary,
-            style = MaterialTheme.typography.bodySmall
-          )
+          TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = sniperAuto, onCheckedChange = { sniperAuto = it })
+          Text(if (sniperAuto) "Sniper may buy automatically after Analyst PASS. Every LIVE buy first verifies the wallet on-chain SOL balance." else "Auto-buy disabled; Analyst PASS waits for manual entry.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = autoSizing, onCheckedChange = { autoSizing = it })
+          Text(if (autoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, max order and spendable wallet balance." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Trade Size (SOL)",
@@ -254,6 +252,7 @@ fun SettingsScreen(
               modifier = Modifier.weight(1f)
             )
           }
+          TerminalNumberField(label = "Wallet Reserve (SOL)", value = walletReserveSol, onValueChange = { walletReserveSol = it }, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Risk / Trade (%)",
@@ -383,6 +382,7 @@ fun SettingsScreen(
                 analystAutoEnabled = analystAuto,
                 riskAutoEnabled = riskAuto,
                 bankAutoEnabled = bankAuto,
+                sniperAutoEnabled = sniperAuto,
                 minLiquidityUsd = minLiq.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.minLiquidityUsd,
                 maxMarketCapUsd = maxMc.toDoubleOrNull()?.coerceAtLeast(100.0) ?: config.maxMarketCapUsd,
                 maxTop10HoldersPct = maxTop10.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxTop10HoldersPct,
@@ -393,6 +393,7 @@ fun SettingsScreen(
                 requireFreezeDisabled = requireFreezeDisabled,
                 tradeSizeSol = tradeSizeSol.toDoubleOrNull()?.coerceAtLeast(0.01) ?: config.tradeSizeSol,
                 autoSizingEnabled = autoSizing,
+                walletReserveSol = walletReserveSol.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: config.walletReserveSol,
                 maxTradeSizeSol = maxTradeSizeSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxTradeSizeSol,
                 riskPerTradePct = riskPerTradePct.toDoubleOrNull()?.coerceIn(0.1, 10.0) ?: config.riskPerTradePct,
                 liquidityUsageCapPct = liquidityUsageCapPct.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: config.liquidityUsageCapPct,
