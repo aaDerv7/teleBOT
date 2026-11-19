@@ -281,14 +281,14 @@ class AgentOrchestrator(
   ) {
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
-    val symbol = dex.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
-    val liquidity = dex.liquidityUsd
-    val marketCap = dex.marketCapUsd
+    val symbol = jupiter.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
+    val liquidity = jupiter.liquidityUsd
+    val marketCap = jupiter.marketCapUsd
     if (rug == null) reasons += "RugCheck report unavailable"
 
     // Conservative clone heuristic: exact name + symbol collision across different mints
     // is flagged for manual review only; it is never treated as proof or auto-rejected.
-    val candidateName = dex.tokenName?.takeIf { it.isNotBlank() } ?: rug?.name?.takeIf { it.isNotBlank() }
+    val candidateName = jupiter.tokenName?.takeIf { it.isNotBlank() } ?: rug?.name?.takeIf { it.isNotBlank() }
     val possibleClone = if (!candidateName.isNullOrBlank() && symbol.isNotBlank()) {
       synchronized(analystAuditsLock) {
         _analystAudits.value.firstOrNull { previous ->
@@ -328,7 +328,7 @@ class AgentOrchestrator(
       if (rug.riskLevel.equals("Warn", true)) reasons += "RugCheck risk level: Warn — manual review required"
       if (rug.riskLevel.equals("Unknown", true)) reasons += "RugCheck risk classification unavailable"
       if (config.targetPool != TargetPool.ALL) {
-        val resolvedPool = dex.pool
+        val resolvedPool = jupiter.pool
         val poolKnown = resolvedPool.isNotBlank() && !resolvedPool.equals("unknown", true)
         if (!poolKnown) {
           reasons += "Target pool unresolved; waiting for DEX metadata"
@@ -355,13 +355,13 @@ class AgentOrchestrator(
     }
 
     val audit = AnalystAuditRecord(
-      mint = candidate.contractAddress, symbol = symbol, pool = dex.pool,
+      mint = candidate.contractAddress, symbol = symbol, pool = jupiter.pool,
       decision = decision, riskLevel = riskLevel, riskScore = rug?.riskScore,
       top10HoldersPct = rug?.top10HoldersPct, devHoldingPct = rug?.devHoldingPct,
       insiderPct = rug?.insiderPct, liquidityUsd = liquidity, marketCapUsd = marketCap,
       reasons = reasons.ifEmpty { listOf("RugCheck Good • configured security and market checks passed") },
-      tokenName = dex.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
-      imageUrl = dex.imageUrl
+      tokenName = jupiter.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
+      imageUrl = jupiter.imageUrl
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
