@@ -371,11 +371,9 @@ class AgentOrchestrator(
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
           "LOLOS ${audit.symbol} • RugCheck ${audit.riskLevel} • Top10 ${formatPct(audit.top10HoldersPct ?: 0.0)}% • Liq $${formatCompact(liquidity)} • MC $${formatCompact(marketCap)}",
           audit.mint)
-        if (config.analystAutoEnabled) {
-          triggerSniper(audit, audit.pool, config)
-        } else {
-          repository.addLog(AgentType.ANALYST, LogLevel.INFO, "Audit PASS • Auto Mode OFF, waiting for manual approval", audit.mint)
-        }
+        // Analyst Auto controls the audit workflow, not whether a PASS may reach Sniper.
+        // Sniper Auto is the single switch that decides whether this PASS is auto-entered.
+        triggerSniper(audit, audit.pool, config)
       }
       AnalystDecision.REJECTED -> repository.addLog(AgentType.ANALYST, LogLevel.WARN,
         "DITOLAK ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
