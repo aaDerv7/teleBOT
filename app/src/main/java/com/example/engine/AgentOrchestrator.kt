@@ -306,7 +306,7 @@ class AgentOrchestrator(
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIVE BUY blocked: connect a PumpPortal Lightning wallet first", report.mint)
         return
       }
-      val result = lightningClient.trade(apiKey, "buy", report.mint, String.format(Locale.US, "%.6f", config.tradeSizeSol), true, config.slippagePct, config.priorityFeeSol, pumpPortalPool(pool))
+      val result = lightningClient.trade(apiKey, "buy", report.mint, config.tradeSizeSol, true, config.slippagePct, config.priorityFeeSol, pumpPortalPool(pool))
       if (!result.isSuccess) {
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING BUY failed: ${result.error}", report.mint)
         return
