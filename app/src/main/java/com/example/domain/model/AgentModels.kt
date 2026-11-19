@@ -51,6 +51,12 @@ data class AgentConfig(
   val engineEnabled: Boolean = false,
   val solPriceUsd: Double = 144.78,
 
+  // Agent automation modes
+  val scoutAutoEnabled: Boolean = true,
+  val analystAutoEnabled: Boolean = true,
+  val riskAutoEnabled: Boolean = true,
+  val bankAutoEnabled: Boolean = true,
+
   // 1. Scout
   val minLiquidityUsd: Double = 10_000.0,
   val maxMarketCapUsd: Double = 100_000.0,
