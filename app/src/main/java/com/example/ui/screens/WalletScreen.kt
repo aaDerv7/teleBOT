@@ -51,8 +51,8 @@ fun WalletScreen(address: String, apiKeySaved: Boolean, balanceSol: Double?, ref
       Button(onClick = {
         if (addressInput.isBlank() || keyInput.isBlank()) feedback("Masukkan public address dan API key")
         else { onSave(addressInput.trim(), keyInput.trim()); keyInput = ""; feedback("Lightning wallet tersimpan") }
-      }, Modifier.fillMaxWidth()) { Text("Save Wallet Connection") }
-      if (apiKeySaved) OutlinedButton(onClick = onDisconnect, Modifier.fillMaxWidth()) { Text("Disconnect Wallet") }
+      }, modifier = Modifier.fillMaxWidth()) { Text("Save Wallet Connection") }
+      if (apiKeySaved) OutlinedButton(onClick = onDisconnect, modifier = Modifier.fillMaxWidth()) { Text("Disconnect Wallet") }
     } }
     Text("Gunakan hot wallet khusus trading dan isi seperlunya. Siapa pun yang memperoleh API key dapat mengirim trade; jangan bagikan API key atau private key.", style = MaterialTheme.typography.bodySmall)
   }
