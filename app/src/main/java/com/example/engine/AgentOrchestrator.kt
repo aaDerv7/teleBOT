@@ -349,91 +349,80 @@ class AgentOrchestrator(
     pool: String,
     config: AgentConfig
   ) {
+    if (!config.sniperAutoEnabled) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "SNIPER AUTO OFF • ${report.symbol} passed Analyst; waiting for manual entry", report.mint)
+      return
+    }
     val isPaper = !config.isLiveMode
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
     if (active.size >= config.maxConcurrentPositions) {
-      repository.addLog(
-        AgentType.SNIPER,
-        LogLevel.WARN,
-        "Skipped $${report.symbol}: max concurrent positions (${active.size}/${config.maxConcurrentPositions}) reached",
-        report.mint
-      )
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "Skipped ${report.symbol}: max concurrent positions (${active.size}/${config.maxConcurrentPositions}) reached", report.mint)
       return
     }
-
+    // Every LIVE entry requires a fresh confirmed on-chain balance; fail closed on RPC errors.
+    val apiKey = if (config.isLiveMode) walletStore.apiKey() else null
+    val walletAddress = if (config.isLiveMode) walletStore.publicAddress() else null
+    val walletBalanceSol = if (config.isLiveMode) {
+      if (apiKey.isNullOrBlank() || walletAddress.isNullOrBlank()) {
+        repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIVE BUY BLOCKED • Lightning wallet is not connected", report.mint)
+        return
+      }
+      lightningClient.getSolBalance(walletAddress) ?: run {
+        repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIVE BUY BLOCKED • cannot verify current on-chain SOL balance", report.mint)
+        return
+      }
+    } else repository.getWalletOnce(isPaper = true).solBalance.coerceAtLeast(0.0)
+    val reserveSol = if (config.isLiveMode) config.walletReserveSol.coerceAtLeast(0.0) else 0.0
+    val feeBufferSol = if (config.isLiveMode) config.priorityFeeSol.coerceAtLeast(0.0) + 0.002 else 0.0
+    val spendableSol = (walletBalanceSol - reserveSol - feeBufferSol).coerceAtLeast(0.0)
+    if (spendableSol < 0.01) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "BUY BLOCKED • wallet ${String.format(Locale.US, "%.4f", walletBalanceSol)} SOL; reserve + fees leave < 0.01 SOL spendable", report.mint)
+      return
+    }
     val entrySizeSol = if (config.autoSizingEnabled) {
-      val wallet = repository.getWalletOnce(isPaper = !config.isLiveMode)
-      val riskBudgetSol = wallet.solBalance.coerceAtLeast(0.0) * (config.riskPerTradePct / 100.0)
+      // Risk budget / stop distance, then cap by liquidity, max order, and spendable wallet balance.
+      val riskBudgetSol = walletBalanceSol * (config.riskPerTradePct / 100.0)
       val stopFraction = (config.stopLossPct / 100.0).coerceIn(0.01, 1.0)
       val riskLimited = riskBudgetSol / stopFraction
       val liquiditySol = (report.liquidityUsd ?: 0.0) / config.solPriceUsd.coerceAtLeast(1.0)
       val liquidityLimited = liquiditySol * (config.liquidityUsageCapPct / 100.0)
-      val sized = minOf(config.maxTradeSizeSol, riskLimited, liquidityLimited)
+      val sized = minOf(config.maxTradeSizeSol, riskLimited, liquidityLimited, spendableSol)
       if (!sized.isFinite() || sized < 0.01) {
-        repository.addLog(
-          AgentType.SNIPER, LogLevel.WARN,
-          "AUTO BUY skipped: calculated size below 0.01 SOL or market liquidity unavailable",
-          report.mint
-        )
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN, "AUTO SIZE BLOCKED • risk/liquidity/wallet limits produce less than 0.01 SOL", report.mint)
         return
       }
       sized
-    } else config.tradeSizeSol
-
+    } else {
+      if (config.tradeSizeSol > spendableSol) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "MANUAL BUY BLOCKED • requested ${String.format(Locale.US, "%.3f", config.tradeSizeSol)} SOL exceeds spendable ${String.format(Locale.US, "%.3f", spendableSol)} SOL", report.mint)
+        return
+      }
+      config.tradeSizeSol
+    }
     if (config.isLiveMode) {
-      val apiKey = walletStore.apiKey()
-      val walletAddress = walletStore.publicAddress()
-      if (apiKey.isNullOrBlank() || walletAddress.isNullOrBlank()) {
-        repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIVE BUY blocked: connect a PumpPortal Lightning wallet first", report.mint)
-        return
-      }
-      val result = lightningClient.trade(apiKey, "buy", report.mint, entrySizeSol, true, config.slippagePct, config.priorityFeeSol, pumpPortalPool(pool))
-      if (!result.isSuccess) {
-        repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING BUY failed: ${result.error}", report.mint)
-        return
-      }
+      val result = lightningClient.trade(apiKey!!, "buy", report.mint, entrySizeSol, true, config.slippagePct, config.priorityFeeSol, pumpPortalPool(pool))
+      if (!result.isSuccess) { repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING BUY failed: ${result.error}", report.mint); return }
       val signature = result.signature!!
-      repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "LIGHTNING BUY submitted • ${signature.take(10)}…", report.mint)
+      repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "LIGHTNING BUY submitted • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL • ${signature.take(10)}…", report.mint)
       if (!lightningClient.awaitConfirmation(signature)) {
-        repository.addLog(AgentType.SNIPER, LogLevel.WARN, "BUY confirmation timeout; verify tx before retry • ${signature.take(10)}…", report.mint)
-        return
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN, "BUY confirmation timeout; verify tx before retry • ${signature.take(10)}…", report.mint); return
       }
       val entryMc = report.marketCapUsd ?: return
       val openResult = repository.openPosition(report.mint, report.symbol, pool, entryMc, entrySizeSol, false, config.solPriceUsd, report.tokenName, report.imageUrl)
       if (openResult.isSuccess) {
-        lightningClient.getSolBalance(walletAddress)?.let { repository.setLiveWalletBalance(it, config.solPriceUsd) }
+        lightningClient.getSolBalance(walletAddress!!)?.let { repository.setLiveWalletBalance(it, config.solPriceUsd) }
         repository.addLog(AgentType.SNIPER, LogLevel.PASS, "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL • ${signature.take(10)}…", report.mint)
       } else repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "Buy landed but position record failed: ${openResult.exceptionOrNull()?.message}", report.mint)
     } else {
-      val openResult = repository.openPosition(
-        contractAddress = report.mint,
-        symbol = report.symbol,
-        pool = pool,
-        entryMarketCapUsd = report.marketCapUsd ?: return,
-        investedSol = entrySizeSol,
-        isPaper = true,
-        solPriceUsd = config.solPriceUsd,
-        tokenName = report.tokenName,
-        tokenImageUrl = report.imageUrl
-      )
-      if (openResult.isSuccess) {
-        repository.addLog(
-          AgentType.SNIPER,
-          LogLevel.EXEC,
-          "PAPER BUY $${report.symbol} • ${String.format(Locale.US, "%.2f", entrySizeSol)} SOL @ MC $${formatCompact(report.marketCapUsd ?: 0.0)}",
-          report.mint
-        )
-      } else {
-        repository.addLog(
-          AgentType.SNIPER,
-          LogLevel.WARN,
-          "PAPER BUY blocked for $${report.symbol}: ${openResult.exceptionOrNull()?.message}",
-          report.mint
-        )
-      }
+      val openResult = repository.openPosition(contractAddress = report.mint, symbol = report.symbol, pool = pool, entryMarketCapUsd = report.marketCapUsd ?: return, investedSol = entrySizeSol, isPaper = true, solPriceUsd = config.solPriceUsd, tokenName = report.tokenName, tokenImageUrl = report.imageUrl)
+      if (openResult.isSuccess) repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "PAPER BUY ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL @ MC $${formatCompact(report.marketCapUsd ?: 0.0)}", report.mint)
+      else repository.addLog(AgentType.SNIPER, LogLevel.WARN, "PAPER BUY blocked for ${report.symbol}: ${openResult.exceptionOrNull()?.message}", report.mint)
     }
   }
-
   private suspend fun executeLiveSell(position: PositionEntity, sellPercent: Int, reason: String, config: AgentConfig) {
     if (!pendingLiveSells.add(position.id)) return
     try {
