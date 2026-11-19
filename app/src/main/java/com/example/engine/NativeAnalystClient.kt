@@ -2,6 +2,9 @@ package com.example.engine
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -42,7 +45,7 @@ data class RugCheckData(
   val risks: List<String>
 )
 
-data class DexMarketData(
+data class JupiterMarketData(
   val symbol: String,
   val tokenName: String? = null,
   val imageUrl: String? = null,
@@ -54,6 +57,9 @@ data class DexMarketData(
 
 /** Native market/security data client. Missing fields remain unknown; they are never treated as safe. */
 class NativeAnalystClient {
+  private val jupiterRateLimitMutex = Mutex()
+  private var lastJupiterRequestAtMs = 0L
+
   private val http = OkHttpClient.Builder()
     .connectTimeout(7, TimeUnit.SECONDS)
     .readTimeout(9, TimeUnit.SECONDS)
@@ -138,51 +144,54 @@ class NativeAnalystClient {
     }.getOrNull()
   }
 
-  suspend fun fetchDexMarket(mint: String): DexMarketData? = withContext(Dispatchers.IO) {
-    val request = Request.Builder()
-      .url("https://api.dexscreener.com/token-pairs/v1/solana/$mint")
-      .header("Accept", "application/json")
-      .build()
-    runCatching {
-      http.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) return@use null
-        val pairs = JSONArray(response.body?.string().orEmpty())
-        var best: JSONObject? = null
-        var bestLiquidity = -1.0
-        for (i in 0 until pairs.length()) {
-          val pair = pairs.optJSONObject(i) ?: continue
-          val base = pair.optJSONObject("baseToken") ?: JSONObject()
-          val quote = pair.optJSONObject("quoteToken") ?: JSONObject()
-          if (!base.optString("address").equals(mint, true) &&
-            !quote.optString("address").equals(mint, true)) continue
-          val liquidity = pair.optJSONObject("liquidity")?.optDouble("usd", 0.0) ?: 0.0
-          if (liquidity > bestLiquidity) {
-            bestLiquidity = liquidity
-            best = pair
+  suspend fun fetchJupiterMarket(mint: String, fallbackPool: String): JupiterMarketData? = withContext(Dispatchers.IO) {
+    suspend fun requestOnce(): JupiterMarketData? = jupiterRateLimitMutex.withLock {
+      // Keyless Jupiter access is limited to 0.5 RPS. Keep a small safety margin
+      // and share this limiter between Analyst lookups and Risk position refreshes.
+      val elapsed = System.currentTimeMillis() - lastJupiterRequestAtMs
+      val waitMs = 2_100L - elapsed
+      if (waitMs > 0L) delay(waitMs)
+      lastJupiterRequestAtMs = System.currentTimeMillis()
+
+      val request = Request.Builder()
+        .url("https://api.jup.ag/tokens/v2/search?query=$mint")
+        .header("Accept", "application/json")
+        .build()
+      runCatching {
+        http.newCall(request).execute().use { response ->
+          if (!response.isSuccessful) return@use null
+          val tokens = JSONArray(response.body?.string().orEmpty())
+          var token: JSONObject? = null
+          for (i in 0 until tokens.length()) {
+            val item = tokens.optJSONObject(i) ?: continue
+            if (item.optString("id").equals(mint, true)) {
+              token = item
+              break
+            }
           }
+          val data = token ?: return@use null
+          val liquidity = data.optDouble("liquidity", 0.0).coerceAtLeast(0.0)
+          val marketCap = data.optDouble("mcap", data.optDouble("fdv", 0.0)).coerceAtLeast(0.0)
+          // A metadata-only result is not a usable market snapshot for auto-entry.
+          if (liquidity <= 0.0 || marketCap <= 0.0) return@use null
+          JupiterMarketData(
+            symbol = data.optString("symbol"),
+            tokenName = data.optString("name").takeIf { it.isNotBlank() },
+            imageUrl = data.optString("icon").takeIf { it.startsWith("https://") || it.startsWith("http://") },
+            liquidityUsd = liquidity,
+            marketCapUsd = marketCap,
+            priceUsd = data.optDouble("usdPrice", Double.NaN).takeIf { it.isFinite() },
+            pool = fallbackPool.ifBlank { "Unknown" }
+          )
         }
-        val pair = best ?: return@use null
-        val base = pair.optJSONObject("baseToken") ?: JSONObject()
-        val quote = pair.optJSONObject("quoteToken") ?: JSONObject()
-        val token = if (base.optString("address").equals(mint, true)) base else quote
-        val marketCap = pair.optDouble("marketCap", pair.optDouble("fdv", 0.0))
-        val dexId = pair.optString("dexId")
-        val pool = when {
-          dexId.contains("raydium", true) -> "Raydium"
-          dexId.contains("pump", true) -> "PumpSwap"
-          else -> dexId.ifBlank { "Unknown" }
-        }
-        val info = pair.optJSONObject("info") ?: JSONObject()
-        DexMarketData(
-          symbol = token.optString("symbol"),
-          tokenName = token.optString("name").takeIf { it.isNotBlank() },
-          imageUrl = info.optString("imageUrl").takeIf { it.startsWith("https://") || it.startsWith("http://") },
-          liquidityUsd = bestLiquidity.coerceAtLeast(0.0),
-          marketCapUsd = marketCap.coerceAtLeast(0.0),
-          priceUsd = pair.optString("priceUsd").toDoubleOrNull(),
-          pool = pool
-        )
-      }
-    }.getOrNull()
+      }.getOrNull()
+    }
+
+    // A migration can reach Scout just before Jupiter indexes its market snapshot.
+    // Retry exactly once after the same 2.1s keyless-safe interval; never poll endlessly.
+    requestOnce() ?: run {
+      delay(2_100L)
+      requestOnce()
+    }
   }
 }

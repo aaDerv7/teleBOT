@@ -235,11 +235,11 @@ class AgentOrchestrator(
 
   private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "Analyzing ${candidate.symbol} • RugCheck + PumpSwap market check", candidate.contractAddress)
+      "Analyzing ${candidate.symbol} • RugCheck + Jupiter Tokens v2 market check", candidate.contractAddress)
 
-    val (rug, firstDex) = coroutineScope {
+    val (rug, firstJupiter) = coroutineScope {
       val security = async { runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull() }
-      val market = async { runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull() }
+      val market = async { runCatching { nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool) }.getOrNull() }
       security.await() to market.await()
     }
 
@@ -256,7 +256,7 @@ class AgentOrchestrator(
         insiderPct = rug?.insiderPct,
         liquidityUsd = null,
         marketCapUsd = null,
-        reasons = listOf("SKIPPED • PumpSwap pair not indexed by DexScreener yet"),
+        reasons = listOf("SKIPPED • Jupiter token market data unavailable after one retry"),
         tokenName = rug?.name?.takeIf { it.isNotBlank() }
       )
       synchronized(analystAuditsLock) {
@@ -264,7 +264,7 @@ class AgentOrchestrator(
       }
       repository.addLog(
         AgentType.ANALYST, LogLevel.WARN,
-        "SKIP ${candidate.symbol} • PumpSwap market data unavailable; one request only",
+        "SKIP ${candidate.symbol} • Jupiter market data unavailable after one retry",
         candidate.contractAddress
       )
       return
@@ -277,7 +277,7 @@ class AgentOrchestrator(
     candidate: NewPairSignal,
     config: AgentConfig,
     rug: RugCheckData?,
-    dex: DexMarketData
+    jupiter: DexMarketData
   ) {
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
@@ -588,7 +588,7 @@ class AgentOrchestrator(
     val activePositions = repository.getActivePositionsOnce(isPaper = !config.isLiveMode)
     if (activePositions.isEmpty()) return
     for (position in activePositions) {
-      val market = nativeAnalyst.fetchDexMarket(position.contractAddress) ?: continue
+      val market = nativeAnalyst.fetchJupiterMarket(position.contractAddress, position.pool) ?: continue
       if (market.marketCapUsd > 0.0) evaluateRiskOnMarketUpdate(position, market.marketCapUsd, config)
       delay(250L)
     }
