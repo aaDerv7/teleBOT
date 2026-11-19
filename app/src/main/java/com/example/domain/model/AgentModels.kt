@@ -34,7 +34,7 @@ enum class AgentType {
   SNIPER,
   RISK,
   BANK,
-  TDLIB
+  SYSTEM
 }
 
 enum class LogLevel {
@@ -51,15 +51,9 @@ data class AgentConfig(
   val engineEnabled: Boolean = false,
   val solPriceUsd: Double = 144.78,
 
-  // Telegram Auth Session Params
-  val apiId: Int = 0,
-  val apiHash: String = "",
-  val phoneNumber: String = "",
-
   // 1. Scout
   val minLiquidityUsd: Double = 10_000.0,
   val maxMarketCapUsd: Double = 100_000.0,
-  val sourceBotUsername: String = "@gmgnsignals",
 
   // 2. Analyst
   val maxTop10HoldersPct: Double = 25.0,
@@ -87,20 +81,3 @@ data class AgentConfig(
   val profitReinvestRatePct: Double = 50.0,
 )
 
-sealed class TelegramAuthState {
-  data object Disconnected : TelegramAuthState()
-  data object Initializing : TelegramAuthState()
-  data object WaitingTdlibParameters : TelegramAuthState()
-  data object WaitPhoneNumber : TelegramAuthState()
-  data class WaitCode(val phoneNumberHint: String = "") : TelegramAuthState()
-  data class WaitPassword(val passwordHint: String = "") : TelegramAuthState()
-  data object Ready : TelegramAuthState()
-  data class Error(val message: String) : TelegramAuthState()
-}
-
-data class IncomingTelegramMessage(
-  val chatId: Long,
-  val senderUsername: String,
-  val text: String,
-  val timestampMillis: Long = System.currentTimeMillis()
-)
