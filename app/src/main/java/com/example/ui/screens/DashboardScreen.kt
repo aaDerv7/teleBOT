@@ -100,6 +100,8 @@ fun DashboardScreen(
     }
   }
 
+  val journeyPosition = state.activePositions.firstOrNull() ?: state.closedPositions.firstOrNull()
+  val latestClosed = state.closedPositions.firstOrNull()
   val isPositive = state.totalPnlUsd >= 0.0
   val pnlColor = if (isPositive) ProfitGreen else LossRed
   val pnlArrow = if (isPositive) "▲" else "▼"
@@ -320,6 +322,8 @@ fun DashboardScreen(
             icon = Icons.Rounded.Security,
             iconTint = AnalystTint,
             iconContainer = AnalystContainer,
+            tokenName = journeyPosition?.tokenName ?: journeyPosition?.symbol,
+            tokenImageUrl = journeyPosition?.tokenImageUrl,
             onClick = onNavigateToSettings,
             modifier = Modifier.testTag("agent_card_analyst")
           )
@@ -330,22 +334,26 @@ fun DashboardScreen(
             icon = Icons.Rounded.Bolt,
             iconTint = SniperTint,
             iconContainer = SniperContainer,
+            tokenName = journeyPosition?.tokenName ?: journeyPosition?.symbol,
+            tokenImageUrl = journeyPosition?.tokenImageUrl,
             onClick = onNavigateToSettings,
             modifier = Modifier.testTag("agent_card_sniper")
           )
           AgentRowCard(
             title = stringResource(R.string.agent_risk_title),
-            summary = "TP +${cfg.takeProfitPct.toInt()}% • SL -${cfg.stopLossPct.toInt()}% • trail ${cfg.trailingStopPct.toInt()}%",
+            summary = state.activePositions.firstOrNull()?.let { "tracking ${it.symbol} • ${String.format(Locale.US, "%+.2f%%", it.pnlPct)} unrealized" } ?: "TP +${cfg.takeProfitPct.toInt()}% • SL -${cfg.stopLossPct.toInt()}% • trail ${cfg.trailingStopPct.toInt()}%",
             status = orch.riskStatus,
             icon = Icons.Rounded.Shield,
             iconTint = RiskTint,
             iconContainer = RiskContainer,
+            tokenName = journeyPosition?.tokenName ?: journeyPosition?.symbol,
+            tokenImageUrl = journeyPosition?.tokenImageUrl,
             onClick = onNavigateToSettings,
             modifier = Modifier.testTag("agent_card_risk")
           )
           AgentRowCard(
             title = stringResource(R.string.agent_bank_title),
-            summary = if (cfg.autoCompoundEnabled) {
+            summary = latestClosed?.let { "last realized ${String.format(Locale.US, "%+.3f SOL", it.pnlSol)} • ${String.format(Locale.US, "%+.1f%%", it.pnlPct)}" } ?: if (cfg.autoCompoundEnabled) {
               "auto-sell ${cfg.sellPercentagePerSignal.toInt()}% • compound ${cfg.profitReinvestRatePct.toInt()}%"
             } else {
               "auto-sell ${cfg.sellPercentagePerSignal.toInt()}% • compound off"
@@ -354,6 +362,8 @@ fun DashboardScreen(
             icon = Icons.Rounded.AccountBalance,
             iconTint = BankTint,
             iconContainer = BankContainer,
+            tokenName = journeyPosition?.tokenName ?: journeyPosition?.symbol,
+            tokenImageUrl = journeyPosition?.tokenImageUrl,
             onClick = onNavigateToSettings,
             modifier = Modifier.testTag("agent_card_bank")
           )

@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.local.PortfolioSnapshotEntity
 import com.example.domain.model.AgentStatus
 import com.example.ui.theme.LossRed
@@ -146,6 +147,8 @@ fun AgentRowCard(
   icon: ImageVector,
   iconTint: Color,
   iconContainer: Color,
+  tokenName: String? = null,
+  tokenImageUrl: String? = null,
   onClick: () -> Unit,
   modifier: Modifier = Modifier
 ) {
@@ -194,8 +197,21 @@ fun AgentRowCard(
         )
       }
 
-      Spacer(modifier = Modifier.width(10.dp))
+      if (!tokenImageUrl.isNullOrBlank() || !tokenName.isNullOrBlank()) {
+        Box(
+          modifier = Modifier.size(28.dp).clip(CircleShape).background(TerminalSurfaceElevated),
+          contentAlignment = Alignment.Center
+        ) {
+          if (!tokenImageUrl.isNullOrBlank()) {
+            AsyncImage(model = tokenImageUrl, contentDescription = "${tokenName ?: "Token"} logo", modifier = Modifier.fillMaxSize().clip(CircleShape))
+          } else {
+            Text(tokenName!!.take(1).uppercase(), color = iconTint, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+          }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+      }
 
+      Spacer(modifier = Modifier.width(2.dp))
       AgentStatusBadge(status = status)
     }
   }
