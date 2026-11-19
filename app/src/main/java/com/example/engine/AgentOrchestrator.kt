@@ -180,6 +180,10 @@ class AgentOrchestrator(
   }
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig) {
+    if (!config.scoutAutoEnabled) {
+      repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Auto Mode OFF • migration ignored", signal.contractAddress)
+      return
+    }
     val now = System.currentTimeMillis()
 
     // Prune expired entries
@@ -327,7 +331,11 @@ class AgentOrchestrator(
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
           "LOLOS ${audit.symbol} • RugCheck ${audit.riskLevel} • Top10 ${formatPct(audit.top10HoldersPct ?: 0.0)}% • Liq $${formatCompact(liquidity ?: 0.0)} • MC $${formatCompact(marketCap ?: 0.0)}",
           audit.mint)
-        triggerSniper(audit, audit.pool, config)
+        if (config.analystAutoEnabled) {
+          triggerSniper(audit, audit.pool, config)
+        } else {
+          repository.addLog(AgentType.ANALYST, LogLevel.INFO, "Audit PASS • Auto Mode OFF, waiting for manual approval", audit.mint)
+        }
       }
       AnalystDecision.REJECTED -> repository.addLog(AgentType.ANALYST, LogLevel.WARN,
         "DITOLAK ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
@@ -488,6 +496,8 @@ class AgentOrchestrator(
       ((updated.peakMarketCapUsd - updated.currentMarketCapUsd) / updated.peakMarketCapUsd) * 100.0
     } else 0.0
 
+    if (!config.riskAutoEnabled) return
+
     val triggerReason: String? = when {
       updated.pnlPct >= config.takeProfitPct -> "TP"
       updated.pnlPct <= -config.stopLossPct -> "SL"
@@ -542,7 +552,7 @@ class AgentOrchestrator(
       closed.contractAddress
     )
 
-    if (config.autoCompoundEnabled && exitPnlSol > 0.0) {
+    if (config.bankAutoEnabled && config.autoCompoundEnabled && exitPnlSol > 0.0) {
       val reinvestRatio = (config.profitReinvestRatePct / 100.0).coerceIn(0.0, 1.0)
       val nextTradeSizeSol = config.tradeSizeSol + (exitPnlSol * reinvestRatio)
       preferences.updateTradeSizeSol(nextTradeSizeSol)
