@@ -58,7 +58,7 @@ class AgentOrchestrator(
 
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
-  private val scoutQueue = Channel<NewPairSignal>(capacity = 64)
+  private val scoutQueue = Channel<NewPairSignal>(capacity = 256)
   private val nativeAnalyst = NativeAnalystClient()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
   private val analystAuditsLock = Any()
@@ -114,7 +114,7 @@ class AgentOrchestrator(
       }
     }
 
-    val analystDispatcherJobs = (1..3).map {
+    val analystDispatcherJobs = (1..6).map {
       scope.launch {
         for (candidate in scoutQueue) {
           if (!isActive) break
@@ -169,6 +169,8 @@ class AgentOrchestrator(
       marketCapUsd = 0.0,
       pool = pool
     )
+    // Publish the pair to the UI/Analyst queue before writing non-critical log rows.
+    processScoutSignal(signal, config)
     repository.addLog(
       AgentType.SCOUT,
       LogLevel.INFO,
@@ -176,7 +178,6 @@ class AgentOrchestrator(
         if (migration.signature.isNotBlank()) " • tx ${migration.signature.take(8)}..." else "",
       signal.contractAddress
     )
-    processScoutSignal(signal, config)
   }
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig) {
@@ -248,9 +249,8 @@ class AgentOrchestrator(
       val market = async { runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull() }
       security.await() to market.await()
     }
-    var dex = firstDex
-    if (dex == null) { delay(1_500L); dex = runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull() }
-    if (dex == null) { delay(2_500L); dex = runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull() }
+    // Never hold a fast-lane worker for delayed DexScreener retries.
+    // If the pair is not indexed yet, keep it PENDING and let a later event/re-audit update it.
 
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
