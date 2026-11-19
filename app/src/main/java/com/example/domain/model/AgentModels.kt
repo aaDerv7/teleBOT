@@ -65,6 +65,10 @@ data class AgentConfig(
 
   // 3. Sniper
   val tradeSizeSol: Double = 0.5,
+  val autoSizingEnabled: Boolean = false,
+  val maxTradeSizeSol: Double = 0.5,
+  val riskPerTradePct: Double = 1.0,
+  val liquidityUsageCapPct: Double = 1.0,
   val maxConcurrentPositions: Int = 3,
   val slippagePct: Double = 15.0,
   val priorityFeeSol: Double = 0.005,
