@@ -17,7 +17,7 @@ data class LightningTradeResult(val signature: String? = null, val error: String
 
 class PumpPortalLightningClient {
   private val http = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
-  suspend fun trade(apiKey: String, action: String, mint: String, amount: String, denominatedInSol: Boolean, slippage: Double, priorityFee: Double, pool: String): LightningTradeResult = withContext(Dispatchers.IO) {
+  suspend fun trade(apiKey: String, action: String, mint: String, amount: Any, denominatedInSol: Boolean, slippage: Double, priorityFee: Double, pool: String): LightningTradeResult = withContext(Dispatchers.IO) {
     val url = okhttp3.HttpUrl.Builder().scheme("https").host("pumpportal.fun").addPathSegments("api/trade").addQueryParameter("api-key", apiKey).build()
     val json = JSONObject().put("action", action).put("mint", mint).put("amount", amount).put("denominatedInSol", denominatedInSol.toString()).put("slippage", slippage.coerceIn(0.1, 99.0)).put("priorityFee", priorityFee.coerceAtLeast(0.000001)).put("pool", pool)
     val request = Request.Builder().url(url).post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
