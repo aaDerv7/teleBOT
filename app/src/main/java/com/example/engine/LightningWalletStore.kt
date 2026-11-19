@@ -1,0 +1,45 @@
+package com.example.engine
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class LightningWalletStore(context: Context) {
+  private val prefs = context.getSharedPreferences("lightning_wallet", Context.MODE_PRIVATE)
+  companion object {
+    private const val ALIAS = "telebot_lightning_api_key"
+    private const val IV_SIZE = 12
+  }
+  @Synchronized fun save(address: String, apiKey: String) {
+    require(address.isNotBlank() && apiKey.isNotBlank())
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+    val encrypted = cipher.iv + cipher.doFinal(apiKey.trim().toByteArray(Charsets.UTF_8))
+    prefs.edit().putString("address", address.trim()).putString("api_key", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
+  }
+  fun publicAddress(): String? = prefs.getString("address", null)
+  @Synchronized fun apiKey(): String? = runCatching {
+    val bytes = Base64.decode(prefs.getString("api_key", null) ?: return null, Base64.NO_WRAP)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, bytes.copyOfRange(0, IV_SIZE)))
+    String(cipher.doFinal(bytes.copyOfRange(IV_SIZE, bytes.size)), Charsets.UTF_8)
+  }.getOrNull()
+  fun clear() {
+    prefs.edit().clear().apply()
+    runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(ALIAS) } }
+  }
+  private fun secretKey(): SecretKey {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+    val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+    generator.init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+      .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+    return generator.generateKey()
+  }
+}
