@@ -37,6 +37,10 @@ class SettingsPreferencesRepository(private val context: Context) {
 
     // Sniper
     val TRADE_SIZE_SOL = doublePreferencesKey("sniper_trade_size_sol")
+    val AUTO_SIZING_ENABLED = booleanPreferencesKey("sniper_auto_sizing_enabled")
+    val MAX_TRADE_SIZE_SOL = doublePreferencesKey("sniper_max_trade_size_sol")
+    val RISK_PER_TRADE_PCT = doublePreferencesKey("sniper_risk_per_trade_pct")
+    val LIQUIDITY_USAGE_CAP_PCT = doublePreferencesKey("sniper_liquidity_usage_cap_pct")
     val MAX_CONCURRENT_POSITIONS = intPreferencesKey("sniper_max_concurrent_positions")
     val SLIPPAGE_PCT = doublePreferencesKey("sniper_slippage_pct")
     val PRIORITY_FEE_SOL = doublePreferencesKey("sniper_priority_fee_sol")
@@ -71,6 +75,10 @@ class SettingsPreferencesRepository(private val context: Context) {
       requireMintDisabled = prefs[Keys.REQUIRE_MINT_DISABLED] ?: true,
       requireFreezeDisabled = prefs[Keys.REQUIRE_FREEZE_DISABLED] ?: true,
       tradeSizeSol = prefs[Keys.TRADE_SIZE_SOL] ?: 0.5,
+      autoSizingEnabled = prefs[Keys.AUTO_SIZING_ENABLED] ?: false,
+      maxTradeSizeSol = prefs[Keys.MAX_TRADE_SIZE_SOL] ?: 0.5,
+      riskPerTradePct = prefs[Keys.RISK_PER_TRADE_PCT] ?: 1.0,
+      liquidityUsageCapPct = prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] ?: 1.0,
       maxConcurrentPositions = prefs[Keys.MAX_CONCURRENT_POSITIONS] ?: 3,
       slippagePct = prefs[Keys.SLIPPAGE_PCT] ?: 15.0,
       priorityFeeSol = prefs[Keys.PRIORITY_FEE_SOL] ?: 0.005,
@@ -120,6 +128,10 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.REQUIRE_FREEZE_DISABLED] = config.requireFreezeDisabled
 
       prefs[Keys.TRADE_SIZE_SOL] = config.tradeSizeSol
+      prefs[Keys.AUTO_SIZING_ENABLED] = config.autoSizingEnabled
+      prefs[Keys.MAX_TRADE_SIZE_SOL] = config.maxTradeSizeSol
+      prefs[Keys.RISK_PER_TRADE_PCT] = config.riskPerTradePct
+      prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] = config.liquidityUsageCapPct
       prefs[Keys.MAX_CONCURRENT_POSITIONS] = config.maxConcurrentPositions
       prefs[Keys.SLIPPAGE_PCT] = config.slippagePct
       prefs[Keys.PRIORITY_FEE_SOL] = config.priorityFeeSol
