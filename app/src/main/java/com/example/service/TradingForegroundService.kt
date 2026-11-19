@@ -15,7 +15,6 @@ import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.SolBotApplication
-import com.example.domain.model.TelegramAuthState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,7 +67,7 @@ class TradingForegroundService : Service() {
     }
 
     val app = application as SolBotApplication
-    val initialNotification = buildNotification("Initializing TDLib & 5-Agent pipeline...")
+    val initialNotification = buildNotification("Initializing 5-agent trading pipeline...")
 
     ServiceCompat.startForeground(
       this,
@@ -87,14 +86,9 @@ class TradingForegroundService : Service() {
     statusCollectorJob?.cancel()
     statusCollectorJob = serviceScope.launch {
       preferencesBoot(app)
-      combine(
-        app.preferences.agentConfigFlow,
-        app.telegramClientManager.authState,
-        app.orchestrator.status
-      ) { cfg, auth, orch ->
+      combine(app.preferences.agentConfigFlow, app.orchestrator.status) { cfg, orch ->
         val mode = if (cfg.isLiveMode) "LIVE" else "PAPER"
-        val tgStatus = if (auth is TelegramAuthState.Ready) "TDLib Ready" else "TDLib Auth Needed"
-        "$mode • $tgStatus • ${orch.runningCount}/5 agents active"
+        "$mode • PumpPortal Lightning • ${orch.runningCount}/5 agents active"
       }.collect { summary ->
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification(summary))
