@@ -51,6 +51,7 @@ class AgentOrchestrator(
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 15_000L
     private const val SEEN_CA_TTL_MS = 30L * 60L * 1000L
+    private const val SCOUT_MIN_TOKEN_AGE_MS = 5L * 60L * 1000L
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -66,6 +67,7 @@ class AgentOrchestrator(
   private val analystAuditsLock = Any()
   val analystAudits: StateFlow<List<AnalystAuditRecord>> = _analystAudits.asStateFlow()
   private val seenContracts = ConcurrentHashMap<String, Long>()
+  private val ageGateJobs = ConcurrentHashMap.newKeySet<Job>()
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
   // Reserves funds across parallel Analyst PASS events so each entry sizes against a distinct balance slice.
   private val liveEntryReservationMutex = Mutex()
@@ -141,6 +143,8 @@ class AgentOrchestrator(
   fun stop() {
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
+    ageGateJobs.toList().forEach { it.cancel() }
+    ageGateJobs.clear()
     pumpPortal.stop()
     _status.value = OrchestratorStatus(isRunning = false)
     scope.launch {
@@ -172,7 +176,8 @@ class AgentOrchestrator(
       symbol = symbol.uppercase(Locale.US),
       liquidityUsd = 0.0,
       marketCapUsd = 0.0,
-      pool = pool
+      pool = pool,
+      firstSeenAtMs = System.currentTimeMillis()
     )
     // Publish the pair to the UI/Analyst queue before writing non-critical log rows.
     processScoutSignal(signal, config)
@@ -220,15 +225,41 @@ class AgentOrchestrator(
       _analystAudits.value = (listOf(placeholder) + _analystAudits.value.filterNot { it.mint == signal.contractAddress }).take(50)
     }
 
+    val ageRemainingMs = (SCOUT_MIN_TOKEN_AGE_MS - (System.currentTimeMillis() - signal.firstSeenAtMs)).coerceAtLeast(0L)
     repository.addLog(
       AgentType.SCOUT, LogLevel.INFO,
-      "Queued ${signal.symbol} for native security + market analysis",
+      "AGE GATE • ${signal.symbol} first seen • Analyst release in ${ageRemainingMs / 1000}s",
       signal.contractAddress
     )
-    val queued = scoutQueue.trySend(signal)
-    if (queued.isFailure) {
-      repository.addLog(AgentType.ANALYST, LogLevel.WARN, "Analyst queue full; candidate not submitted", signal.contractAddress)
+
+    // Keep the five-minute age gate outside the six Analyst workers. Scout remains
+    // free to receive new-token events while eligible candidates mature independently.
+    val gateJob = scope.launch {
+      var submitted = false
+      try {
+        if (ageRemainingMs > 0L) delay(ageRemainingMs)
+        if (!_status.value.isRunning) return@launch
+        val queued = scoutQueue.trySend(signal)
+        if (queued.isSuccess) {
+          submitted = true
+          repository.addLog(
+            AgentType.SCOUT, LogLevel.PASS,
+            "AGE GATE PASS • ${signal.symbol} reached 5-minute threshold • sent to Analyst",
+            signal.contractAddress
+          )
+        } else {
+          repository.addLog(
+            AgentType.ANALYST, LogLevel.WARN,
+            "Analyst queue full after age gate; candidate not submitted",
+            signal.contractAddress
+          )
+        }
+      } finally {
+        if (!submitted) seenContracts.remove(signal.contractAddress)
+      }
     }
+    ageGateJobs.add(gateJob)
+    gateJob.invokeOnCompletion { ageGateJobs.remove(gateJob) }
   }
 
 
@@ -243,11 +274,11 @@ class AgentOrchestrator(
     }
 
     if (firstDex == null) {
-      val pending = AnalystAuditRecord(
+      val skipped = AnalystAuditRecord(
         mint = candidate.contractAddress,
         symbol = rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol,
         pool = candidate.pool,
-        decision = AnalystDecision.PENDING,
+        decision = AnalystDecision.SKIPPED,
         riskLevel = rug?.riskLevel ?: "Unavailable",
         riskScore = rug?.riskScore,
         top10HoldersPct = rug?.top10HoldersPct,
@@ -255,37 +286,17 @@ class AgentOrchestrator(
         insiderPct = rug?.insiderPct,
         liquidityUsd = null,
         marketCapUsd = null,
-        reasons = listOf("DexScreener pair not indexed • one retry in 5 seconds"),
+        reasons = listOf("SKIPPED • DexScreener pair unavailable on single post-age-gate check"),
         tokenName = rug?.name?.takeIf { it.isNotBlank() }
       )
       synchronized(analystAuditsLock) {
-        _analystAudits.value = (listOf(pending) + _analystAudits.value.filterNot { it.mint == pending.mint }).take(50)
+        _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
       }
-      repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-        "PENDING ${candidate.symbol} • DexScreener not indexed; retrying once in 5s", candidate.contractAddress)
-
-      // Retry is independent of the six fast-lane workers. New pairs continue through Analyst.
-      scope.launch {
-        delay(5_000L)
-        val retryDex = runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull()
-        if (retryDex == null) {
-          val skipped = pending.copy(
-            decision = AnalystDecision.SKIPPED,
-            reasons = listOf("SKIPPED • DexScreener pair still not indexed after 2 checks")
-          )
-          synchronized(analystAuditsLock) {
-            _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
-          }
-          repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-            "SKIP ${candidate.symbol} • DexScreener still not indexed after retry; moving to new pairs",
-            candidate.contractAddress)
-          return@launch
-        }
-        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-          "DexScreener indexed ${candidate.symbol} on retry • continuing Analyst validation",
-          candidate.contractAddress)
-        evaluateAnalystCandidate(candidate, config, rug, retryDex)
-      }
+      repository.addLog(
+        AgentType.ANALYST, LogLevel.WARN,
+        "SKIP ${candidate.symbol} • DexScreener unavailable after 5-minute age gate; one request only",
+        candidate.contractAddress
+      )
       return
     }
 
