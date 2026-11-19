@@ -48,6 +48,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.AgentLogEntity
 import com.example.data.local.PositionEntity
@@ -288,14 +289,22 @@ private fun ActivePositionCard(
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.weight(1f)
         ) {
+          Box(modifier = Modifier.size(34.dp).clip(CircleShape).background(TerminalSurfaceElevated)) {
+            if (!position.tokenImageUrl.isNullOrBlank()) AsyncImage(model = position.tokenImageUrl, contentDescription = "${position.symbol} token logo", modifier = Modifier.fillMaxSize().clip(CircleShape))
+            else Text(position.symbol.take(1), modifier = Modifier.align(Alignment.Center), color = TextSecondary, fontWeight = FontWeight.Bold)
+          }
+          Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "$${position.symbol}",
+            text = position.tokenName?.takeIf { it.isNotBlank() } ?: position.symbol,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = TextPrimary
           )
+          Text(text = "${position.symbol}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+          }
           Surface(
             shape = RoundedCornerShape(6.dp),
             color = TerminalSurfaceElevated,
@@ -401,9 +410,14 @@ private fun ClosedPositionRow(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
-      Column {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.size(30.dp).clip(CircleShape).background(TerminalSurfaceElevated)) {
+          if (!position.tokenImageUrl.isNullOrBlank()) AsyncImage(model = position.tokenImageUrl, contentDescription = "${position.symbol} token logo", modifier = Modifier.fillMaxSize().clip(CircleShape))
+          else Text(position.symbol.take(1), modifier = Modifier.align(Alignment.Center), color = TextSecondary, fontWeight = FontWeight.Bold)
+        }
+        Column {
         Text(
-          text = "$${position.symbol} • ${position.closeReason ?: "CLOSED"}",
+          text = "${position.tokenName?.takeIf { it.isNotBlank() } ?: position.symbol} • ${position.symbol} • ${position.closeReason ?: "CLOSED"}",
           style = MaterialTheme.typography.bodyMedium,
           fontWeight = FontWeight.SemiBold,
           color = TextPrimary
@@ -414,6 +428,7 @@ private fun ClosedPositionRow(
           style = MaterialTheme.typography.bodySmall,
           color = TextMuted
         )
+        }
       }
       Text(
         text = String.format(Locale.US, "%+.1f%% (%+.3f SOL)", position.pnlPct, position.pnlSol),

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,16 +13,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.engine.AnalystAuditRecord
 import com.example.engine.AnalystDecision
 import com.example.ui.components.TerminalCard
@@ -117,9 +121,15 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text("${audit.symbol} • ${audit.pool}", color = TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
+          Box(modifier = Modifier.size(38.dp).clip(CircleShape).background(TerminalSurface)) {
+            if (!audit.imageUrl.isNullOrBlank()) AsyncImage(model = audit.imageUrl, contentDescription = "${audit.symbol} token logo", modifier = Modifier.fillMaxSize().clip(CircleShape))
+            else Text(audit.symbol.take(1), modifier = Modifier.align(Alignment.Center), color = AnalystTint, fontWeight = FontWeight.Bold)
+          }
+          Column(modifier = Modifier.weight(1f)) {
+          Text("${audit.tokenName?.takeIf { it.isNotBlank() } ?: audit.symbol} • ${audit.symbol} • ${audit.pool}", color = TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
           Text("${audit.mint.take(8)}…${audit.mint.takeLast(6)} • $timeLabel", color = TextMuted, style = MaterialTheme.typography.labelSmall)
+          }
         }
         Surface(color = decisionColor.copy(alpha = 0.13f), shape = RoundedCornerShape(7.dp)) {
           Text(

@@ -126,7 +126,9 @@ class TradingRepository(private val database: AppDatabase) {
     entryMarketCapUsd: Double,
     investedSol: Double,
     isPaper: Boolean,
-    solPriceUsd: Double
+    solPriceUsd: Double,
+    tokenName: String? = null,
+    tokenImageUrl: String? = null
   ): Result<PositionEntity> {
     return database.withTransaction {
       val existing = positionDao.findActiveByContract(contractAddress, isPaper)
@@ -161,6 +163,8 @@ class TradingRepository(private val database: AppDatabase) {
         contractAddress = contractAddress,
         symbol = symbol,
         pool = pool,
+        tokenName = tokenName,
+        tokenImageUrl = tokenImageUrl,
         entryMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
         currentMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
         peakMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),

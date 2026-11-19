@@ -24,6 +24,8 @@ data class AnalystAuditRecord(
   val liquidityUsd: Double?,
   val marketCapUsd: Double?,
   val reasons: List<String>,
+  val tokenName: String? = null,
+  val imageUrl: String? = null,
   val checkedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -42,6 +44,8 @@ data class RugCheckData(
 
 data class DexMarketData(
   val symbol: String,
+  val tokenName: String? = null,
+  val imageUrl: String? = null,
   val liquidityUsd: Double,
   val marketCapUsd: Double,
   val priceUsd: Double?,
@@ -167,8 +171,11 @@ class NativeAnalystClient {
           dexId.contains("pump", true) -> "PumpSwap"
           else -> dexId.ifBlank { "Unknown" }
         }
+        val info = pair.optJSONObject("info") ?: JSONObject()
         DexMarketData(
           symbol = token.optString("symbol"),
+          tokenName = token.optString("name").takeIf { it.isNotBlank() },
+          imageUrl = info.optString("imageUrl").takeIf { it.startsWith("https://") || it.startsWith("http://") },
           liquidityUsd = bestLiquidity.coerceAtLeast(0.0),
           marketCapUsd = marketCap.coerceAtLeast(0.0),
           priceUsd = pair.optString("priceUsd").toDoubleOrNull(),

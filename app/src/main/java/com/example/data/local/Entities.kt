@@ -20,7 +20,9 @@ data class PositionEntity(
   val status: String, // OPEN, PENDING_SELL, CLOSED
   val openedAtMillis: Long = System.currentTimeMillis(),
   val closedAtMillis: Long? = null,
-  val closeReason: String? = null
+  val closeReason: String? = null,
+  val tokenName: String? = null,
+  val tokenImageUrl: String? = null
 )
 
 @Entity(tableName = "portfolio_snapshots")

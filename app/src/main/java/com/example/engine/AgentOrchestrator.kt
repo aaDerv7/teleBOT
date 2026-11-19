@@ -265,7 +265,9 @@ class AgentOrchestrator(
       decision = decision, riskLevel = riskLevel, riskScore = rug?.riskScore,
       top10HoldersPct = rug?.top10HoldersPct, devHoldingPct = rug?.devHoldingPct,
       insiderPct = rug?.insiderPct, liquidityUsd = liquidity, marketCapUsd = marketCap,
-      reasons = reasons.ifEmpty { listOf("RugCheck Good • configured security and market checks passed") }
+      reasons = reasons.ifEmpty { listOf("RugCheck Good • configured security and market checks passed") },
+      tokenName = dex?.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
+      imageUrl = dex?.imageUrl
     )
     _analystAudits.value = (listOf(audit) + _analystAudits.value).take(50)
     when (decision) {
@@ -318,7 +320,7 @@ class AgentOrchestrator(
         return
       }
       val entryMc = report.marketCapUsd ?: return
-      val openResult = repository.openPosition(report.mint, report.symbol, pool, entryMc, config.tradeSizeSol, false, config.solPriceUsd)
+      val openResult = repository.openPosition(report.mint, report.symbol, pool, entryMc, config.tradeSizeSol, false, config.solPriceUsd, report.tokenName, report.imageUrl)
       if (openResult.isSuccess) {
         lightningClient.getSolBalance(walletAddress)?.let { repository.setLiveWalletBalance(it, config.solPriceUsd) }
         repository.addLog(AgentType.SNIPER, LogLevel.PASS, "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", config.tradeSizeSol)} SOL • ${signature.take(10)}…", report.mint)
@@ -331,7 +333,9 @@ class AgentOrchestrator(
         entryMarketCapUsd = report.marketCapUsd ?: return,
         investedSol = config.tradeSizeSol,
         isPaper = true,
-        solPriceUsd = config.solPriceUsd
+        solPriceUsd = config.solPriceUsd,
+        tokenName = report.tokenName,
+        tokenImageUrl = report.imageUrl
       )
       if (openResult.isSuccess) {
         repository.addLog(
