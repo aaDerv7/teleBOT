@@ -81,6 +81,10 @@ fun SettingsScreen(
   var requireFreezeDisabled by remember { mutableStateOf(config.requireFreezeDisabled) }
 
   var tradeSizeSol by remember { mutableStateOf(config.tradeSizeSol.toString()) }
+  var autoSizing by remember { mutableStateOf(config.autoSizingEnabled) }
+  var maxTradeSizeSol by remember { mutableStateOf(config.maxTradeSizeSol.toString()) }
+  var riskPerTradePct by remember { mutableStateOf(config.riskPerTradePct.toString()) }
+  var liquidityUsageCapPct by remember { mutableStateOf(config.liquidityUsageCapPct.toString()) }
   var maxPositions by remember { mutableStateOf(config.maxConcurrentPositions.toString()) }
   var slippagePct by remember { mutableStateOf(config.slippagePct.toString()) }
   var priorityFeeSol by remember { mutableStateOf(config.priorityFeeSol.toString()) }
@@ -106,6 +110,10 @@ fun SettingsScreen(
     requireMintDisabled = config.requireMintDisabled
     requireFreezeDisabled = config.requireFreezeDisabled
     tradeSizeSol = config.tradeSizeSol.toString()
+    autoSizing = config.autoSizingEnabled
+    maxTradeSizeSol = config.maxTradeSizeSol.toString()
+    riskPerTradePct = config.riskPerTradePct.toString()
+    liquidityUsageCapPct = config.liquidityUsageCapPct.toString()
     maxPositions = config.maxConcurrentPositions.toString()
     slippagePct = config.slippagePct.toString()
     priorityFeeSol = config.priorityFeeSol.toString()
@@ -203,6 +211,16 @@ fun SettingsScreen(
       // 3. Sniper
       item {
         AgentConfigSection(title = "3. Sniper • Execution", accentColor = SniperTint) {
+          TerminalSwitchRow(
+            label = "Auto Mode • Dynamic Position Sizing",
+            checked = autoSizing,
+            onCheckedChange = { autoSizing = it }
+          )
+          Text(
+            text = if (autoSizing) "Entry size adapts to wallet risk budget and market liquidity. Manual Trade Size is used when Auto Mode is off." else "Manual mode uses a fixed Trade Size for each approved token.",
+            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Trade Size (SOL)",
@@ -210,6 +228,28 @@ fun SettingsScreen(
               onValueChange = { tradeSizeSol = it },
               modifier = Modifier.weight(1f)
             )
+            TerminalNumberField(
+              label = "Max Auto Trade (SOL)",
+              value = maxTradeSizeSol,
+              onValueChange = { maxTradeSizeSol = it },
+              modifier = Modifier.weight(1f)
+            )
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TerminalNumberField(
+              label = "Risk / Trade (%)",
+              value = riskPerTradePct,
+              onValueChange = { riskPerTradePct = it },
+              modifier = Modifier.weight(1f)
+            )
+            TerminalNumberField(
+              label = "Liquidity Usage Cap (%)",
+              value = liquidityUsageCapPct,
+              onValueChange = { liquidityUsageCapPct = it },
+              modifier = Modifier.weight(1f)
+            )
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Max Positions",
               value = maxPositions,
@@ -324,6 +364,10 @@ fun SettingsScreen(
                 requireMintDisabled = requireMintDisabled,
                 requireFreezeDisabled = requireFreezeDisabled,
                 tradeSizeSol = tradeSizeSol.toDoubleOrNull()?.coerceAtLeast(0.01) ?: config.tradeSizeSol,
+                autoSizingEnabled = autoSizing,
+                maxTradeSizeSol = maxTradeSizeSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxTradeSizeSol,
+                riskPerTradePct = riskPerTradePct.toDoubleOrNull()?.coerceIn(0.1, 10.0) ?: config.riskPerTradePct,
+                liquidityUsageCapPct = liquidityUsageCapPct.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: config.liquidityUsageCapPct,
                 maxConcurrentPositions = maxPositions.toIntOrNull()?.coerceIn(1, 20) ?: config.maxConcurrentPositions,
                 slippagePct = slippagePct.toDoubleOrNull()?.coerceIn(0.5, 99.0) ?: config.slippagePct,
                 priorityFeeSol = priorityFeeSol.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.priorityFeeSol,
