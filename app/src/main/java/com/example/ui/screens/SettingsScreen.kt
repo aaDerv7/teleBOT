@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import java.math.BigDecimal
 import com.example.R
 import com.example.domain.model.AgentConfig
 import com.example.domain.model.TargetPool
@@ -78,33 +79,33 @@ fun SettingsScreen(
   var minLiq by remember { mutableStateOf(config.minLiquidityUsd.toInt().toString()) }
   var maxMc by remember { mutableStateOf(config.maxMarketCapUsd.toInt().toString()) }
 
-  var maxTop10 by remember { mutableStateOf(config.maxTop10HoldersPct.toString()) }
-  var maxDev by remember { mutableStateOf(config.maxDevHoldingPct.toString()) }
-  var maxBundle by remember { mutableStateOf(config.maxInsiderBundlePct.toString()) }
+  var maxTop10 by remember { mutableStateOf(formatNumberInput(config.maxTop10HoldersPct)) }
+  var maxDev by remember { mutableStateOf(formatNumberInput(config.maxDevHoldingPct)) }
+  var maxBundle by remember { mutableStateOf(formatNumberInput(config.maxInsiderBundlePct)) }
   var maxSnipers by remember { mutableStateOf(config.maxSnipersCount.toString()) }
   var requireMintDisabled by remember { mutableStateOf(config.requireMintDisabled) }
   var requireFreezeDisabled by remember { mutableStateOf(config.requireFreezeDisabled) }
 
-  var tradeSizeSol by remember { mutableStateOf(config.tradeSizeSol.toString()) }
+  var tradeSizeSol by remember { mutableStateOf(formatNumberInput(config.tradeSizeSol)) }
   var autoSizing by remember { mutableStateOf(config.autoSizingEnabled) }
-  var walletReserveSol by remember { mutableStateOf(config.walletReserveSol.toString()) }
-  var maxTradeSizeSol by remember { mutableStateOf(config.maxTradeSizeSol.toString()) }
-  var riskPerTradePct by remember { mutableStateOf(config.riskPerTradePct.toString()) }
-  var liquidityUsageCapPct by remember { mutableStateOf(config.liquidityUsageCapPct.toString()) }
+  var walletReserveSol by remember { mutableStateOf(formatNumberInput(config.walletReserveSol)) }
+  var maxTradeSizeSol by remember { mutableStateOf(formatNumberInput(config.maxTradeSizeSol)) }
+  var riskPerTradePct by remember { mutableStateOf(formatNumberInput(config.riskPerTradePct)) }
+  var liquidityUsageCapPct by remember { mutableStateOf(formatNumberInput(config.liquidityUsageCapPct)) }
   var maxPositions by remember { mutableStateOf(config.maxConcurrentPositions.toString()) }
-  var slippagePct by remember { mutableStateOf(config.slippagePct.toString()) }
-  var priorityFeeSol by remember { mutableStateOf(config.priorityFeeSol.toString()) }
+  var slippagePct by remember { mutableStateOf(formatNumberInput(config.slippagePct)) }
+  var priorityFeeSol by remember { mutableStateOf(formatNumberInput(config.priorityFeeSol)) }
   var targetPool by remember { mutableStateOf(config.targetPool) }
 
-  var takeProfitPct by remember { mutableStateOf(config.takeProfitPct.toString()) }
-  var maxDrawdownPct by remember { mutableStateOf(config.maxDrawdownPct.toString()) }
+  var takeProfitPct by remember { mutableStateOf(formatNumberInput(config.takeProfitPct)) }
+  var maxDrawdownPct by remember { mutableStateOf(formatNumberInput(config.maxDrawdownPct)) }
   var emergencyExit by remember { mutableStateOf(config.emergencyExitEnabled) }
-  var stopLossPct by remember { mutableStateOf(config.stopLossPct.toString()) }
-  var trailingStopPct by remember { mutableStateOf(config.trailingStopPct.toString()) }
+  var stopLossPct by remember { mutableStateOf(formatNumberInput(config.stopLossPct)) }
+  var trailingStopPct by remember { mutableStateOf(formatNumberInput(config.trailingStopPct)) }
 
-  var sellPct by remember { mutableStateOf(config.sellPercentagePerSignal.toString()) }
+  var sellPct by remember { mutableStateOf(formatNumberInput(config.sellPercentagePerSignal)) }
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
-  var reinvestRate by remember { mutableStateOf(config.profitReinvestRatePct.toString()) }
+  var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
 
   LaunchedEffect(config) {
     scoutAuto = config.scoutAutoEnabled
@@ -114,30 +115,30 @@ fun SettingsScreen(
     sniperAuto = config.sniperAutoEnabled
     minLiq = config.minLiquidityUsd.toInt().toString()
     maxMc = config.maxMarketCapUsd.toInt().toString()
-    maxTop10 = config.maxTop10HoldersPct.toString()
-    maxDev = config.maxDevHoldingPct.toString()
-    maxBundle = config.maxInsiderBundlePct.toString()
+    maxTop10 = formatNumberInput(config.maxTop10HoldersPct)
+    maxDev = formatNumberInput(config.maxDevHoldingPct)
+    maxBundle = formatNumberInput(config.maxInsiderBundlePct)
     maxSnipers = config.maxSnipersCount.toString()
     requireMintDisabled = config.requireMintDisabled
     requireFreezeDisabled = config.requireFreezeDisabled
-    tradeSizeSol = config.tradeSizeSol.toString()
+    tradeSizeSol = formatNumberInput(config.tradeSizeSol)
     autoSizing = config.autoSizingEnabled
-    walletReserveSol = config.walletReserveSol.toString()
-    maxTradeSizeSol = config.maxTradeSizeSol.toString()
-    riskPerTradePct = config.riskPerTradePct.toString()
-    liquidityUsageCapPct = config.liquidityUsageCapPct.toString()
+    walletReserveSol = formatNumberInput(config.walletReserveSol)
+    maxTradeSizeSol = formatNumberInput(config.maxTradeSizeSol)
+    riskPerTradePct = formatNumberInput(config.riskPerTradePct)
+    liquidityUsageCapPct = formatNumberInput(config.liquidityUsageCapPct)
     maxPositions = config.maxConcurrentPositions.toString()
-    slippagePct = config.slippagePct.toString()
-    priorityFeeSol = config.priorityFeeSol.toString()
+    slippagePct = formatNumberInput(config.slippagePct)
+    priorityFeeSol = formatNumberInput(config.priorityFeeSol)
     targetPool = config.targetPool
-    takeProfitPct = config.takeProfitPct.toString()
-    maxDrawdownPct = config.maxDrawdownPct.toString()
+    takeProfitPct = formatNumberInput(config.takeProfitPct)
+    maxDrawdownPct = formatNumberInput(config.maxDrawdownPct)
     emergencyExit = config.emergencyExitEnabled
-    stopLossPct = config.stopLossPct.toString()
-    trailingStopPct = config.trailingStopPct.toString()
-    sellPct = config.sellPercentagePerSignal.toString()
+    stopLossPct = formatNumberInput(config.stopLossPct)
+    trailingStopPct = formatNumberInput(config.trailingStopPct)
+    sellPct = formatNumberInput(config.sellPercentagePerSignal)
     autoCompound = config.autoCompoundEnabled
-    reinvestRate = config.profitReinvestRatePct.toString()
+    reinvestRate = formatNumberInput(config.profitReinvestRatePct)
   }
 
   val savedMsg = stringResource(R.string.settings_save_success)
@@ -476,6 +477,9 @@ private fun AgentConfigSection(
     }
   }
 }
+
+private fun formatNumberInput(value: Double): String =
+  BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
 
 @Composable
 private fun TerminalNumberField(
