@@ -277,7 +277,7 @@ class AgentOrchestrator(
     candidate: NewPairSignal,
     config: AgentConfig,
     rug: RugCheckData?,
-    jupiter: DexMarketData
+    jupiter: JupiterMarketData
   ) {
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
