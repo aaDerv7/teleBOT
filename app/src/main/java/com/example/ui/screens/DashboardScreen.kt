@@ -307,7 +307,7 @@ fun DashboardScreen(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           AgentRowCard(
             title = stringResource(R.string.agent_scout_title),
-            summary = "min liq $${formatCompactUsd(cfg.minLiquidityUsd)} • max mc $${formatCompactUsd(cfg.maxMarketCapUsd)}",
+            summary = if (cfg.scoutAutoEnabled) "AUTO • PumpPortal migration feed" else "MANUAL • monitoring paused",
             status = orch.scoutStatus,
             icon = Icons.Rounded.Radar,
             iconTint = ScoutTint,
@@ -317,7 +317,7 @@ fun DashboardScreen(
           )
           AgentRowCard(
             title = stringResource(R.string.agent_analyst_title),
-            summary = buildAnalystSummary(cfg.maxTop10HoldersPct, cfg.requireMintDisabled, cfg.requireFreezeDisabled),
+            summary = if (cfg.analystAutoEnabled) "AUTO • RugCheck + DexScreener audit" else "MANUAL • " + buildAnalystSummary(cfg.maxTop10HoldersPct, cfg.requireMintDisabled, cfg.requireFreezeDisabled),
             status = orch.analystStatus,
             icon = Icons.Rounded.Security,
             iconTint = AnalystTint,
@@ -329,7 +329,7 @@ fun DashboardScreen(
           )
           AgentRowCard(
             title = stringResource(R.string.agent_sniper_title),
-            summary = "${formatTrimmed(cfg.tradeSizeSol)} SOL / trade • max ${cfg.maxConcurrentPositions} pos",
+            summary = if (cfg.autoSizingEnabled) "AUTO • adaptive entry sizing • max ${cfg.maxConcurrentPositions} pos" else "MANUAL • ${formatTrimmed(cfg.tradeSizeSol)} SOL / trade • max ${cfg.maxConcurrentPositions} pos",
             status = orch.sniperStatus,
             icon = Icons.Rounded.Bolt,
             iconTint = SniperTint,
@@ -341,7 +341,7 @@ fun DashboardScreen(
           )
           AgentRowCard(
             title = stringResource(R.string.agent_risk_title),
-            summary = state.activePositions.firstOrNull()?.let { "tracking ${it.symbol} • ${String.format(Locale.US, "%+.2f%%", it.pnlPct)} unrealized" } ?: "TP +${cfg.takeProfitPct.toInt()}% • SL -${cfg.stopLossPct.toInt()}% • trail ${cfg.trailingStopPct.toInt()}%",
+            summary = if (cfg.riskAutoEnabled) "AUTO • automatic position protection" else state.activePositions.firstOrNull()?.let { "MANUAL • tracking ${it.symbol} • ${String.format(Locale.US, "%+.2f%%", it.pnlPct)} unrealized" } ?: "MANUAL • TP +${cfg.takeProfitPct.toInt()}% • SL -${cfg.stopLossPct.toInt()}% • trail ${cfg.trailingStopPct.toInt()}%",
             status = orch.riskStatus,
             icon = Icons.Rounded.Shield,
             iconTint = RiskTint,
@@ -353,11 +353,7 @@ fun DashboardScreen(
           )
           AgentRowCard(
             title = stringResource(R.string.agent_bank_title),
-            summary = latestClosed?.let { "last realized ${String.format(Locale.US, "%+.3f SOL", it.pnlSol)} • ${String.format(Locale.US, "%+.1f%%", it.pnlPct)}" } ?: if (cfg.autoCompoundEnabled) {
-              "auto-sell ${cfg.sellPercentagePerSignal.toInt()}% • compound ${cfg.profitReinvestRatePct.toInt()}%"
-            } else {
-              "auto-sell ${cfg.sellPercentagePerSignal.toInt()}% • compound off"
-            },
+            summary = if (cfg.bankAutoEnabled) "AUTO • treasury automation" else latestClosed?.let { "MANUAL • last realized ${String.format(Locale.US, "%+.3f SOL", it.pnlSol)} • ${String.format(Locale.US, "%+.1f%%", it.pnlPct)}" } ?: "MANUAL • sell ${cfg.sellPercentagePerSignal.toInt()}% • compound ${if (cfg.autoCompoundEnabled) "on" else "off"}",
             status = orch.bankStatus,
             icon = Icons.Rounded.AccountBalance,
             iconTint = BankTint,
