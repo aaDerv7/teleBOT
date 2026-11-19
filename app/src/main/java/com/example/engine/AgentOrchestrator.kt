@@ -243,7 +243,7 @@ class AgentOrchestrator(
       security.await() to market.await()
     }
 
-    if (firstDex == null) {
+    if (firstJupiter == null) {
       val skipped = AnalystAuditRecord(
         mint = candidate.contractAddress,
         symbol = rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol,
@@ -270,7 +270,7 @@ class AgentOrchestrator(
       return
     }
 
-    evaluateAnalystCandidate(candidate, config, rug, firstDex)
+    evaluateAnalystCandidate(candidate, config, rug, firstJupiter)
   }
 
   private suspend fun evaluateAnalystCandidate(
