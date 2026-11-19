@@ -329,7 +329,7 @@ fun DashboardScreen(
           )
           AgentRowCard(
             title = stringResource(R.string.agent_sniper_title),
-            summary = if (cfg.autoSizingEnabled) "AUTO • adaptive entry sizing • max ${cfg.maxConcurrentPositions} pos" else "MANUAL • ${formatTrimmed(cfg.tradeSizeSol)} SOL / trade • max ${cfg.maxConcurrentPositions} pos",
+            summary = if (cfg.autoSizingEnabled) "AUTO • adaptive entry sizing" else "MANUAL • ${formatTrimmed(cfg.tradeSizeSol)} SOL / trade • max ${cfg.maxConcurrentPositions} pos",
             status = orch.sniperStatus,
             icon = Icons.Rounded.Bolt,
             iconTint = SniperTint,
