@@ -5,6 +5,8 @@ import com.example.data.local.AppDatabase
 import com.example.data.preferences.SettingsPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.engine.AgentOrchestrator
+import com.example.engine.LightningWalletStore
+import com.example.engine.PumpPortalLightningClient
 import com.example.engine.PumpPortalWebSocketClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
