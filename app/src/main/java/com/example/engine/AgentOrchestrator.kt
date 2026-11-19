@@ -51,7 +51,6 @@ class AgentOrchestrator(
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 15_000L
     private const val SEEN_CA_TTL_MS = 30L * 60L * 1000L
-    private const val SCOUT_MIN_TOKEN_AGE_MS = 5L * 60L * 1000L
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -67,7 +66,6 @@ class AgentOrchestrator(
   private val analystAuditsLock = Any()
   val analystAudits: StateFlow<List<AnalystAuditRecord>> = _analystAudits.asStateFlow()
   private val seenContracts = ConcurrentHashMap<String, Long>()
-  private val ageGateJobs = ConcurrentHashMap.newKeySet<Job>()
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
   // Reserves funds across parallel Analyst PASS events so each entry sizes against a distinct balance slice.
   private val liveEntryReservationMutex = Mutex()
@@ -109,7 +107,7 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.SCOUT,
         LogLevel.INFO,
-        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal New Pairs"
+        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal Migration"
       )
     }
 
@@ -117,7 +115,7 @@ class AgentOrchestrator(
 
     val pumpPortalJob = scope.launch {
       pumpPortal.newPairs.collect { migration ->
-        handlePumpPortalNewPair(migration, _currentConfig.value)
+        handlePumpPortalMigration(migration, _currentConfig.value)
       }
     }
 
@@ -143,8 +141,6 @@ class AgentOrchestrator(
   fun stop() {
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
-    ageGateJobs.toList().forEach { it.cancel() }
-    ageGateJobs.clear()
     pumpPortal.stop()
     _status.value = OrchestratorStatus(isRunning = false)
     scope.launch {
@@ -159,7 +155,7 @@ class AgentOrchestrator(
     else processClosedPosition(position, position.pnlPct, position.pnlSol, 1.0, "PANIC_SELL", config)
   }
 
-  private suspend fun handlePumpPortalNewPair(
+  private suspend fun handlePumpPortalMigration(
     migration: PumpPortalNewPair,
     config: AgentConfig
   ) {
@@ -184,7 +180,7 @@ class AgentOrchestrator(
     repository.addLog(
       AgentType.SCOUT,
       LogLevel.INFO,
-      "PumpPortal NEW PAIR • ${signal.symbol} • ${signal.pool}" +
+      "PumpPortal MIGRATION • ${signal.symbol} • ${signal.pool}" +
         if (migration.signature.isNotBlank()) " • tx ${migration.signature.take(8)}..." else "",
       signal.contractAddress
     )
@@ -192,7 +188,7 @@ class AgentOrchestrator(
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig) {
     if (!config.scoutAutoEnabled) {
-      repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Auto Mode OFF • new pair ignored", signal.contractAddress)
+      repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Auto Mode OFF • migration ignored", signal.contractAddress)
       return
     }
     val now = System.currentTimeMillis()
@@ -203,8 +199,8 @@ class AgentOrchestrator(
       return
     }
 
-    // New tokens arrive before their DEX is indexed. Never discard an unknown pool at Scout intake.
-    // The target-pool constraint is enforced after DexScreener resolves the actual pool.
+    // Migration events identify tokens that have graduated to a DEX pool.
+    // Analyst validates the actual pool and liquidity before any entry.
 
     // Publish the Analyst row at Scout intake, not when a worker eventually dequeues it.
     val placeholder = AnalystAuditRecord(
@@ -225,47 +221,21 @@ class AgentOrchestrator(
       _analystAudits.value = (listOf(placeholder) + _analystAudits.value.filterNot { it.mint == signal.contractAddress }).take(50)
     }
 
-    val ageRemainingMs = (SCOUT_MIN_TOKEN_AGE_MS - (System.currentTimeMillis() - signal.firstSeenAtMs)).coerceAtLeast(0L)
-    repository.addLog(
-      AgentType.SCOUT, LogLevel.INFO,
-      "AGE GATE • ${signal.symbol} first seen • Analyst release in ${ageRemainingMs / 1000}s",
-      signal.contractAddress
-    )
-
-    // Keep the five-minute age gate outside the six Analyst workers. Scout remains
-    // free to receive new-token events while eligible candidates mature independently.
-    val gateJob = scope.launch {
-      var submitted = false
-      try {
-        if (ageRemainingMs > 0L) delay(ageRemainingMs)
-        if (!_status.value.isRunning) return@launch
-        val queued = scoutQueue.trySend(signal)
-        if (queued.isSuccess) {
-          submitted = true
-          repository.addLog(
-            AgentType.SCOUT, LogLevel.PASS,
-            "AGE GATE PASS • ${signal.symbol} reached 5-minute threshold • sent to Analyst",
-            signal.contractAddress
-          )
-        } else {
-          repository.addLog(
-            AgentType.ANALYST, LogLevel.WARN,
-            "Analyst queue full after age gate; candidate not submitted",
-            signal.contractAddress
-          )
-        }
-      } finally {
-        if (!submitted) seenContracts.remove(signal.contractAddress)
-      }
+    val queued = scoutQueue.trySend(signal)
+    if (queued.isSuccess) {
+      repository.addLog(AgentType.SCOUT, LogLevel.PASS,
+        "MIGRATION DETECTED • ${signal.symbol} • sent to Analyst", signal.contractAddress)
+    } else {
+      seenContracts.remove(signal.contractAddress)
+      repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+        "Analyst queue full; migrated token not submitted", signal.contractAddress)
     }
-    ageGateJobs.add(gateJob)
-    gateJob.invokeOnCompletion { ageGateJobs.remove(gateJob) }
   }
 
 
   private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "Analyzing ${candidate.symbol} • RugCheck + DexScreener first check", candidate.contractAddress)
+      "Analyzing ${candidate.symbol} • RugCheck + PumpSwap market check", candidate.contractAddress)
 
     val (rug, firstDex) = coroutineScope {
       val security = async { runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull() }
@@ -286,7 +256,7 @@ class AgentOrchestrator(
         insiderPct = rug?.insiderPct,
         liquidityUsd = null,
         marketCapUsd = null,
-        reasons = listOf("SKIPPED • DexScreener pair unavailable on single post-age-gate check"),
+        reasons = listOf("SKIPPED • PumpSwap pair not indexed by DexScreener yet"),
         tokenName = rug?.name?.takeIf { it.isNotBlank() }
       )
       synchronized(analystAuditsLock) {
@@ -294,7 +264,7 @@ class AgentOrchestrator(
       }
       repository.addLog(
         AgentType.ANALYST, LogLevel.WARN,
-        "SKIP ${candidate.symbol} • DexScreener unavailable after 5-minute age gate; one request only",
+        "SKIP ${candidate.symbol} • PumpSwap market data unavailable; one request only",
         candidate.contractAddress
       )
       return
