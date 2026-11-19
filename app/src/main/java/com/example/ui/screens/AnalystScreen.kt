@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.engine.AnalystAuditRecord
 import com.example.engine.AnalystDecision
@@ -41,6 +42,9 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningAmber
+import android.content.ClipData
+import android.content.Context
+import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -108,6 +112,7 @@ fun AnalystScreen(
 
 @Composable
 private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
+  val context = LocalContext.current
   val decisionColor = when (audit.decision) {
     AnalystDecision.PASS -> ProfitGreen
     AnalystDecision.REJECTED -> LossRed
@@ -127,7 +132,19 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
           TokenAvatar(imageUrl = audit.imageUrl, tokenName = audit.tokenName ?: audit.symbol, modifier = Modifier.size(38.dp))
           Column(modifier = Modifier.weight(1f)) {
           Text("${audit.tokenName?.takeIf { it.isNotBlank() } ?: audit.symbol} • ${audit.symbol} • ${audit.pool}", color = TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-          Text("${audit.mint.take(8)}…${audit.mint.takeLast(6)} • $timeLabel", color = TextMuted, style = MaterialTheme.typography.labelSmall)
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+              "${audit.mint.take(8)}…${audit.mint.takeLast(6)}",
+              color = AnalystTint,
+              style = MaterialTheme.typography.labelSmall,
+              modifier = Modifier.clickable {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Mint address", audit.mint))
+                Toast.makeText(context, "Address copied", Toast.LENGTH_SHORT).show()
+              }
+            )
+            Text("• $timeLabel", color = TextMuted, style = MaterialTheme.typography.labelSmall)
+          }
           }
         }
         Surface(color = decisionColor.copy(alpha = 0.13f), shape = RoundedCornerShape(7.dp)) {
