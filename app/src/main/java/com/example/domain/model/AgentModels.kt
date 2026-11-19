@@ -74,6 +74,8 @@ data class AgentConfig(
   val takeProfitPct: Double = 100.0,
   val stopLossPct: Double = 30.0,
   val trailingStopPct: Double = 15.0,
+  val maxDrawdownPct: Double = 25.0,
+  val emergencyExitEnabled: Boolean = true,
 
   // 5. Bank
   val sellPercentagePerSignal: Double = 100.0,
