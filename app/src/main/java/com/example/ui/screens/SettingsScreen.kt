@@ -87,6 +87,8 @@ fun SettingsScreen(
   var targetPool by remember { mutableStateOf(config.targetPool) }
 
   var takeProfitPct by remember { mutableStateOf(config.takeProfitPct.toString()) }
+  var maxDrawdownPct by remember { mutableStateOf(config.maxDrawdownPct.toString()) }
+  var emergencyExit by remember { mutableStateOf(config.emergencyExitEnabled) }
   var stopLossPct by remember { mutableStateOf(config.stopLossPct.toString()) }
   var trailingStopPct by remember { mutableStateOf(config.trailingStopPct.toString()) }
 
@@ -109,6 +111,8 @@ fun SettingsScreen(
     priorityFeeSol = config.priorityFeeSol.toString()
     targetPool = config.targetPool
     takeProfitPct = config.takeProfitPct.toString()
+    maxDrawdownPct = config.maxDrawdownPct.toString()
+    emergencyExit = config.emergencyExitEnabled
     stopLossPct = config.stopLossPct.toString()
     trailingStopPct = config.trailingStopPct.toString()
     sellPct = config.sellPercentagePerSignal.toString()
@@ -139,34 +143,22 @@ fun SettingsScreen(
         )
       }
 
-      // 1. Scout
+      // 1. Scout — discovery only; no market filters here.
       item {
         AgentConfigSection(title = "1. Scout • Discovery", accentColor = ScoutTint) {
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TerminalNumberField(
-              label = "Min Liquidity ($)",
-              value = minLiq,
-              onValueChange = { minLiq = it },
-              modifier = Modifier.weight(1f)
-            )
-            TerminalNumberField(
-              label = "Max Market Cap ($)",
-              value = maxMc,
-              onValueChange = { maxMc = it },
-              modifier = Modifier.weight(1f)
-            )
-          }
-          Text(
-            text = "Source: PumpPortal WebSocket • migration events",
-            color = TextSecondary,
-            style = MaterialTheme.typography.bodySmall
-          )
+          Text("Source: PumpPortal WebSocket", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
+          Text("New token detection • Migration monitoring", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Connection status: managed by Scout runtime", color = ProfitGreen, style = MaterialTheme.typography.bodySmall)
         }
       }
 
       // 2. Analyst
       item {
         AgentConfigSection(title = "2. Analyst • Contract Audit", accentColor = AnalystTint) {
+          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TerminalNumberField(label = "Minimum Liquidity ($)", value = minLiq, onValueChange = { minLiq = it }, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Maximum Market Cap ($)", value = maxMc, onValueChange = { maxMc = it }, modifier = Modifier.weight(1f))
+          }
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Max Top 10 (%)",
@@ -275,38 +267,26 @@ fun SettingsScreen(
               }
             }
           }
+          Text("PumpPortal Lightning API • connection managed in Wallet", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
       }
 
       // 4. Risk
       item {
-        AgentConfigSection(title = "4. Risk • Exit Triggers", accentColor = RiskTint) {
+        AgentConfigSection(title = "4. Risk • Position Guardian", accentColor = RiskTint) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TerminalNumberField(
-              label = "Take Profit (%)",
-              value = takeProfitPct,
-              onValueChange = { takeProfitPct = it },
-              modifier = Modifier.weight(1f)
-            )
-            TerminalNumberField(
-              label = "Stop Loss (%)",
-              value = stopLossPct,
-              onValueChange = { stopLossPct = it },
-              modifier = Modifier.weight(1f)
-            )
-            TerminalNumberField(
-              label = "Trailing (%)",
-              value = trailingStopPct,
-              onValueChange = { trailingStopPct = it },
-              modifier = Modifier.weight(1f)
-            )
+            TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it }, modifier = Modifier.weight(1f))
           }
+          TerminalNumberField(label = "Maximum Drawdown (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, modifier = Modifier.fillMaxWidth())
+          TerminalSwitchRow(label = "Emergency Exit", checked = emergencyExit, onCheckedChange = { emergencyExit = it })
         }
       }
 
       // 5. Bank
       item {
         AgentConfigSection(title = "5. Bank • Treasury & Compounding", accentColor = BankTint) {
+          TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Sell % / Signal",
@@ -351,6 +331,8 @@ fun SettingsScreen(
                 takeProfitPct = takeProfitPct.toDoubleOrNull()?.coerceAtLeast(1.0) ?: config.takeProfitPct,
                 stopLossPct = stopLossPct.toDoubleOrNull()?.coerceIn(1.0, 99.0) ?: config.stopLossPct,
                 trailingStopPct = trailingStopPct.toDoubleOrNull()?.coerceIn(1.0, 95.0) ?: config.trailingStopPct,
+                maxDrawdownPct = maxDrawdownPct.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxDrawdownPct,
+                emergencyExitEnabled = emergencyExit,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
                 autoCompoundEnabled = autoCompound,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct
