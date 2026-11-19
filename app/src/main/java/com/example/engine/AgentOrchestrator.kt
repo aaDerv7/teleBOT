@@ -166,7 +166,7 @@ class AgentOrchestrator(
     val pool = when {
       migration.pool.contains("raydium", true) -> "Raydium"
       migration.pool.contains("pump", true) -> "PumpSwap"
-      else -> migration.pool
+      else -> "PumpSwap"
     }
     val symbol = migration.cachedSymbol?.takeIf { it.isNotBlank() }
       ?: migration.cachedName?.takeIf { it.isNotBlank() }

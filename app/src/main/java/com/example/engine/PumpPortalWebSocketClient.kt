@@ -109,7 +109,7 @@ class PumpPortalWebSocketClient private constructor() {
           reconnectJob?.cancel()
           reconnectJob = null
         }
-        webSocket.send(JSONObject().put("method", "subscribeNewToken").toString())
+        webSocket.send(JSONObject().put("method", "subscribeMigration").toString())
       }
 
       override fun onMessage(webSocket: WebSocket, text: String) {
@@ -142,28 +142,22 @@ class PumpPortalWebSocketClient private constructor() {
   private fun handleMessage(raw: String) {
     try {
       val json = JSONObject(raw)
-      when (json.optString("txType")) {
-        "create" -> {
-          val mint = json.optString("mint")
-          if (mint.isBlank()) return
-          val name = json.optString("name").takeIf { it.isNotBlank() }
-          val symbol = json.optString("symbol").takeIf { it.isNotBlank() }
-          synchronized(tokenCache) {
-            if (name != null || symbol != null) {
-              tokenCache[mint] = (name ?: symbol ?: "TOKEN") to (symbol ?: name ?: "TOKEN")
-            }
-          }
-          // Emit immediately on the create event; do not wait for migration or DEX indexing.
-          _newPairs.tryEmit(
-            PumpPortalNewPair(
-              mint = mint,
-              pool = "unknown",
-              signature = json.optString("signature"),
-              cachedName = name,
-              cachedSymbol = symbol
-            )
+      val eventType = json.optString("txType").lowercase()
+      if (eventType == "complete" || eventType == "migration" || eventType == "migrate") {
+        val mint = json.optString("mint")
+        if (mint.isBlank()) return
+        val cached = synchronized(tokenCache) { tokenCache[mint] }
+        val name = json.optString("name").takeIf { it.isNotBlank() } ?: cached?.first
+        val symbol = json.optString("symbol").takeIf { it.isNotBlank() } ?: cached?.second
+        _newPairs.tryEmit(
+          PumpPortalNewPair(
+            mint = mint,
+            pool = json.optString("pool").takeIf { it.isNotBlank() } ?: "PumpSwap",
+            signature = json.optString("signature"),
+            cachedName = name,
+            cachedSymbol = symbol
           )
-        }
+        )
       }
     } catch (_: Exception) {
       // Ignore malformed or unrelated stream messages; keep the socket alive.

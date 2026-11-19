@@ -167,9 +167,9 @@ fun SettingsScreen(
       item {
         AgentConfigSection(title = "1. Scout • Discovery", accentColor = ScoutTint) {
           TerminalSwitchRow(label = "Auto Mode • Continuous Discovery", checked = scoutAuto, onCheckedChange = { scoutAuto = it })
-          Text(if (scoutAuto) "Automatic PumpPortal migration monitoring is enabled." else "Automatic discovery is paused; existing records remain available.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text(if (scoutAuto) "Automatic PumpPortal migration-only monitoring is enabled." else "Automatic discovery is paused; existing records remain available.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("Source: PumpPortal WebSocket", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
-          Text("New token detection • Migration monitoring", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Migration-only discovery • PumpSwap candidates", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("Connection status: managed by Scout runtime", color = ProfitGreen, style = MaterialTheme.typography.bodySmall)
         }
       }
