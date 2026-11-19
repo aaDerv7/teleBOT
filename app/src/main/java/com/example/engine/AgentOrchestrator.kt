@@ -256,6 +256,22 @@ class AgentOrchestrator(
     if (rug == null) reasons += "RugCheck report unavailable"
     if (dex == null) reasons += "DexScreener pair not indexed"
 
+    // Conservative clone heuristic: exact name + symbol collision across different mints
+    // is flagged for manual review only; it is never treated as proof or auto-rejected.
+    val candidateName = dex?.tokenName?.takeIf { it.isNotBlank() } ?: rug?.name?.takeIf { it.isNotBlank() }
+    val possibleClone = if (!candidateName.isNullOrBlank() && symbol.isNotBlank()) {
+      synchronized(analystAuditsLock) {
+        _analystAudits.value.firstOrNull { previous ->
+          previous.mint != candidate.contractAddress &&
+            previous.tokenName?.trim()?.equals(candidateName.trim(), ignoreCase = true) == true &&
+            previous.symbol.trim().equals(symbol.trim(), ignoreCase = true)
+        }
+      }
+    } else null
+    if (possibleClone != null) {
+      reasons += "Possible metadata clone: same name + symbol as ${possibleClone.mint.take(6)}…; manual review required"
+    }
+
     var decision = AnalystDecision.PENDING
     if (rug != null && dex != null) {
       if (config.requireMintDisabled && !rug.mintDisabled) reasons += "Mint authority active"
@@ -276,8 +292,8 @@ class AgentOrchestrator(
 
       val hardFailure = reasons.any { it.contains("active", true) || it.contains(" > ") || it.contains("Danger", true) }
       decision = when {
-        reasons.isEmpty() -> AnalystDecision.PASS
         hardFailure -> AnalystDecision.REJECTED
+        reasons.isEmpty() -> AnalystDecision.PASS
         else -> AnalystDecision.PENDING
       }
     }
