@@ -14,12 +14,12 @@ import com.example.data.repository.TradingRepository
 import com.example.domain.model.AgentConfig
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
-import com.example.domain.model.TelegramAuthState
 import com.example.domain.model.Timeframe
 import com.example.engine.AgentOrchestrator
+import com.example.engine.LightningWalletStore
+import com.example.engine.PumpPortalLightningClient
 import com.example.engine.OrchestratorStatus
 import com.example.service.TradingForegroundService
-import com.example.telegram.TelegramClientManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,12 +45,20 @@ data class DashboardUiState(
   val isServiceRunning: Boolean = false
 )
 
+data class WalletUiState(
+  val publicAddress: String = "",
+  val apiKeySaved: Boolean = false,
+  val balanceSol: Double? = null,
+  val isRefreshing: Boolean = false
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
   private val appContext: Context,
   private val preferences: SettingsPreferencesRepository,
   private val repository: TradingRepository,
-  private val telegramClientManager: TelegramClientManager,
+  private val lightningWalletStore: LightningWalletStore,
+  private val lightningClient: PumpPortalLightningClient,
   private val orchestrator: AgentOrchestrator
 ) : ViewModel() {
 
@@ -60,16 +68,42 @@ class MainViewModel(
   val configState: StateFlow<AgentConfig> = preferences.agentConfigFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AgentConfig())
 
-  val authState: StateFlow<TelegramAuthState> = telegramClientManager.authState
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TelegramAuthState.Disconnected)
-
-  val resolvedBots: StateFlow<Map<String, Long>> = telegramClientManager.resolvedBots
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
   val logsState: StateFlow<List<AgentLogEntity>> = repository.observeLatestLogs()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val analystAudits = orchestrator.analystAudits
+
+  private val _walletUiState = MutableStateFlow(WalletUiState(
+    publicAddress = lightningWalletStore.publicAddress().orEmpty(),
+    apiKeySaved = lightningWalletStore.apiKey() != null
+  ))
+  val walletUiState: StateFlow<WalletUiState> = _walletUiState.asStateFlow()
+
+  init { refreshLightningBalance() }
+
+  fun saveLightningWallet(publicAddress: String, apiKey: String) {
+    runCatching { lightningWalletStore.save(publicAddress, apiKey) }.onSuccess {
+      _walletUiState.value = WalletUiState(publicAddress = publicAddress.trim(), apiKeySaved = true)
+      refreshLightningBalance()
+    }
+  }
+
+  fun refreshLightningBalance() {
+    val address = lightningWalletStore.publicAddress() ?: return
+    _walletUiState.value = _walletUiState.value.copy(isRefreshing = true)
+    viewModelScope.launch {
+      val balance = lightningClient.getSolBalance(address)
+      _walletUiState.value = _walletUiState.value.copy(balanceSol = balance, isRefreshing = false)
+      if (balance != null) repository.setLiveWalletBalance(balance, configState.value.solPriceUsd)
+    }
+  }
+
+  fun disconnectLightningWallet() {
+    lightningWalletStore.clear()
+    _walletUiState.value = WalletUiState()
+  }
+
 
   private val activePositionsFlow = configState.flatMapLatest { cfg ->
     repository.observeActivePositions(isPaper = !cfg.isLiveMode)
@@ -149,7 +183,7 @@ class MainViewModel(
     viewModelScope.launch {
       preferences.setLiveMode(isLive)
       repository.addLog(
-        AgentType.TDLIB,
+        AgentType.SCOUT,
         LogLevel.INFO,
         "Switched terminal to ${if (isLive) "LIVE MODE" else "PAPER MODE"}"
       )
@@ -193,36 +227,6 @@ class MainViewModel(
     }
   }
 
-  fun initializeTelegram(apiIdRaw: String, apiHash: String, phoneNumber: String) {
-    val apiId = apiIdRaw.trim().toIntOrNull() ?: 0
-    val cleanHash = apiHash.trim()
-    val cleanPhone = phoneNumber.trim()
-    viewModelScope.launch {
-      preferences.saveTelegramCredentials(apiId, cleanHash, cleanPhone)
-      telegramClientManager.initializeClient(apiId, cleanHash)
-    }
-  }
-
-  fun submitPhoneNumber(phone: String) {
-    val cleaned = phone.trim()
-    viewModelScope.launch {
-      val current = configState.value
-      preferences.saveTelegramCredentials(current.apiId, current.apiHash, cleaned)
-      telegramClientManager.submitPhoneNumber(cleaned)
-    }
-  }
-
-  fun submitAuthCode(code: String) {
-    telegramClientManager.submitAuthCode(code)
-  }
-
-  fun submitPassword(password: String) {
-    telegramClientManager.submitPassword(password)
-  }
-
-  fun logoutTelegram() {
-    telegramClientManager.logout()
-  }
 
   class Factory(private val application: SolBotApplication) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
@@ -231,7 +235,8 @@ class MainViewModel(
         appContext = application.applicationContext,
         preferences = application.preferences,
         repository = application.repository,
-        telegramClientManager = application.telegramClientManager,
+        lightningWalletStore = application.lightningWalletStore,
+        lightningClient = application.lightningClient,
         orchestrator = application.orchestrator
       ) as T
     }
