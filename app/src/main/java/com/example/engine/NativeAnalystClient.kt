@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-enum class AnalystDecision { PASS, REJECTED, PENDING }
+enum class AnalystDecision { PASS, REJECTED, PENDING, SKIPPED }
 
 data class AnalystAuditRecord(
   val mint: String,
