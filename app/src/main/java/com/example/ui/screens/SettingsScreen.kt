@@ -70,11 +70,6 @@ fun SettingsScreen(
   modifier: Modifier = Modifier
 ) {
   // Local form states synchronized when DataStore updates
-  var scoutAuto by remember { mutableStateOf(config.scoutAutoEnabled) }
-  var analystAuto by remember { mutableStateOf(config.analystAutoEnabled) }
-  var riskAuto by remember { mutableStateOf(config.riskAutoEnabled) }
-  var bankAuto by remember { mutableStateOf(config.bankAutoEnabled) }
-  var sniperAuto by remember { mutableStateOf(config.sniperAutoEnabled) }
   var minLiq by remember { mutableStateOf(config.minLiquidityUsd.toInt().toString()) }
   var maxMc by remember { mutableStateOf(config.maxMarketCapUsd.toInt().toString()) }
 
@@ -107,11 +102,6 @@ fun SettingsScreen(
   var reinvestRate by remember { mutableStateOf(config.profitReinvestRatePct.toString()) }
 
   LaunchedEffect(config) {
-    scoutAuto = config.scoutAutoEnabled
-    analystAuto = config.analystAutoEnabled
-    riskAuto = config.riskAutoEnabled
-    bankAuto = config.bankAutoEnabled
-    sniperAuto = config.sniperAutoEnabled
     minLiq = config.minLiquidityUsd.toInt().toString()
     maxMc = config.maxMarketCapUsd.toInt().toString()
     maxTop10 = config.maxTop10HoldersPct.toString()
@@ -166,8 +156,7 @@ fun SettingsScreen(
       // 1. Scout — discovery only; no market filters here.
       item {
         AgentConfigSection(title = "1. Scout • Discovery", accentColor = ScoutTint) {
-          TerminalSwitchRow(label = "Auto Mode • Continuous Discovery", checked = scoutAuto, onCheckedChange = { scoutAuto = it })
-          Text(if (scoutAuto) "Automatic PumpPortal migration-only monitoring is enabled." else "Automatic discovery is paused; existing records remain available.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Always-on migration discovery while Engine is enabled.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("Source: PumpPortal WebSocket", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
           Text("Migration-only discovery • PumpSwap candidates", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("Connection status: managed by Scout runtime", color = ProfitGreen, style = MaterialTheme.typography.bodySmall)
@@ -177,11 +166,10 @@ fun SettingsScreen(
       // 2. Analyst
       item {
         AgentConfigSection(title = "2. Analyst • Contract Audit", accentColor = AnalystTint) {
-          TerminalSwitchRow(label = "Auto Mode • Security & Market Audit", checked = analystAuto, onCheckedChange = { analystAuto = it })
-          Text(if (analystAuto) "Automatic audit and eligibility decisions are enabled." else "Automatic audit-to-entry approval is disabled; candidates require manual review.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Every discovered migration is audited automatically; PASS is forwarded to Sniper.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TerminalNumberField(label = "Minimum Liquidity ($)", value = minLiq, onValueChange = { minLiq = it }, enabled = !analystAuto, modifier = Modifier.weight(1f))
-            TerminalNumberField(label = "Maximum Market Cap ($)", value = maxMc, onValueChange = { maxMc = it }, enabled = !analystAuto, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Minimum Liquidity ($)", value = minLiq, onValueChange = { minLiq = it }, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Maximum Market Cap ($)", value = maxMc, onValueChange = { maxMc = it },  modifier = Modifier.weight(1f))
           }
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -233,8 +221,7 @@ fun SettingsScreen(
       // 3. Sniper
       item {
         AgentConfigSection(title = "3. Sniper • Execution", accentColor = SniperTint) {
-          TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = sniperAuto, onCheckedChange = { sniperAuto = it })
-          Text(if (sniperAuto) "Sniper may buy automatically after Analyst PASS. Every LIVE buy first verifies the wallet on-chain SOL balance." else "Auto-buy disabled; Analyst PASS waits for manual entry.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Automatically executes Analyst PASS in the selected PAPER or LIVE mode. LIVE requires a connected wallet and available balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = autoSizing, onCheckedChange = { autoSizing = it })
           Text(if (autoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, max order and spendable wallet balance." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -332,11 +319,10 @@ fun SettingsScreen(
       // 4. Risk
       item {
         AgentConfigSection(title = "4. Risk • Position Guardian", accentColor = RiskTint) {
-          TerminalSwitchRow(label = "Auto Mode • Position Protection", checked = riskAuto, onCheckedChange = { riskAuto = it })
-          Text(if (riskAuto) "Automatic stop-loss, take-profit and trailing protection are enabled." else "Automatic risk-triggered exits are paused; monitor open positions manually.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Continuously monitors open positions and applies stop-loss / trailing protection in both PAPER and LIVE.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, enabled = !riskAuto, modifier = Modifier.weight(1f))
-            TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it }, enabled = !riskAuto, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it },  modifier = Modifier.weight(1f))
           }
           TerminalNumberField(label = "Maximum Drawdown (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, enabled = !riskAuto, modifier = Modifier.fillMaxWidth())
           TerminalSwitchRow(label = "Emergency Exit", checked = emergencyExit, onCheckedChange = { emergencyExit = it }, enabled = !riskAuto)
@@ -346,15 +332,14 @@ fun SettingsScreen(
       // 5. Bank
       item {
         AgentConfigSection(title = "5. Bank • Treasury & Compounding", accentColor = BankTint) {
-          TerminalSwitchRow(label = "Auto Mode • Exit & Treasury", checked = bankAuto, onCheckedChange = { bankAuto = it })
-          Text(if (bankAuto) "Automatic treasury actions are enabled; ledger recording remains active in every mode." else "Automatic treasury actions are paused; ledger recording remains active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !bankAuto, modifier = Modifier.fillMaxWidth())
+          Text("Records every exit and manages realized P/L in both PAPER and LIVE. Compounding remains an independent strategy option.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Sell % / Signal",
               value = sellPct,
               onValueChange = { sellPct = it },
-              enabled = !bankAuto,
+              
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
@@ -378,11 +363,6 @@ fun SettingsScreen(
           Button(
             onClick = {
               val next = config.copy(
-                scoutAutoEnabled = scoutAuto,
-                analystAutoEnabled = analystAuto,
-                riskAutoEnabled = riskAuto,
-                bankAutoEnabled = bankAuto,
-                sniperAutoEnabled = sniperAuto,
                 minLiquidityUsd = minLiq.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.minLiquidityUsd,
                 maxMarketCapUsd = maxMc.toDoubleOrNull()?.coerceAtLeast(100.0) ?: config.maxMarketCapUsd,
                 maxTop10HoldersPct = maxTop10.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxTop10HoldersPct,

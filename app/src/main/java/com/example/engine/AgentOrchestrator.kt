@@ -187,10 +187,6 @@ class AgentOrchestrator(
   }
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig) {
-    if (!config.scoutAutoEnabled) {
-      repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Auto Mode OFF • migration ignored", signal.contractAddress)
-      return
-    }
     val now = System.currentTimeMillis()
 
     // Prune expired entries
@@ -395,11 +391,6 @@ class AgentOrchestrator(
     pool: String,
     config: AgentConfig
   ) {
-    if (!config.sniperAutoEnabled) {
-      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-        "SNIPER AUTO OFF • ${report.symbol} passed Analyst; waiting for manual entry", report.mint)
-      return
-    }
     val isPaper = !config.isLiveMode
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
     if (active.size >= config.maxConcurrentPositions) {
@@ -607,8 +598,6 @@ class AgentOrchestrator(
       ((updated.peakMarketCapUsd - updated.currentMarketCapUsd) / updated.peakMarketCapUsd) * 100.0
     } else 0.0
 
-    if (!config.riskAutoEnabled) return
-
     val triggerReason: String? = when {
       updated.pnlPct >= config.takeProfitPct -> "TP"
       updated.pnlPct <= -config.stopLossPct -> "SL"
@@ -663,7 +652,7 @@ class AgentOrchestrator(
       closed.contractAddress
     )
 
-    if (config.bankAutoEnabled && config.autoCompoundEnabled && exitPnlSol > 0.0) {
+    if (config.autoCompoundEnabled && exitPnlSol > 0.0) {
       val reinvestRatio = (config.profitReinvestRatePct / 100.0).coerceIn(0.0, 1.0)
       val nextTradeSizeSol = config.tradeSizeSol + (exitPnlSol * reinvestRatio)
       preferences.updateTradeSizeSol(nextTradeSizeSol)
