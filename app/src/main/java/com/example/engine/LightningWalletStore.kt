@@ -24,12 +24,15 @@ class LightningWalletStore(context: Context) {
     prefs.edit().putString("address", address.trim()).putString("api_key", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
   }
   fun publicAddress(): String? = prefs.getString("address", null)
-  @Synchronized fun apiKey(): String? = runCatching {
-    val bytes = Base64.decode(prefs.getString("api_key", null) ?: return null, Base64.NO_WRAP)
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, bytes.copyOfRange(0, IV_SIZE)))
-    String(cipher.doFinal(bytes.copyOfRange(IV_SIZE, bytes.size)), Charsets.UTF_8)
-  }.getOrNull()
+  @Synchronized fun apiKey(): String? {
+    val stored = prefs.getString("api_key", null) ?: return null
+    return runCatching {
+      val bytes = Base64.decode(stored, Base64.NO_WRAP)
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, bytes.copyOfRange(0, IV_SIZE)))
+      String(cipher.doFinal(bytes.copyOfRange(IV_SIZE, bytes.size)), Charsets.UTF_8)
+    }.getOrNull()
+  }
   fun clear() {
     prefs.edit().clear().apply()
     runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(ALIAS) } }
