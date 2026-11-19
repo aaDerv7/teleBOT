@@ -234,27 +234,80 @@ class AgentOrchestrator(
 
   private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "Analyzing ${candidate.symbol} • RugCheck + DexScreener parallel", candidate.contractAddress)
+      "Analyzing ${candidate.symbol} • RugCheck + DexScreener first check", candidate.contractAddress)
 
-    val (rug, dex) = coroutineScope {
+    val (rug, firstDex) = coroutineScope {
       val security = async { runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull() }
       val market = async { runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull() }
       security.await() to market.await()
     }
-    // Never hold a fast-lane worker for delayed DexScreener retries.
-    // If the pair is not indexed yet, keep it PENDING and let a later event/re-audit update it.
 
+    if (firstDex == null) {
+      val pending = AnalystAuditRecord(
+        mint = candidate.contractAddress,
+        symbol = rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol,
+        pool = candidate.pool,
+        decision = AnalystDecision.PENDING,
+        riskLevel = rug?.riskLevel ?: "Unavailable",
+        riskScore = rug?.riskScore,
+        top10HoldersPct = rug?.top10HoldersPct,
+        devHoldingPct = rug?.devHoldingPct,
+        insiderPct = rug?.insiderPct,
+        liquidityUsd = null,
+        marketCapUsd = null,
+        reasons = listOf("DexScreener pair not indexed • one retry in 5 seconds"),
+        tokenName = rug?.name?.takeIf { it.isNotBlank() }
+      )
+      synchronized(analystAuditsLock) {
+        _analystAudits.value = (listOf(pending) + _analystAudits.value.filterNot { it.mint == pending.mint }).take(50)
+      }
+      repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+        "PENDING ${candidate.symbol} • DexScreener not indexed; retrying once in 5s", candidate.contractAddress)
+
+      // Retry is independent of the six fast-lane workers. New pairs continue through Analyst.
+      scope.launch {
+        delay(5_000L)
+        val retryDex = runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull()
+        if (retryDex == null) {
+          val skipped = pending.copy(
+            decision = AnalystDecision.SKIPPED,
+            reasons = listOf("SKIPPED • DexScreener pair still not indexed after 2 checks")
+          )
+          synchronized(analystAuditsLock) {
+            _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
+          }
+          repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+            "SKIP ${candidate.symbol} • DexScreener still not indexed after retry; moving to new pairs",
+            candidate.contractAddress)
+          return@launch
+        }
+        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+          "DexScreener indexed ${candidate.symbol} on retry • continuing Analyst validation",
+          candidate.contractAddress)
+        evaluateAnalystCandidate(candidate, config, rug, retryDex)
+      }
+      return
+    }
+
+    evaluateAnalystCandidate(candidate, config, rug, firstDex)
+  }
+
+  private suspend fun evaluateAnalystCandidate(
+    candidate: NewPairSignal,
+    config: AgentConfig,
+    rug: RugCheckData?,
+    dex: DexMarketData
+  ) {
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
-    val symbol = dex?.symbol?.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
-    val liquidity = dex?.liquidityUsd
-    val marketCap = dex?.marketCapUsd
+    val symbol = dex.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
+    val liquidity = dex.liquidityUsd
+    val marketCap = dex.marketCapUsd
     if (rug == null) reasons += "RugCheck report unavailable"
-    if (dex == null) reasons += "DexScreener pair not indexed"
 
     // Conservative clone heuristic: exact name + symbol collision across different mints
     // is flagged for manual review only; it is never treated as proof or auto-rejected.
-    val candidateName = dex?.tokenName?.takeIf { it.isNotBlank() } ?: rug?.name?.takeIf { it.isNotBlank() }
+    val candidateName = dex.tokenName?.takeIf { it.isNotBlank() } ?: rug?.name?.takeIf { it.isNotBlank() }
     val possibleClone = if (!candidateName.isNullOrBlank() && symbol.isNotBlank()) {
       synchronized(analystAuditsLock) {
         _analystAudits.value.firstOrNull { previous ->
@@ -269,7 +322,7 @@ class AgentOrchestrator(
     }
 
     var decision = AnalystDecision.PENDING
-    if (rug != null && dex != null) {
+    if (rug != null) {
       if (config.requireMintDisabled) {
         when (rug.mintDisabled) {
           true -> Unit
@@ -307,9 +360,9 @@ class AgentOrchestrator(
           if (!matchesTarget) reasons += "Target pool mismatch: $resolvedPool != ${config.targetPool.label}"
         }
       }
-      if (liquidity == null || liquidity <= 0.0) reasons += "Liquidity data unavailable"
+      if (liquidity <= 0.0) reasons += "Liquidity data unavailable"
       else if (liquidity < config.minLiquidityUsd) reasons += "Liquidity $${formatCompact(liquidity)} < min $${formatCompact(config.minLiquidityUsd)}"
-      if (marketCap == null || marketCap <= 0.0) reasons += "Market cap / FDV unavailable"
+      if (marketCap <= 0.0) reasons += "Market cap / FDV unavailable"
       else if (marketCap > config.maxMarketCapUsd) reasons += "Market cap $${formatCompact(marketCap)} > max $${formatCompact(config.maxMarketCapUsd)}"
 
       val hardFailure = reasons.any { it.contains("active", true) || it.contains(" > ") || it.contains("Danger", true) || it.startsWith("Target pool mismatch") }
@@ -321,13 +374,13 @@ class AgentOrchestrator(
     }
 
     val audit = AnalystAuditRecord(
-      mint = candidate.contractAddress, symbol = symbol, pool = dex?.pool ?: candidate.pool,
+      mint = candidate.contractAddress, symbol = symbol, pool = dex.pool,
       decision = decision, riskLevel = riskLevel, riskScore = rug?.riskScore,
       top10HoldersPct = rug?.top10HoldersPct, devHoldingPct = rug?.devHoldingPct,
       insiderPct = rug?.insiderPct, liquidityUsd = liquidity, marketCapUsd = marketCap,
       reasons = reasons.ifEmpty { listOf("RugCheck Good • configured security and market checks passed") },
-      tokenName = dex?.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
-      imageUrl = dex?.imageUrl
+      tokenName = dex.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
+      imageUrl = dex.imageUrl
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
@@ -335,7 +388,7 @@ class AgentOrchestrator(
     when (decision) {
       AnalystDecision.PASS -> {
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-          "LOLOS ${audit.symbol} • RugCheck ${audit.riskLevel} • Top10 ${formatPct(audit.top10HoldersPct ?: 0.0)}% • Liq $${formatCompact(liquidity ?: 0.0)} • MC $${formatCompact(marketCap ?: 0.0)}",
+          "LOLOS ${audit.symbol} • RugCheck ${audit.riskLevel} • Top10 ${formatPct(audit.top10HoldersPct ?: 0.0)}% • Liq $${formatCompact(liquidity)} • MC $${formatCompact(marketCap)}",
           audit.mint)
         if (config.analystAutoEnabled) {
           triggerSniper(audit, audit.pool, config)
@@ -347,6 +400,7 @@ class AgentOrchestrator(
         "DITOLAK ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
       AnalystDecision.PENDING -> repository.addLog(AgentType.ANALYST, LogLevel.INFO,
         "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
+      AnalystDecision.SKIPPED -> Unit
     }
   }
 
