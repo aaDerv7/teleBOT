@@ -176,14 +176,12 @@ fun SettingsScreen(
               label = "Max Top 10 (%)",
               value = maxTop10,
               onValueChange = { maxTop10 = it },
-              enabled = !analystAuto,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Max Dev (%)",
               value = maxDev,
               onValueChange = { maxDev = it },
-              enabled = !analystAuto,
               modifier = Modifier.weight(1f)
             )
           }
@@ -192,28 +190,24 @@ fun SettingsScreen(
               label = "Max Bundle (%)",
               value = maxBundle,
               onValueChange = { maxBundle = it },
-              enabled = !analystAuto,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Max Snipers",
               value = maxSnipers,
               onValueChange = { maxSnipers = it },
-              enabled = !analystAuto,
               modifier = Modifier.weight(1f)
             )
           }
           TerminalSwitchRow(
             label = "Require Mint Authority Disabled",
             checked = requireMintDisabled,
-            onCheckedChange = { requireMintDisabled = it },
-            enabled = !analystAuto
+            onCheckedChange = { requireMintDisabled = it }
           )
           TerminalSwitchRow(
             label = "Require Freeze Authority Disabled",
             checked = requireFreezeDisabled,
-            onCheckedChange = { requireFreezeDisabled = it },
-            enabled = !analystAuto
+            onCheckedChange = { requireFreezeDisabled = it }
           )
         }
       }
@@ -324,8 +318,8 @@ fun SettingsScreen(
             TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, modifier = Modifier.weight(1f))
             TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it },  modifier = Modifier.weight(1f))
           }
-          TerminalNumberField(label = "Maximum Drawdown (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, enabled = !riskAuto, modifier = Modifier.fillMaxWidth())
-          TerminalSwitchRow(label = "Emergency Exit", checked = emergencyExit, onCheckedChange = { emergencyExit = it }, enabled = !riskAuto)
+          TerminalNumberField(label = "Maximum Drawdown (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, modifier = Modifier.fillMaxWidth())
+          TerminalSwitchRow(label = "Emergency Exit", checked = emergencyExit, onCheckedChange = { emergencyExit = it })
         }
       }
 
