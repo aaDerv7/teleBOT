@@ -6,11 +6,8 @@ import com.example.data.repository.TradingRepository
 import com.example.domain.model.AgentConfig
 import com.example.domain.model.AgentStatus
 import com.example.domain.model.AgentType
-import com.example.domain.model.IncomingTelegramMessage
 import com.example.domain.model.LogLevel
 import com.example.domain.model.TargetPool
-import com.example.domain.model.TelegramAuthState
-import com.example.telegram.TelegramGateway
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,13 +40,13 @@ data class OrchestratorStatus(
 }
 
 class AgentOrchestrator(
-  private val telegramGateway: TelegramGateway,
+  private val lightningClient: PumpPortalLightningClient,
+  private val walletStore: LightningWalletStore,
   private val repository: TradingRepository,
   private val preferences: SettingsPreferencesRepository,
   private val pumpPortal: PumpPortalWebSocketClient
 ) {
   companion object {
-    const val TROJAN_BOT = "@solana_trojanbot"
     private const val RISK_POLL_INTERVAL_MS = 15_000L
     private const val SEEN_CA_TTL_MS = 30L * 60L * 1000L
   }
@@ -66,7 +63,7 @@ class AgentOrchestrator(
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
   val analystAudits: StateFlow<List<AnalystAuditRecord>> = _analystAudits.asStateFlow()
   private val seenContracts = ConcurrentHashMap<String, Long>()
-  private val pendingLiveBuys = ConcurrentHashMap<String, AnalystAuditRecord>()
+  private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
 
   private var pipelineJobs: List<Job> = emptyList()
 
@@ -102,16 +99,10 @@ class AgentOrchestrator(
 
     val configListenerJob = scope.launch {
       repository.addLog(
-        AgentType.TDLIB,
+        AgentType.SCOUT,
         LogLevel.INFO,
         "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal migrations"
       )
-    }
-
-    val messageRouterJob = scope.launch {
-      telegramGateway.incomingMessages.collect { msg ->
-        handleIncomingMessage(msg)
-      }
     }
 
     pumpPortal.start()
@@ -136,7 +127,7 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, messageRouterJob, pumpPortalJob, analystDispatcherJob, riskPollJob)
+    pipelineJobs = listOf(configListenerJob, pumpPortalJob, analystDispatcherJob, riskPollJob)
   }
 
   fun stop() {
@@ -145,58 +136,15 @@ class AgentOrchestrator(
     pumpPortal.stop()
     _status.value = OrchestratorStatus(isRunning = false)
     scope.launch {
-      repository.addLog(AgentType.TDLIB, LogLevel.INFO, "Orchestrator paused")
+      repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Orchestrator paused")
     }
   }
 
   suspend fun panicSell(position: PositionEntity) {
     val config = _currentConfig.value
-    repository.markPositionPendingSell(position.id)
-    repository.addLog(
-      AgentType.RISK,
-      LogLevel.WARN,
-      "PANIC SELL triggered for $${position.symbol} (${position.contractAddress.take(6)}...)",
-      position.contractAddress
-    )
-
-    if (!position.isPaper) {
-      val cmd = "/sell ${position.contractAddress} 100%"
-      val result = telegramGateway.sendMessageToBot(TROJAN_BOT, cmd)
-      if (result.isFailure) {
-        repository.addLog(
-          AgentType.SNIPER,
-          LogLevel.ERROR,
-          "Failed to dispatch Trojan panic sell: ${result.exceptionOrNull()?.message}",
-          position.contractAddress
-        )
-      } else {
-        repository.addLog(
-          AgentType.SNIPER,
-          LogLevel.EXEC,
-          "Dispatched Panic Sell command to $TROJAN_BOT",
-          position.contractAddress
-        )
-      }
-    } else {
-      processClosedPosition(
-        position = position,
-        exitPnlPct = position.pnlPct,
-        exitPnlSol = position.pnlSol,
-        sellFraction = 1.0,
-        reason = "PANIC_SELL",
-        config = config
-      )
-    }
-  }
-
-  private suspend fun handleIncomingMessage(msg: IncomingTelegramMessage) {
-    val config = _currentConfig.value
-    val senderLower = msg.senderUsername.lowercase(Locale.US)
-    if (senderLower.contains("solana_trojanbot") || senderLower == TROJAN_BOT.lowercase(Locale.US)) {
-      handleTrojanReply(msg.text, config)
-    } else if (BotMessageParser.parseTrojanMessage(msg.text) != null) {
-      handleTrojanReply(msg.text, config)
-    }
+    repository.addLog(AgentType.RISK, LogLevel.WARN, "PANIC SELL triggered for ${position.symbol}", position.contractAddress)
+    if (!position.isPaper) executeLiveSell(position, 100, "PANIC_SELL", config)
+    else processClosedPosition(position, position.pnlPct, position.pnlSol, 1.0, "PANIC_SELL", config)
   }
 
   private suspend fun handlePumpPortalMigration(
@@ -352,24 +300,29 @@ class AgentOrchestrator(
     }
 
     if (config.isLiveMode) {
-      pendingLiveBuys[report.mint] = report
-      val sendRes = telegramGateway.sendMessageToBot(TROJAN_BOT, report.mint)
-      if (sendRes.isSuccess) {
-        repository.addLog(
-          AgentType.SNIPER,
-          LogLevel.EXEC,
-          "LIVE BUY sent to $TROJAN_BOT for $${report.symbol} (${String.format(Locale.US, "%.2f", config.tradeSizeSol)} SOL)",
-          report.mint
-        )
-      } else {
-        pendingLiveBuys.remove(report.mint)
-        repository.addLog(
-          AgentType.SNIPER,
-          LogLevel.ERROR,
-          "LIVE BUY failed for $${report.symbol}: ${sendRes.exceptionOrNull()?.message}",
-          report.mint
-        )
+      val apiKey = walletStore.apiKey()
+      val walletAddress = walletStore.publicAddress()
+      if (apiKey.isNullOrBlank() || walletAddress.isNullOrBlank()) {
+        repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIVE BUY blocked: connect a PumpPortal Lightning wallet first", report.mint)
+        return
       }
+      val result = lightningClient.trade(apiKey, "buy", report.mint, String.format(Locale.US, "%.6f", config.tradeSizeSol), true, config.slippagePct, config.priorityFeeSol, pumpPortalPool(pool))
+      if (!result.isSuccess) {
+        repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING BUY failed: ${result.error}", report.mint)
+        return
+      }
+      val signature = result.signature!!
+      repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "LIGHTNING BUY submitted • ${signature.take(10)}…", report.mint)
+      if (!lightningClient.awaitConfirmation(signature)) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN, "BUY confirmation timeout; verify tx before retry • ${signature.take(10)}…", report.mint)
+        return
+      }
+      val entryMc = report.marketCapUsd ?: return
+      val openResult = repository.openPosition(report.mint, report.symbol, pool, entryMc, config.tradeSizeSol, false, config.solPriceUsd)
+      if (openResult.isSuccess) {
+        lightningClient.getSolBalance(walletAddress)?.let { repository.setLiveWalletBalance(it, config.solPriceUsd) }
+        repository.addLog(AgentType.SNIPER, LogLevel.PASS, "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", config.tradeSizeSol)} SOL • ${signature.take(10)}…", report.mint)
+      } else repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "Buy landed but position record failed: ${openResult.exceptionOrNull()?.message}", report.mint)
     } else {
       val openResult = repository.openPosition(
         contractAddress = report.mint,
@@ -398,65 +351,40 @@ class AgentOrchestrator(
     }
   }
 
-  private suspend fun handleTrojanReply(text: String, config: AgentConfig) {
-    val event = BotMessageParser.parseTrojanMessage(text) ?: return
-    when (event) {
-      is TrojanEvent.BuyConfirmation -> {
-        event.walletBalanceSol?.let { bal ->
-          repository.setLiveWalletBalance(bal, config.solPriceUsd)
-        }
-        val matchedReport = event.contractAddress?.let { pendingLiveBuys.remove(it) }
-          ?: pendingLiveBuys.entries.firstOrNull { (_, r) ->
-            event.symbol != null && r.symbol.equals(event.symbol, ignoreCase = true)
-          }?.also { pendingLiveBuys.remove(it.key) }?.value
-
-        val ca = event.contractAddress ?: matchedReport?.mint ?: return
-        val symbol = event.symbol ?: matchedReport?.symbol ?: ca.take(4)
-        val entryMc = event.entryMarketCapUsd ?: matchedReport?.marketCapUsd ?: return
-        val spentSol = event.spentSol ?: config.tradeSizeSol
-
-        val result = repository.openPosition(
-          contractAddress = ca,
-          symbol = symbol,
-          pool = matchedReport?.pool ?: config.targetPool.label,
-          entryMarketCapUsd = entryMc,
-          investedSol = spentSol,
-          isPaper = false,
-          solPriceUsd = config.solPriceUsd
-        )
-        if (result.isSuccess) {
-          repository.addLog(
-            AgentType.SNIPER,
-            LogLevel.PASS,
-            "LIVE ENTRY confirmed $$symbol • ${String.format(Locale.US, "%.2f", spentSol)} SOL @ MC $${formatCompact(entryMc)}",
-            ca
-          )
-        }
+  private suspend fun executeLiveSell(position: PositionEntity, sellPercent: Int, reason: String, config: AgentConfig) {
+    if (!pendingLiveSells.add(position.id)) return
+    try {
+      val apiKey = walletStore.apiKey()
+      val walletAddress = walletStore.publicAddress()
+      if (apiKey.isNullOrBlank() || walletAddress.isNullOrBlank()) {
+        repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIVE SELL blocked: Lightning wallet is not connected", position.contractAddress)
+        return
       }
-      is TrojanEvent.SellReceipt -> {
-        event.walletBalanceSol?.let { bal ->
-          repository.setLiveWalletBalance(bal, config.solPriceUsd)
-        }
-        val activeLive = repository.getActivePositionsOnce(isPaper = false)
-        val matchedPos = activeLive.firstOrNull { pos ->
-          (event.contractAddress != null && pos.contractAddress == event.contractAddress) ||
-            (event.symbol != null && pos.symbol.equals(event.symbol, ignoreCase = true))
-        } ?: return
-
-        val sellFraction = (config.sellPercentagePerSignal / 100.0).coerceIn(0.1, 1.0)
-        val realizedSol = event.pnlSol ?: event.receivedSol?.minus(matchedPos.investedSol * sellFraction) ?: matchedPos.pnlSol
-        val realizedPct = event.pnlPct ?: if (matchedPos.investedSol > 0.0) (realizedSol / matchedPos.investedSol) * 100.0 else 0.0
-
-        processClosedPosition(
-          position = matchedPos,
-          exitPnlPct = realizedPct,
-          exitPnlSol = realizedSol,
-          sellFraction = sellFraction,
-          reason = "TROJAN_SIGNAL",
-          config = config
-        )
+      val percent = sellPercent.coerceIn(1, 100)
+      val result = lightningClient.trade(apiKey, "sell", position.contractAddress, "$percent%", false, config.slippagePct, config.priorityFeeSol, pumpPortalPool(position.pool))
+      if (!result.isSuccess) {
+        repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING SELL failed: ${result.error}", position.contractAddress)
+        return
       }
+      val signature = result.signature!!
+      repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "LIGHTNING SELL submitted • ${signature.take(10)}…", position.contractAddress)
+      if (!lightningClient.awaitConfirmation(signature)) {
+        repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position left open for verification", position.contractAddress)
+        return
+      }
+      val fraction = percent / 100.0
+      processClosedPosition(position, position.pnlPct, position.pnlSol * fraction, fraction, reason, config)
+      lightningClient.getSolBalance(walletAddress)?.let { repository.setLiveWalletBalance(it, config.solPriceUsd) }
+    } finally {
+      pendingLiveSells.remove(position.id)
     }
+  }
+
+  private fun pumpPortalPool(pool: String): String = when {
+    pool.contains("raydium", true) -> "raydium"
+    pool.contains("pumpswap", true) -> "pump-amm"
+    pool.contains("pump", true) -> "pump"
+    else -> "auto"
   }
 
   private suspend fun pollOpenPositions() {
@@ -501,8 +429,7 @@ class AgentOrchestrator(
         updated.contractAddress
       )
       if (!updated.isPaper) {
-        val sellPct = config.sellPercentagePerSignal.toInt().coerceIn(10, 100)
-        telegramGateway.sendMessageToBot(TROJAN_BOT, "/sell ${updated.contractAddress} $sellPct%")
+        executeLiveSell(updated, config.sellPercentagePerSignal.toInt().coerceIn(10, 100), triggerReason, config)
       } else {
         processClosedPosition(
           position = updated,
