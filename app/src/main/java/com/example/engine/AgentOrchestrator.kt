@@ -274,8 +274,20 @@ class AgentOrchestrator(
 
     var decision = AnalystDecision.PENDING
     if (rug != null && dex != null) {
-      if (config.requireMintDisabled && !rug.mintDisabled) reasons += "Mint authority active"
-      if (config.requireFreezeDisabled && !rug.freezeDisabled) reasons += "Freeze authority active"
+      if (config.requireMintDisabled) {
+        when (rug.mintDisabled) {
+          true -> Unit
+          false -> reasons += "Mint authority active"
+          null -> reasons += "Mint authority data unavailable"
+        }
+      }
+      if (config.requireFreezeDisabled) {
+        when (rug.freezeDisabled) {
+          true -> Unit
+          false -> reasons += "Freeze authority active"
+          null -> reasons += "Freeze authority data unavailable"
+        }
+      }
       if (rug.top10HoldersPct == null) reasons += "Top 10 holder data unavailable"
       else if (rug.top10HoldersPct > config.maxTop10HoldersPct) reasons += "Top 10 holders ${formatPct(rug.top10HoldersPct)}% > ${formatPct(config.maxTop10HoldersPct)}%"
       if (rug.devHoldingPct == null) reasons += "Creator holding data unavailable"
@@ -379,7 +391,7 @@ class AgentOrchestrator(
         return
       }
       val entryMc = report.marketCapUsd ?: return
-      val openResult = repository.openPosition(report.mint, report.symbol, pool, entryMc, config.tradeSizeSol, false, config.solPriceUsd, report.tokenName, report.imageUrl)
+      val openResult = repository.openPosition(report.mint, report.symbol, pool, entryMc, entrySizeSol, false, config.solPriceUsd, report.tokenName, report.imageUrl)
       if (openResult.isSuccess) {
         lightningClient.getSolBalance(walletAddress)?.let { repository.setLiveWalletBalance(it, config.solPriceUsd) }
         repository.addLog(AgentType.SNIPER, LogLevel.PASS, "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL • ${signature.take(10)}…", report.mint)
