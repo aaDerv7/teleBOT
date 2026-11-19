@@ -204,6 +204,25 @@ class AgentOrchestrator(
       return
     }
 
+    // Publish the Analyst row at Scout intake, not when a worker eventually dequeues it.
+    val placeholder = AnalystAuditRecord(
+      mint = signal.contractAddress,
+      symbol = signal.symbol,
+      pool = signal.pool,
+      decision = AnalystDecision.PENDING,
+      riskLevel = "Checking",
+      riskScore = null,
+      top10HoldersPct = null,
+      devHoldingPct = null,
+      insiderPct = null,
+      liquidityUsd = null,
+      marketCapUsd = null,
+      reasons = listOf("Waiting for Analyst audit")
+    )
+    synchronized(analystAuditsLock) {
+      _analystAudits.value = (listOf(placeholder) + _analystAudits.value.filterNot { it.mint == signal.contractAddress }).take(50)
+    }
+
     repository.addLog(
       AgentType.SCOUT, LogLevel.INFO,
       "Queued ${signal.symbol} for native security + market analysis",
@@ -217,23 +236,6 @@ class AgentOrchestrator(
 
 
   private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
-    val placeholder = AnalystAuditRecord(
-      mint = candidate.contractAddress,
-      symbol = candidate.symbol,
-      pool = candidate.pool,
-      decision = AnalystDecision.PENDING,
-      riskLevel = "Checking",
-      riskScore = null,
-      top10HoldersPct = null,
-      devHoldingPct = null,
-      insiderPct = null,
-      liquidityUsd = null,
-      marketCapUsd = null,
-      reasons = listOf("RugCheck + DexScreener audit in progress")
-    )
-    synchronized(analystAuditsLock) {
-      _analystAudits.value = (listOf(placeholder) + _analystAudits.value.filterNot { it.mint == candidate.contractAddress }).take(50)
-    }
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
       "Analyzing ${candidate.symbol} • RugCheck + DexScreener parallel", candidate.contractAddress)
 
