@@ -21,7 +21,7 @@ import java.io.IOException
 import java.util.LinkedHashMap
 import java.util.concurrent.TimeUnit
 
-data class PumpPortalMigration(
+data class PumpPortalNewPair(
   val mint: String,
   val pool: String,
   val signature: String,
@@ -61,8 +61,8 @@ class PumpPortalWebSocketClient private constructor() {
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private val _migrations = MutableSharedFlow<PumpPortalMigration>(extraBufferCapacity = 128)
-  val migrations = _migrations.asSharedFlow()
+  private val _newPairs = MutableSharedFlow<PumpPortalNewPair>(extraBufferCapacity = 128)
+  val newPairs = _newPairs.asSharedFlow()
 
   private val tokenCache = object : LinkedHashMap<String, Pair<String, String>>(256, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, String>>?): Boolean =
@@ -109,7 +109,6 @@ class PumpPortalWebSocketClient private constructor() {
           reconnectJob?.cancel()
           reconnectJob = null
         }
-        webSocket.send(JSONObject().put("method", "subscribeMigration").toString())
         webSocket.send(JSONObject().put("method", "subscribeNewToken").toString())
       }
 
@@ -146,27 +145,22 @@ class PumpPortalWebSocketClient private constructor() {
       when (json.optString("txType")) {
         "create" -> {
           val mint = json.optString("mint")
-          if (mint.isNotBlank()) {
-            val name = json.optString("name").takeIf { it.isNotBlank() }
-            val symbol = json.optString("symbol").takeIf { it.isNotBlank() }
+          if (mint.isBlank()) return
+          val name = json.optString("name").takeIf { it.isNotBlank() }
+          val symbol = json.optString("symbol").takeIf { it.isNotBlank() }
+          synchronized(tokenCache) {
             if (name != null || symbol != null) {
-              synchronized(tokenCache) {
-                tokenCache[mint] = (name ?: symbol ?: "TOKEN") to (symbol ?: name ?: "TOKEN")
-              }
+              tokenCache[mint] = (name ?: symbol ?: "TOKEN") to (symbol ?: name ?: "TOKEN")
             }
           }
-        }
-        "migrate" -> {
-          val mint = json.optString("mint")
-          if (mint.isBlank()) return
-          val cached = synchronized(tokenCache) { tokenCache[mint] }
-          _migrations.tryEmit(
-            PumpPortalMigration(
+          // Emit immediately on the create event; do not wait for migration or DEX indexing.
+          _newPairs.tryEmit(
+            PumpPortalNewPair(
               mint = mint,
-              pool = json.optString("pool").ifBlank { "unknown" },
+              pool = "unknown",
               signature = json.optString("signature"),
-              cachedName = cached?.first,
-              cachedSymbol = cached?.second
+              cachedName = name,
+              cachedSymbol = symbol
             )
           )
         }
