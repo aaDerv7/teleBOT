@@ -56,6 +56,7 @@ data class AgentConfig(
   val analystAutoEnabled: Boolean = true,
   val riskAutoEnabled: Boolean = true,
   val bankAutoEnabled: Boolean = true,
+  val sniperAutoEnabled: Boolean = true,
 
   // 1. Scout
   val minLiquidityUsd: Double = 10_000.0,
@@ -71,7 +72,8 @@ data class AgentConfig(
 
   // 3. Sniper
   val tradeSizeSol: Double = 0.5,
-  val autoSizingEnabled: Boolean = false,
+  val autoSizingEnabled: Boolean = true,
+  val walletReserveSol: Double = 0.05,
   val maxTradeSizeSol: Double = 0.5,
   val riskPerTradePct: Double = 1.0,
   val liquidityUsageCapPct: Double = 1.0,
