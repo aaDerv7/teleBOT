@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,11 +26,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -39,8 +43,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.data.local.PortfolioSnapshotEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.URL
 import com.example.domain.model.AgentStatus
 import com.example.ui.theme.LossRed
 import com.example.ui.theme.LossRedMuted
@@ -198,16 +204,11 @@ fun AgentRowCard(
       }
 
       if (!tokenImageUrl.isNullOrBlank() || !tokenName.isNullOrBlank()) {
-        Box(
-          modifier = Modifier.size(28.dp).clip(CircleShape).background(TerminalSurfaceElevated),
-          contentAlignment = Alignment.Center
-        ) {
-          if (!tokenImageUrl.isNullOrBlank()) {
-            AsyncImage(model = tokenImageUrl, contentDescription = "${tokenName ?: "Token"} logo", modifier = Modifier.fillMaxSize().clip(CircleShape))
-          } else {
-            Text(tokenName!!.take(1).uppercase(), color = iconTint, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-          }
-        }
+        TokenAvatar(
+          imageUrl = tokenImageUrl,
+          tokenName = tokenName ?: "Token",
+          modifier = Modifier.size(28.dp)
+        )
         Spacer(modifier = Modifier.width(8.dp))
       }
 
@@ -356,6 +357,37 @@ fun PortfolioPerformanceChart(
         radius = 2.5.dp.toPx(),
         center = last
       )
+    }
+  }
+}
+
+
+@Composable
+fun TokenAvatar(
+  imageUrl: String?,
+  tokenName: String,
+  modifier: Modifier = Modifier
+) {
+  val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, imageUrl) {
+    value = if (imageUrl.isNullOrBlank()) null else withContext(Dispatchers.IO) {
+      runCatching {
+        URL(imageUrl).openConnection().apply {
+          connectTimeout = 5_000
+          readTimeout = 5_000
+        }.getInputStream().use { stream ->
+          BitmapFactory.decodeStream(stream)?.asImageBitmap()
+        }
+      }.getOrNull()
+    }
+  }
+  Box(
+    modifier = modifier.clip(CircleShape).background(TerminalSurfaceElevated),
+    contentAlignment = Alignment.Center
+  ) {
+    if (bitmap != null) {
+      Image(bitmap = bitmap!!, contentDescription = "$tokenName token logo", modifier = Modifier.fillMaxSize())
+    } else {
+      Text(tokenName.take(1).uppercase(), color = TextSecondary, fontWeight = FontWeight.Bold)
     }
   }
 }

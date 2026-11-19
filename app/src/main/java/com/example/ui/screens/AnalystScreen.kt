@@ -26,10 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.engine.AnalystAuditRecord
 import com.example.engine.AnalystDecision
 import com.example.ui.components.TerminalCard
+import com.example.ui.components.TokenAvatar
 import com.example.ui.theme.AnalystTint
 import com.example.ui.theme.LossRed
 import com.example.ui.theme.ProfitGreen
@@ -123,10 +123,7 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
         verticalAlignment = Alignment.CenterVertically
       ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
-          Box(modifier = Modifier.size(38.dp).clip(CircleShape).background(TerminalSurface)) {
-            if (!audit.imageUrl.isNullOrBlank()) AsyncImage(model = audit.imageUrl, contentDescription = "${audit.symbol} token logo", modifier = Modifier.fillMaxSize().clip(CircleShape))
-            else Text(audit.symbol.take(1), modifier = Modifier.align(Alignment.Center), color = AnalystTint, fontWeight = FontWeight.Bold)
-          }
+          TokenAvatar(imageUrl = audit.imageUrl, tokenName = audit.tokenName ?: audit.symbol, modifier = Modifier.size(38.dp))
           Column(modifier = Modifier.weight(1f)) {
           Text("${audit.tokenName?.takeIf { it.isNotBlank() } ?: audit.symbol} • ${audit.symbol} • ${audit.pool}", color = TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
           Text("${audit.mint.take(8)}…${audit.mint.takeLast(6)} • $timeLabel", color = TextMuted, style = MaterialTheme.typography.labelSmall)

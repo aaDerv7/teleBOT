@@ -49,12 +49,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.AgentLogEntity
 import com.example.data.local.PositionEntity
 import com.example.domain.model.PositionStatus
 import com.example.ui.components.TerminalCard
+import com.example.ui.components.TokenAvatar
 import com.example.ui.theme.AnalystTint
 import com.example.ui.theme.BankTint
 import com.example.ui.theme.LossRed
@@ -293,10 +293,7 @@ private fun ActivePositionCard(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           modifier = Modifier.weight(1f)
         ) {
-          Box(modifier = Modifier.size(34.dp).clip(CircleShape).background(TerminalSurfaceElevated)) {
-            if (!position.tokenImageUrl.isNullOrBlank()) AsyncImage(model = position.tokenImageUrl, contentDescription = "${position.symbol} token logo", modifier = Modifier.fillMaxSize().clip(CircleShape))
-            else Text(position.symbol.take(1), modifier = Modifier.align(Alignment.Center), color = TextSecondary, fontWeight = FontWeight.Bold)
-          }
+          TokenAvatar(imageUrl = position.tokenImageUrl, tokenName = position.tokenName ?: position.symbol, modifier = Modifier.size(34.dp))
           Column(modifier = Modifier.weight(1f)) {
           Text(
             text = position.tokenName?.takeIf { it.isNotBlank() } ?: position.symbol,
@@ -412,10 +409,7 @@ private fun ClosedPositionRow(
       verticalAlignment = Alignment.CenterVertically
     ) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-        Box(modifier = Modifier.size(30.dp).clip(CircleShape).background(TerminalSurfaceElevated)) {
-          if (!position.tokenImageUrl.isNullOrBlank()) AsyncImage(model = position.tokenImageUrl, contentDescription = "${position.symbol} token logo", modifier = Modifier.fillMaxSize().clip(CircleShape))
-          else Text(position.symbol.take(1), modifier = Modifier.align(Alignment.Center), color = TextSecondary, fontWeight = FontWeight.Bold)
-        }
+        TokenAvatar(imageUrl = position.tokenImageUrl, tokenName = position.tokenName ?: position.symbol, modifier = Modifier.size(30.dp))
         Column {
         Text(
           text = "${position.tokenName?.takeIf { it.isNotBlank() } ?: position.symbol} • ${position.symbol} • ${position.closeReason ?: "CLOSED"}",
