@@ -202,7 +202,7 @@ class MainViewModel(
     viewModelScope.launch {
       preferences.updateAllAgentSettings(updated)
       repository.addLog(
-        AgentType.TDLIB,
+        AgentType.SYSTEM,
         LogLevel.INFO,
         "Updated 5-agent configuration parameters"
       )
