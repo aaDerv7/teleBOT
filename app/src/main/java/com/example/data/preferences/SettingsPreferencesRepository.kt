@@ -23,14 +23,9 @@ class SettingsPreferencesRepository(private val context: Context) {
     val ENGINE_ENABLED = booleanPreferencesKey("engine_enabled")
     val SOL_PRICE_USD = doublePreferencesKey("sol_price_usd")
 
-    val API_ID = intPreferencesKey("telegram_api_id")
-    val API_HASH = stringPreferencesKey("telegram_api_hash")
-    val PHONE_NUMBER = stringPreferencesKey("telegram_phone_number")
-
     // Scout
     val MIN_LIQUIDITY_USD = doublePreferencesKey("scout_min_liquidity_usd")
     val MAX_MARKET_CAP_USD = doublePreferencesKey("scout_max_market_cap_usd")
-    val SOURCE_BOT_USERNAME = stringPreferencesKey("scout_source_bot_username")
 
     // Analyst
     val MAX_TOP10_HOLDERS_PCT = doublePreferencesKey("analyst_max_top10_pct")
@@ -61,22 +56,12 @@ class SettingsPreferencesRepository(private val context: Context) {
   val agentConfigFlow: Flow<AgentConfig> = context.dataStore.data.map { prefs ->
     val poolStr = prefs[Keys.TARGET_POOL] ?: TargetPool.ALL.name
     val pool = runCatching { TargetPool.valueOf(poolStr) }.getOrDefault(TargetPool.ALL)
-    val savedScoutSource = prefs[Keys.SOURCE_BOT_USERNAME]
-    val scoutSource = if (savedScoutSource.isNullOrBlank() ||
-      savedScoutSource.equals("@DefinedBot", ignoreCase = true) ||
-      savedScoutSource.equals("DefinedBot", ignoreCase = true)
-    ) "@gmgnsignals" else savedScoutSource
-
     AgentConfig(
       isLiveMode = prefs[Keys.IS_LIVE_MODE] ?: false,
       engineEnabled = prefs[Keys.ENGINE_ENABLED] ?: false,
       solPriceUsd = prefs[Keys.SOL_PRICE_USD] ?: 144.78,
-      apiId = prefs[Keys.API_ID] ?: 0,
-      apiHash = prefs[Keys.API_HASH] ?: "",
-      phoneNumber = prefs[Keys.PHONE_NUMBER] ?: "",
       minLiquidityUsd = prefs[Keys.MIN_LIQUIDITY_USD] ?: 10_000.0,
       maxMarketCapUsd = prefs[Keys.MAX_MARKET_CAP_USD] ?: 100_000.0,
-      sourceBotUsername = scoutSource,
       maxTop10HoldersPct = prefs[Keys.MAX_TOP10_HOLDERS_PCT] ?: 25.0,
       maxDevHoldingPct = prefs[Keys.MAX_DEV_HOLDING_PCT] ?: 5.0,
       maxInsiderBundlePct = prefs[Keys.MAX_INSIDER_BUNDLE_PCT] ?: 10.0,
@@ -105,15 +90,6 @@ class SettingsPreferencesRepository(private val context: Context) {
     context.dataStore.edit { it[Keys.ENGINE_ENABLED] = enabled }
   }
 
-  suspend fun saveTelegramCredentials(apiId: Int, apiHash: String, phoneNumber: String) {
-    context.dataStore.edit {
-      it[Keys.API_ID] = apiId
-      it[Keys.API_HASH] = apiHash
-      if (phoneNumber.isNotBlank()) {
-        it[Keys.PHONE_NUMBER] = phoneNumber
-      }
-    }
-  }
 
   suspend fun updateTradeSizeSol(newSizeSol: Double) {
     context.dataStore.edit {
@@ -131,7 +107,6 @@ class SettingsPreferencesRepository(private val context: Context) {
     context.dataStore.edit { prefs ->
       prefs[Keys.MIN_LIQUIDITY_USD] = config.minLiquidityUsd
       prefs[Keys.MAX_MARKET_CAP_USD] = config.maxMarketCapUsd
-      prefs[Keys.SOURCE_BOT_USERNAME] = normalizeBotUsername(config.sourceBotUsername)
 
       prefs[Keys.MAX_TOP10_HOLDERS_PCT] = config.maxTop10HoldersPct
       prefs[Keys.MAX_DEV_HOLDING_PCT] = config.maxDevHoldingPct
@@ -156,8 +131,4 @@ class SettingsPreferencesRepository(private val context: Context) {
     }
   }
 
-  private fun normalizeBotUsername(raw: String): String {
-    val trimmed = raw.trim()
-    return if (trimmed.isEmpty()) "@gmgnsignals" else if (trimmed.startsWith("@")) trimmed else "@$trimmed"
-  }
 }
