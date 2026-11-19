@@ -325,6 +325,25 @@ class AgentOrchestrator(
       return
     }
 
+    val entrySizeSol = if (config.autoSizingEnabled) {
+      val wallet = repository.getWalletOnce(isPaper = !config.isLiveMode)
+      val riskBudgetSol = wallet.solBalance.coerceAtLeast(0.0) * (config.riskPerTradePct / 100.0)
+      val stopFraction = (config.stopLossPct / 100.0).coerceIn(0.01, 1.0)
+      val riskLimited = riskBudgetSol / stopFraction
+      val liquiditySol = (report.liquidityUsd ?: 0.0) / config.solPriceUsd.coerceAtLeast(1.0)
+      val liquidityLimited = liquiditySol * (config.liquidityUsageCapPct / 100.0)
+      val sized = minOf(config.maxTradeSizeSol, riskLimited, liquidityLimited)
+      if (!sized.isFinite() || sized < 0.01) {
+        repository.addLog(
+          AgentType.SNIPER, LogLevel.WARN,
+          "AUTO BUY skipped: calculated size below 0.01 SOL or market liquidity unavailable",
+          report.mint
+        )
+        return
+      }
+      sized
+    } else config.tradeSizeSol
+
     if (config.isLiveMode) {
       val apiKey = walletStore.apiKey()
       val walletAddress = walletStore.publicAddress()
@@ -332,7 +351,7 @@ class AgentOrchestrator(
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIVE BUY blocked: connect a PumpPortal Lightning wallet first", report.mint)
         return
       }
-      val result = lightningClient.trade(apiKey, "buy", report.mint, config.tradeSizeSol, true, config.slippagePct, config.priorityFeeSol, pumpPortalPool(pool))
+      val result = lightningClient.trade(apiKey, "buy", report.mint, entrySizeSol, true, config.slippagePct, config.priorityFeeSol, pumpPortalPool(pool))
       if (!result.isSuccess) {
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING BUY failed: ${result.error}", report.mint)
         return
@@ -347,7 +366,7 @@ class AgentOrchestrator(
       val openResult = repository.openPosition(report.mint, report.symbol, pool, entryMc, config.tradeSizeSol, false, config.solPriceUsd, report.tokenName, report.imageUrl)
       if (openResult.isSuccess) {
         lightningClient.getSolBalance(walletAddress)?.let { repository.setLiveWalletBalance(it, config.solPriceUsd) }
-        repository.addLog(AgentType.SNIPER, LogLevel.PASS, "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", config.tradeSizeSol)} SOL • ${signature.take(10)}…", report.mint)
+        repository.addLog(AgentType.SNIPER, LogLevel.PASS, "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL • ${signature.take(10)}…", report.mint)
       } else repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "Buy landed but position record failed: ${openResult.exceptionOrNull()?.message}", report.mint)
     } else {
       val openResult = repository.openPosition(
@@ -355,7 +374,7 @@ class AgentOrchestrator(
         symbol = report.symbol,
         pool = pool,
         entryMarketCapUsd = report.marketCapUsd ?: return,
-        investedSol = config.tradeSizeSol,
+        investedSol = entrySizeSol,
         isPaper = true,
         solPriceUsd = config.solPriceUsd,
         tokenName = report.tokenName,
@@ -365,7 +384,7 @@ class AgentOrchestrator(
         repository.addLog(
           AgentType.SNIPER,
           LogLevel.EXEC,
-          "PAPER BUY $${report.symbol} • ${String.format(Locale.US, "%.2f", config.tradeSizeSol)} SOL @ MC $${formatCompact(report.marketCapUsd ?: 0.0)}",
+          "PAPER BUY $${report.symbol} • ${String.format(Locale.US, "%.2f", entrySizeSol)} SOL @ MC $${formatCompact(report.marketCapUsd ?: 0.0)}",
           report.mint
         )
       } else {
