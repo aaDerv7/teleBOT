@@ -244,7 +244,7 @@ class AgentOrchestrator(
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
       "Analyzing ${candidate.symbol} • RugCheck + DexScreener parallel", candidate.contractAddress)
 
-    val (rug, firstDex) = coroutineScope {
+    val (rug, dex) = coroutineScope {
       val security = async { runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull() }
       val market = async { runCatching { nativeAnalyst.fetchDexMarket(candidate.contractAddress) }.getOrNull() }
       security.await() to market.await()
