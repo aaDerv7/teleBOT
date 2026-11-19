@@ -46,6 +46,8 @@ class SettingsPreferencesRepository(private val context: Context) {
     val TAKE_PROFIT_PCT = doublePreferencesKey("risk_take_profit_pct")
     val STOP_LOSS_PCT = doublePreferencesKey("risk_stop_loss_pct")
     val TRAILING_STOP_PCT = doublePreferencesKey("risk_trailing_stop_pct")
+    val MAX_DRAWDOWN_PCT = doublePreferencesKey("risk_max_drawdown_pct")
+    val EMERGENCY_EXIT_ENABLED = booleanPreferencesKey("risk_emergency_exit_enabled")
 
     // Bank
     val SELL_PERCENTAGE_PER_SIGNAL = doublePreferencesKey("bank_sell_pct_per_signal")
@@ -76,6 +78,8 @@ class SettingsPreferencesRepository(private val context: Context) {
       takeProfitPct = prefs[Keys.TAKE_PROFIT_PCT] ?: 100.0,
       stopLossPct = prefs[Keys.STOP_LOSS_PCT] ?: 30.0,
       trailingStopPct = prefs[Keys.TRAILING_STOP_PCT] ?: 15.0,
+      maxDrawdownPct = prefs[Keys.MAX_DRAWDOWN_PCT] ?: 25.0,
+      emergencyExitEnabled = prefs[Keys.EMERGENCY_EXIT_ENABLED] ?: true,
       sellPercentagePerSignal = prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] ?: 100.0,
       autoCompoundEnabled = prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true,
       profitReinvestRatePct = prefs[Keys.PROFIT_REINVEST_RATE_PCT] ?: 50.0,
@@ -124,6 +128,8 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.TAKE_PROFIT_PCT] = config.takeProfitPct
       prefs[Keys.STOP_LOSS_PCT] = config.stopLossPct
       prefs[Keys.TRAILING_STOP_PCT] = config.trailingStopPct
+      prefs[Keys.MAX_DRAWDOWN_PCT] = config.maxDrawdownPct
+      prefs[Keys.EMERGENCY_EXIT_ENABLED] = config.emergencyExitEnabled
 
       prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] = config.sellPercentagePerSignal
       prefs[Keys.AUTO_COMPOUND_ENABLED] = config.autoCompoundEnabled
