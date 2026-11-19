@@ -23,6 +23,12 @@ class SettingsPreferencesRepository(private val context: Context) {
     val ENGINE_ENABLED = booleanPreferencesKey("engine_enabled")
     val SOL_PRICE_USD = doublePreferencesKey("sol_price_usd")
 
+    // Agent automation modes
+    val SCOUT_AUTO_ENABLED = booleanPreferencesKey("scout_auto_enabled")
+    val ANALYST_AUTO_ENABLED = booleanPreferencesKey("analyst_auto_enabled")
+    val RISK_AUTO_ENABLED = booleanPreferencesKey("risk_auto_enabled")
+    val BANK_AUTO_ENABLED = booleanPreferencesKey("bank_auto_enabled")
+
     // Scout
     val MIN_LIQUIDITY_USD = doublePreferencesKey("scout_min_liquidity_usd")
     val MAX_MARKET_CAP_USD = doublePreferencesKey("scout_max_market_cap_usd")
@@ -63,6 +69,10 @@ class SettingsPreferencesRepository(private val context: Context) {
     val poolStr = prefs[Keys.TARGET_POOL] ?: TargetPool.ALL.name
     val pool = runCatching { TargetPool.valueOf(poolStr) }.getOrDefault(TargetPool.ALL)
     AgentConfig(
+      scoutAutoEnabled = prefs[Keys.SCOUT_AUTO_ENABLED] ?: true,
+      analystAutoEnabled = prefs[Keys.ANALYST_AUTO_ENABLED] ?: true,
+      riskAutoEnabled = prefs[Keys.RISK_AUTO_ENABLED] ?: true,
+      bankAutoEnabled = prefs[Keys.BANK_AUTO_ENABLED] ?: true,
       isLiveMode = prefs[Keys.IS_LIVE_MODE] ?: false,
       engineEnabled = prefs[Keys.ENGINE_ENABLED] ?: false,
       solPriceUsd = prefs[Keys.SOL_PRICE_USD] ?: 144.78,
@@ -117,6 +127,10 @@ class SettingsPreferencesRepository(private val context: Context) {
 
   suspend fun updateAllAgentSettings(config: AgentConfig) {
     context.dataStore.edit { prefs ->
+      prefs[Keys.SCOUT_AUTO_ENABLED] = config.scoutAutoEnabled
+      prefs[Keys.ANALYST_AUTO_ENABLED] = config.analystAutoEnabled
+      prefs[Keys.RISK_AUTO_ENABLED] = config.riskAutoEnabled
+      prefs[Keys.BANK_AUTO_ENABLED] = config.bankAutoEnabled
       prefs[Keys.MIN_LIQUIDITY_USD] = config.minLiquidityUsd
       prefs[Keys.MAX_MARKET_CAP_USD] = config.maxMarketCapUsd
 
