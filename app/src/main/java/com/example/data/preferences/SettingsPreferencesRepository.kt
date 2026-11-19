@@ -28,6 +28,7 @@ class SettingsPreferencesRepository(private val context: Context) {
     val ANALYST_AUTO_ENABLED = booleanPreferencesKey("analyst_auto_enabled")
     val RISK_AUTO_ENABLED = booleanPreferencesKey("risk_auto_enabled")
     val BANK_AUTO_ENABLED = booleanPreferencesKey("bank_auto_enabled")
+    val SNIPER_AUTO_ENABLED = booleanPreferencesKey("sniper_auto_enabled")
 
     // Scout
     val MIN_LIQUIDITY_USD = doublePreferencesKey("scout_min_liquidity_usd")
@@ -44,6 +45,7 @@ class SettingsPreferencesRepository(private val context: Context) {
     // Sniper
     val TRADE_SIZE_SOL = doublePreferencesKey("sniper_trade_size_sol")
     val AUTO_SIZING_ENABLED = booleanPreferencesKey("sniper_auto_sizing_enabled")
+    val WALLET_RESERVE_SOL = doublePreferencesKey("sniper_wallet_reserve_sol")
     val MAX_TRADE_SIZE_SOL = doublePreferencesKey("sniper_max_trade_size_sol")
     val RISK_PER_TRADE_PCT = doublePreferencesKey("sniper_risk_per_trade_pct")
     val LIQUIDITY_USAGE_CAP_PCT = doublePreferencesKey("sniper_liquidity_usage_cap_pct")
@@ -73,6 +75,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       analystAutoEnabled = prefs[Keys.ANALYST_AUTO_ENABLED] ?: true,
       riskAutoEnabled = prefs[Keys.RISK_AUTO_ENABLED] ?: true,
       bankAutoEnabled = prefs[Keys.BANK_AUTO_ENABLED] ?: true,
+      sniperAutoEnabled = prefs[Keys.SNIPER_AUTO_ENABLED] ?: true,
       isLiveMode = prefs[Keys.IS_LIVE_MODE] ?: false,
       engineEnabled = prefs[Keys.ENGINE_ENABLED] ?: false,
       solPriceUsd = prefs[Keys.SOL_PRICE_USD] ?: 144.78,
@@ -85,7 +88,8 @@ class SettingsPreferencesRepository(private val context: Context) {
       requireMintDisabled = prefs[Keys.REQUIRE_MINT_DISABLED] ?: true,
       requireFreezeDisabled = prefs[Keys.REQUIRE_FREEZE_DISABLED] ?: true,
       tradeSizeSol = prefs[Keys.TRADE_SIZE_SOL] ?: 0.5,
-      autoSizingEnabled = prefs[Keys.AUTO_SIZING_ENABLED] ?: false,
+      autoSizingEnabled = prefs[Keys.AUTO_SIZING_ENABLED] ?: true,
+      walletReserveSol = prefs[Keys.WALLET_RESERVE_SOL] ?: 0.05,
       maxTradeSizeSol = prefs[Keys.MAX_TRADE_SIZE_SOL] ?: 0.5,
       riskPerTradePct = prefs[Keys.RISK_PER_TRADE_PCT] ?: 1.0,
       liquidityUsageCapPct = prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] ?: 1.0,
@@ -131,6 +135,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.ANALYST_AUTO_ENABLED] = config.analystAutoEnabled
       prefs[Keys.RISK_AUTO_ENABLED] = config.riskAutoEnabled
       prefs[Keys.BANK_AUTO_ENABLED] = config.bankAutoEnabled
+      prefs[Keys.SNIPER_AUTO_ENABLED] = config.sniperAutoEnabled
       prefs[Keys.MIN_LIQUIDITY_USD] = config.minLiquidityUsd
       prefs[Keys.MAX_MARKET_CAP_USD] = config.maxMarketCapUsd
 
@@ -143,6 +148,7 @@ class SettingsPreferencesRepository(private val context: Context) {
 
       prefs[Keys.TRADE_SIZE_SOL] = config.tradeSizeSol
       prefs[Keys.AUTO_SIZING_ENABLED] = config.autoSizingEnabled
+      prefs[Keys.WALLET_RESERVE_SOL] = config.walletReserveSol
       prefs[Keys.MAX_TRADE_SIZE_SOL] = config.maxTradeSizeSol
       prefs[Keys.RISK_PER_TRADE_PCT] = config.riskPerTradePct
       prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] = config.liquidityUsageCapPct
