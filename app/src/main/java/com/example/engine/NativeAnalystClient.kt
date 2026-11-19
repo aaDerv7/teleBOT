@@ -34,8 +34,8 @@ data class RugCheckData(
   val symbol: String,
   val riskLevel: String,
   val riskScore: Double?,
-  val mintDisabled: Boolean,
-  val freezeDisabled: Boolean,
+  val mintDisabled: Boolean?,
+  val freezeDisabled: Boolean?,
   val top10HoldersPct: Double?,
   val devHoldingPct: Double?,
   val insiderPct: Double?,
@@ -95,8 +95,9 @@ class NativeAnalystClient {
           ?: root.opt("mintAuthority")?.toString()
         val freezeAuthority = token.opt("freezeAuthority")?.toString()
           ?: root.opt("freezeAuthority")?.toString()
-        val mintDisabled = mintAuthority.isNullOrBlank() || mintAuthority == "null"
-        val freezeDisabled = freezeAuthority.isNullOrBlank() || freezeAuthority == "null"
+        // Missing authority fields are UNKNOWN, not proof that authorities are disabled.
+        val mintDisabled = mintAuthority?.let { it.isBlank() || it == "null" }
+        val freezeDisabled = freezeAuthority?.let { it.isBlank() || it == "null" }
         val normalized = when {
           root.has("score_normalised") -> root.optDouble("score_normalised")
           root.has("scoreNormalised") -> root.optDouble("scoreNormalised")
@@ -115,7 +116,7 @@ class NativeAnalystClient {
             !normalized.isNaN() && normalized <= 30.0 -> "Good"
             !normalized.isNaN() && normalized <= 60.0 -> "Warn"
             !normalized.isNaN() -> "Danger"
-            risksArray.length() == 0 -> "Good"
+            risksArray.length() == 0 -> "Unknown"
             (0 until risksArray.length()).any { risksArray.optJSONObject(it)?.optString("level")?.equals("danger", true) == true } -> "Danger"
             (0 until risksArray.length()).any { risksArray.optJSONObject(it)?.optString("level")?.equals("warn", true) == true } -> "Warn"
             else -> "Unknown"
