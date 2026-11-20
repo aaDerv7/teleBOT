@@ -15,6 +15,11 @@ data class LightningTradeResult(val signature: String? = null, val error: String
   val isSuccess: Boolean get() = !signature.isNullOrBlank() && error == null
 }
 
+data class SolanaWalletSettlement(
+  val walletDeltaSol: Double,
+  val networkFeeSol: Double
+)
+
 class PumpPortalLightningClient {
   private val http = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
   suspend fun trade(apiKey: String, action: String, mint: String, amount: Any, denominatedInSol: Boolean, slippage: Double, priorityFee: Double, pool: String): LightningTradeResult = withContext(Dispatchers.IO) {
@@ -52,6 +57,38 @@ class PumpPortalLightningClient {
     }
     false
   }
+  suspend fun getWalletSettlement(signature: String, walletAddress: String): SolanaWalletSettlement? = withContext(Dispatchers.IO) {
+    val config = JSONObject()
+      .put("encoding", "jsonParsed")
+      .put("commitment", "confirmed")
+      .put("maxSupportedTransactionVersion", 0)
+    val request = rpc("getTransaction", JSONArray().put(signature).put(config))
+    try {
+      http.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) return@withContext null
+        val root = JSONObject(response.body?.string().orEmpty())
+        val tx = root.optJSONObject("result") ?: return@withContext null
+        val meta = tx.optJSONObject("meta") ?: return@withContext null
+        if (meta.opt("err") != null && meta.opt("err") != JSONObject.NULL) return@withContext null
+        val message = tx.optJSONObject("transaction")?.optJSONObject("message") ?: return@withContext null
+        val keys = message.optJSONArray("accountKeys") ?: return@withContext null
+        var walletIndex = -1
+        for (i in 0 until keys.length()) {
+          val item = keys.opt(i)
+          val pubkey = if (item is JSONObject) item.optString("pubkey") else item?.toString().orEmpty()
+          if (pubkey == walletAddress) { walletIndex = i; break }
+        }
+        if (walletIndex < 0) return@withContext null
+        val pre = meta.optJSONArray("preBalances") ?: return@withContext null
+        val post = meta.optJSONArray("postBalances") ?: return@withContext null
+        if (walletIndex >= pre.length() || walletIndex >= post.length()) return@withContext null
+        val delta = (post.optLong(walletIndex) - pre.optLong(walletIndex)) / 1_000_000_000.0
+        val fee = meta.optLong("fee", 0L).coerceAtLeast(0L) / 1_000_000_000.0
+        SolanaWalletSettlement(delta, fee)
+      }
+    } catch (_: Throwable) { null }
+  }
+
   private fun rpc(method: String, params: JSONArray): Request {
     val body = JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", method).put("params", params).toString().toRequestBody("application/json; charset=utf-8".toMediaType())
     return Request.Builder().url("https://api.mainnet-beta.solana.com").post(body).build()
