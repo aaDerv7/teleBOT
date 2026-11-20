@@ -501,7 +501,7 @@ class AgentOrchestrator(
       val spendableBeforeFees = (walletBalanceSol - reserveSol - reservedLiveEntrySol).coerceAtLeast(0.0)
       if (spendableBeforeFees < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "BUY BLOCKED • wallet ${String.format(Locale.US, "%.4f", walletBalanceSol)} SOL; reserve + pending entries leave < 0.01 SOL available",
+          "BUY BLOCKED • wallet ${String.format(Locale.US, "%.4f", walletBalanceSol)} SOL; reserve + pending entries leave < 0.001 SOL available",
           report.mint)
         return@withLock null
       }
@@ -509,7 +509,7 @@ class AgentOrchestrator(
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "BUY BLOCKED • remaining coin exposure is below 0.01 SOL", report.mint)
+          "BUY BLOCKED • remaining coin exposure is below 0.001 SOL", report.mint)
         return@withLock null
       }
       if (!passesFeeBurdenCheck(report, entrySizeSol, config)) return@withLock null
@@ -676,7 +676,7 @@ class AgentOrchestrator(
   ): Double? {
     if (spendableSol < 0.001) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "BUY BLOCKED • spendable balance is below 0.01 SOL", report.mint)
+        "BUY BLOCKED • spendable balance is below 0.001 SOL", report.mint)
       return null
     }
     if (config.autoSizingEnabled) {
@@ -689,13 +689,13 @@ class AgentOrchestrator(
       val sized = minOf(config.maxTradeSizeSol, riskLimited, liquidityLimited, spendableSol)
       if (!sized.isFinite() || sized < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "AUTO SIZE BLOCKED • risk/liquidity/wallet limits produce entry below 0.01 SOL", report.mint)
+          "AUTO SIZE BLOCKED • risk/liquidity/wallet limits produce entry below 0.001 SOL", report.mint)
         return null
       }
       val impactCapped = capEntryByEstimatedPriceImpact(report, sized, config)
       if (impactCapped < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "AUTO SIZE BLOCKED • price-impact limit leaves entry below 0.01 SOL", report.mint)
+          "AUTO SIZE BLOCKED • price-impact limit leaves entry below 0.001 SOL", report.mint)
         return null
       }
       return impactCapped
@@ -709,7 +709,7 @@ class AgentOrchestrator(
     val impactCapped = capEntryByEstimatedPriceImpact(report, config.tradeSizeSol, config)
     if (impactCapped < 0.01) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "MANUAL BUY BLOCKED • price-impact limit leaves entry below 0.01 SOL", report.mint)
+        "MANUAL BUY BLOCKED • price-impact limit leaves entry below 0.001 SOL", report.mint)
       return null
     }
     return impactCapped
