@@ -1,7 +1,6 @@
 package com.example.engine
 
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sqrt
 
@@ -120,10 +119,12 @@ data class StrategyScore(
   val expectancyPct: Double,
   val profitFactor: Double,
   val maxDrawdownPct: Double,
-  val tournamentScore: Double
+  val tournamentScore: Double,
+  val eligibleForPromotion: Boolean
 )
 
 object StrategyTournament {
+  const val MIN_PROMOTION_SAMPLES = 30
   fun rank(results: List<StrategyResult>, drawdownPenalty: Double = 0.35): List<StrategyScore> {
     require(drawdownPenalty >= 0.0 && drawdownPenalty.isFinite())
     return results.mapNotNull { result ->
@@ -150,7 +151,7 @@ object StrategyTournament {
       val support = samples.size.toDouble() / (samples.size + 20.0)
       val score = (expectancy - maxDrawdown * drawdownPenalty) * support
       StrategyScore(result.strategyId, samples.size, wins.toDouble() / samples.size * 100.0,
-        expectancy, profitFactor, maxDrawdown, score)
-    }.sortedByDescending { it.tournamentScore }
+        expectancy, profitFactor, maxDrawdown, score, samples.size >= MIN_PROMOTION_SAMPLES)
+    }.sortedWith(compareByDescending<StrategyScore> { it.eligibleForPromotion }.thenByDescending { it.tournamentScore })
   }
 }
