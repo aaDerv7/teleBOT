@@ -13,6 +13,8 @@ data class PositionEntity(
   val currentMarketCapUsd: Double,
   val peakMarketCapUsd: Double,
   val investedSol: Double,
+  val principalSol: Double = investedSol,
+  val realizedPnlSol: Double = 0.0,
   val currentValueSol: Double,
   val pnlPct: Double = 0.0,
   val pnlSol: Double = 0.0,
