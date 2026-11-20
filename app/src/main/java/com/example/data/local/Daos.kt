@@ -24,6 +24,15 @@ interface PositionDao {
   @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")
   suspend fun countActiveByContract(ca: String, isPaper: Boolean): Int
 
+  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper")
+  suspend fun countAllByContract(ca: String, isPaper: Boolean): Int
+
+  @Query("SELECT * FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper ORDER BY openedAtMillis DESC, id DESC LIMIT 1")
+  suspend fun getLatestByContract(ca: String, isPaper: Boolean): PositionEntity?
+
+  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND closeReason = 'SL'")
+  suspend fun countStopLossByContract(ca: String, isPaper: Boolean): Int
+
   @Query("SELECT COALESCE(SUM(investedSol), 0) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")
   suspend fun sumActiveExposureByContract(ca: String, isPaper: Boolean): Double
 
