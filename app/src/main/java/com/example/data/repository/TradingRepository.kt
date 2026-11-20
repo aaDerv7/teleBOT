@@ -163,7 +163,7 @@ class TradingRepository(private val database: AppDatabase) {
       }
       val currentExposure = positionDao.sumActiveExposureByContract(contractAddress, isPaper)
       val exposureLimit = maxExposurePerMintSol.coerceAtLeast(0.01)
-      if (currentExposure + investedSol > exposureLimit + 0.00000001) {
+      if (currentExposure + principalSol > exposureLimit + 0.00000001) {
         return@withTransaction Result.failure(
           IllegalStateException("Max exposure per coin reached (" + String.format("%.4f", currentExposure) + "/" + String.format("%.4f", exposureLimit) + " SOL)")
         )
