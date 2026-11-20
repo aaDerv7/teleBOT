@@ -5,7 +5,8 @@ import com.example.data.local.AgentLogEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.PortfolioSnapshotEntity
 import com.example.data.local.PositionEntity
-import com.example.data.local.WalletBalanceEntity\nimport com.example.data.local.TradeExecutionEntity
+import com.example.data.local.WalletBalanceEntity
+import com.example.data.local.TradeExecutionEntity
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.PositionStatus
@@ -17,7 +18,8 @@ class TradingRepository(private val database: AppDatabase) {
   private val positionDao = database.positionDao()
   private val snapshotDao = database.portfolioSnapshotDao()
   private val logDao = database.agentLogDao()
-  private val walletDao = database.walletBalanceDao()\n  private val executionDao = database.tradeExecutionDao()
+  private val walletDao = database.walletBalanceDao()
+  private val executionDao = database.tradeExecutionDao()
 
   fun observeActivePositions(isPaper: Boolean): Flow<List<PositionEntity>> =
     positionDao.observeActivePositions(isPaper)
@@ -345,7 +347,9 @@ class TradingRepository(private val database: AppDatabase) {
     )
   }
 
-  suspend fun recordExecution(execution: TradeExecutionEntity): Long = executionDao.insert(execution)\n\n  suspend fun addLog(
+  suspend fun recordExecution(execution: TradeExecutionEntity): Long = executionDao.insert(execution)
+
+  suspend fun addLog(
     agent: AgentType,
     level: LogLevel,
     message: String,
