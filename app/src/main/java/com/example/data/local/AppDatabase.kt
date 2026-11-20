@@ -15,8 +15,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     WalletBalanceEntity::class,
     TradeExecutionEntity::class,
     MarketTickEntity::class,
+    TradePredictionEntity::class,
   ],
-  version = 8,
+  version = 9,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -26,6 +27,7 @@ abstract class AppDatabase : RoomDatabase() {
   abstract fun walletBalanceDao(): WalletBalanceDao
   abstract fun tradeExecutionDao(): TradeExecutionDao
   abstract fun marketTickDao(): MarketTickDao
+  abstract fun tradePredictionDao(): TradePredictionDao
 
   companion object {
     private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -105,6 +107,31 @@ abstract class AppDatabase : RoomDatabase() {
         db.execSQL("CREATE INDEX IF NOT EXISTS index_market_ticks_mint_timestampMillis ON market_ticks(mint, timestampMillis)")
       }
     }
+    private val MIGRATION_8_9 = object : Migration(8, 9) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE positions ADD COLUMN predictionId TEXT")
+        db.execSQL("""
+          CREATE TABLE IF NOT EXISTS prediction_records (
+            predictionId TEXT NOT NULL PRIMARY KEY,
+            mint TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            createdAtMillis INTEGER NOT NULL,
+            marketRegime TEXT NOT NULL,
+            momentumPct REAL NOT NULL,
+            volatilityPct REAL NOT NULL,
+            liquidityChangePct REAL NOT NULL,
+            probabilityProfit REAL NOT NULL,
+            probabilityLoss REAL NOT NULL,
+            probabilityOther REAL NOT NULL,
+            confidence REAL NOT NULL,
+            expectedNetReturnPct REAL NOT NULL,
+            positionId INTEGER,
+            outcomeNetReturnPct REAL,
+            resolvedAtMillis INTEGER
+          )
+        """.trimIndent())
+      }
+    }
     @Volatile private var INSTANCE: AppDatabase? = null
 
     fun getInstance(context: Context): AppDatabase {
@@ -113,7 +140,7 @@ abstract class AppDatabase : RoomDatabase() {
           context.applicationContext,
           AppDatabase::class.java,
           "solbot_terminal.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build().also { INSTANCE = it }
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build().also { INSTANCE = it }
       }
     }
   }
