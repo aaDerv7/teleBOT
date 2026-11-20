@@ -709,7 +709,7 @@ class AgentOrchestrator(
           report.mint)
         return
       }
-      val settlement = lightningClient.getWalletSettlement(signature, allocation.walletAddress)
+      val settlement = lightningClient.getWalletSettlement(signature, allocation.walletAddress, report.mint)
       val actualSpendSol = settlement?.walletDeltaSol?.let { (-it).takeIf { spent -> spent > 0.0 } }
       val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config, allocation.entrySizeSol))
       if (settlement == null) {
@@ -923,7 +923,7 @@ class AgentOrchestrator(
         repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position left open for verification", position.contractAddress)
         return
       }
-      val settlement = lightningClient.getWalletSettlement(signature, walletAddress)
+      val settlement = lightningClient.getWalletSettlement(signature, walletAddress, position.contractAddress)
       if (settlement == null) {
         repository.addLog(AgentType.RISK, LogLevel.ERROR,
           "SELL CONFIRMED BUT SETTLEMENT UNAVAILABLE • position left open for manual reconciliation",
