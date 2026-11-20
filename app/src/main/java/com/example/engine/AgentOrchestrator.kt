@@ -729,6 +729,7 @@ class AgentOrchestrator(
           requestedAmountSol = entrySizeSol, walletDeltaSol = -entryCostSol,
           networkFeeSol = buyFeeEstimateSol, requestedSlippagePct = executionQuote.slippagePct,
           requestedPriorityFeeSol = executionQuote.priorityFeeSol,
+          estimatedPriceImpactPct = estimatePriceImpactPct(report.liquidityUsd, entrySizeSol, config),
           liquiditySnapshotUsd = report.liquidityUsd,
           notes = "Paper execution; token quantity and realized market slippage are not simulated."
         ))
@@ -848,6 +849,7 @@ class AgentOrchestrator(
           networkFeeSol = settlement?.networkFeeSol,
           requestedSlippagePct = allocation.slippagePct,
           requestedPriorityFeeSol = allocation.priorityFeeSol,
+          estimatedPriceImpactPct = estimatePriceImpactPct(report.liquidityUsd, allocation.entrySizeSol, config),
           liquiditySnapshotUsd = report.liquidityUsd,
           transactionSignature = signature,
           notes = if (settlement == null) "Settlement unavailable; recorded cost uses estimate." else "Confirmed wallet settlement."
@@ -1069,6 +1071,7 @@ class AgentOrchestrator(
         networkFeeSol = settlement.networkFeeSol,
         requestedSlippagePct = executionQuote.slippagePct,
         requestedPriorityFeeSol = executionQuote.priorityFeeSol,
+        estimatedPriceImpactPct = estimatePriceImpactPct(sellLiquidityUsd, position.principalSol * fraction, config),
         transactionSignature = signature,
         notes = "Wallet delta is net of transaction costs; actual token quantity/price impact require swap-level parsing."
       ))
@@ -1079,6 +1082,18 @@ class AgentOrchestrator(
     } finally {
       pendingLiveSells.remove(position.id)
     }
+  }
+
+  private fun estimatePriceImpactPct(
+    liquidityUsd: Double?,
+    orderSizeSol: Double,
+    config: AgentConfig
+  ): Double? {
+    val liquidity = liquidityUsd?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+    if (orderSizeSol <= 0.0 || config.solPriceUsd <= 0.0) return null
+    val oneSideReserveUsd = liquidity / 2.0
+    val notionalUsd = orderSizeSol * config.solPriceUsd
+    return (notionalUsd / (oneSideReserveUsd + notionalUsd) * 100.0).takeIf { it.isFinite() }
   }
 
   private suspend fun marketContextForMint(mint: String): Pair<MarketFeatures, Double?> {
@@ -1254,6 +1269,8 @@ class AgentOrchestrator(
         networkFeeSol = settlement.estimatedFeeSol,
         requestedSlippagePct = executionQuote.slippagePct,
         requestedPriorityFeeSol = executionQuote.priorityFeeSol,
+        estimatedPriceImpactPct = estimatePriceImpactPct(sellLiquidityUsd, position.principalSol * settlement.sellFraction, config),
+        liquiditySnapshotUsd = sellLiquidityUsd,
         notes = "Paper exit estimate; no on-chain transaction or actual slippage."
       ))
     }
