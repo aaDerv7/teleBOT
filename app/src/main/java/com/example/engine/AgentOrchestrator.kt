@@ -111,13 +111,14 @@ class AgentOrchestrator(
       )
     }
 
-    pumpPortal.start()
-
+    // Attach the SharedFlow collector BEFORE opening the socket. With replay=0,
+    // a migration arriving in the connect/subscribe race would otherwise be dropped.
     val pumpPortalJob = scope.launch {
       pumpPortal.newPairs.collect { migration ->
         handlePumpPortalMigration(migration, _currentConfig.value)
       }
     }
+    pumpPortal.start()
 
     val analystDispatcherJobs = (1..6).map {
       scope.launch {
@@ -226,13 +227,29 @@ class AgentOrchestrator(
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
       "Analyzing ${candidate.symbol} • RugCheck + Jupiter Tokens v2 market check", candidate.contractAddress)
 
-    val (rug, firstJupiter) = coroutineScope {
+    val (rug, marketSnapshot) = coroutineScope {
       val security = async { runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull() }
-      val market = async { runCatching { nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool) }.getOrNull() }
+      // Jupiter can lag immediately after migration. Use DexScreener as a market-data
+      // fallback; it does not bypass RugCheck or any configured Analyst risk gates.
+      val market = async {
+        runCatching {
+          nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
+            ?: pumpPortal.fetchDexMetadata(candidate.contractAddress)?.let { dex ->
+              JupiterMarketData(
+                symbol = dex.symbol,
+                tokenName = dex.name.takeIf { it.isNotBlank() },
+                liquidityUsd = dex.liquidityUsd,
+                marketCapUsd = dex.marketCapUsd,
+                priceUsd = null,
+                pool = dex.pool
+              )
+            }
+        }.getOrNull()
+      }
       security.await() to market.await()
     }
 
-    if (firstJupiter == null) {
+    if (marketSnapshot == null) {
       val skipped = AnalystAuditRecord(
         mint = candidate.contractAddress,
         symbol = rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol,
@@ -245,7 +262,7 @@ class AgentOrchestrator(
         insiderPct = rug?.insiderPct,
         liquidityUsd = null,
         marketCapUsd = null,
-        reasons = listOf("SKIPPED • Jupiter token market data unavailable after one retry"),
+        reasons = listOf("SKIPPED • Jupiter and DexScreener market data unavailable"),
         tokenName = rug?.name?.takeIf { it.isNotBlank() }
       )
       synchronized(analystAuditsLock) {
@@ -253,13 +270,13 @@ class AgentOrchestrator(
       }
       repository.addLog(
         AgentType.ANALYST, LogLevel.WARN,
-        "SKIP ${candidate.symbol} • Jupiter market data unavailable after one retry",
+        "SKIP ${candidate.symbol} • Jupiter and DexScreener market data unavailable",
         candidate.contractAddress
       )
       return
     }
 
-    evaluateAnalystCandidate(candidate, config, rug, firstJupiter)
+    evaluateAnalystCandidate(candidate, config, rug, marketSnapshot)
   }
 
   private suspend fun evaluateAnalystCandidate(
