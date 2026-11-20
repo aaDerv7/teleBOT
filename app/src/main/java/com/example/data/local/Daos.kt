@@ -109,6 +109,9 @@ interface MarketTickDao {
   @Query("SELECT * FROM market_ticks WHERE mint = :mint ORDER BY timestampMillis DESC LIMIT :limit")
   suspend fun recent(mint: String, limit: Int): List<MarketTickEntity>
 
+  @Query("SELECT * FROM market_ticks ORDER BY timestampMillis DESC LIMIT :limit")
+  suspend fun recentAll(limit: Int): List<MarketTickEntity>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(tick: MarketTickEntity)
 
