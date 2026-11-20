@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     WalletBalanceEntity::class,
     TradeExecutionEntity::class,
   ],
-  version = 4,
+  version = 5,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
