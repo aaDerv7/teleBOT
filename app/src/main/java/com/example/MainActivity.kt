@@ -248,7 +248,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
           )
         }
         composable<AppRoute.Analyst> {
-          AnalystScreen(audits = analystAudits)
+          AnalystScreen(audits = analystAudits, logs = logsState)
         }
         composable<AppRoute.Settings> {
           SettingsScreen(
