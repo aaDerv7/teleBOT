@@ -50,6 +50,8 @@ class SettingsPreferencesRepository(private val context: Context) {
     val RISK_PER_TRADE_PCT = doublePreferencesKey("sniper_risk_per_trade_pct")
     val LIQUIDITY_USAGE_CAP_PCT = doublePreferencesKey("sniper_liquidity_usage_cap_pct")
     val MAX_CONCURRENT_POSITIONS = intPreferencesKey("sniper_max_concurrent_positions")
+    val AUTO_MAX_POSITIONS_ENABLED = booleanPreferencesKey("sniper_auto_max_positions_enabled")
+    val MAX_PRICE_IMPACT_PCT = doublePreferencesKey("sniper_max_price_impact_pct")
     val MAX_ENTRIES_PER_MINT = intPreferencesKey("sniper_max_entries_per_mint")
     val MAX_EXPOSURE_PER_MINT_SOL = doublePreferencesKey("sniper_max_exposure_per_mint_sol")
     val SLIPPAGE_PCT = doublePreferencesKey("sniper_slippage_pct")
@@ -96,6 +98,8 @@ class SettingsPreferencesRepository(private val context: Context) {
       riskPerTradePct = prefs[Keys.RISK_PER_TRADE_PCT] ?: 1.0,
       liquidityUsageCapPct = prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] ?: 1.0,
       maxConcurrentPositions = prefs[Keys.MAX_CONCURRENT_POSITIONS] ?: 3,
+      autoMaxPositionsEnabled = prefs[Keys.AUTO_MAX_POSITIONS_ENABLED] ?: true,
+      maxPriceImpactPct = prefs[Keys.MAX_PRICE_IMPACT_PCT] ?: 3.0,
       maxEntriesPerMint = prefs[Keys.MAX_ENTRIES_PER_MINT] ?: 3,
       maxExposurePerMintSol = prefs[Keys.MAX_EXPOSURE_PER_MINT_SOL] ?: 1.5,
       slippagePct = prefs[Keys.SLIPPAGE_PCT] ?: 15.0,
@@ -157,6 +161,8 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.RISK_PER_TRADE_PCT] = config.riskPerTradePct
       prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] = config.liquidityUsageCapPct
       prefs[Keys.MAX_CONCURRENT_POSITIONS] = config.maxConcurrentPositions
+      prefs[Keys.AUTO_MAX_POSITIONS_ENABLED] = config.autoMaxPositionsEnabled
+      prefs[Keys.MAX_PRICE_IMPACT_PCT] = config.maxPriceImpactPct.coerceIn(0.5, 20.0)
       prefs[Keys.MAX_ENTRIES_PER_MINT] = config.maxEntriesPerMint.coerceIn(1, 20)
       prefs[Keys.MAX_EXPOSURE_PER_MINT_SOL] = config.maxExposurePerMintSol.coerceIn(0.01, 100.0)
       prefs[Keys.SLIPPAGE_PCT] = config.slippagePct
