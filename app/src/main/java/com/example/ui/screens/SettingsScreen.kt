@@ -94,7 +94,7 @@ fun SettingsScreen(
   var liquidityUsageCapPct by remember { mutableStateOf(formatNumberInput(config.liquidityUsageCapPct)) }
   var maxPositions by remember { mutableStateOf(config.maxConcurrentPositions.toString()) }
   var autoMaxPositions by remember { mutableStateOf(config.autoMaxPositionsEnabled) }
-  var maxPriceImpact by remember { mutableStateOf(formatNumberInput(config.maxPriceImpactPct))
+  var maxPriceImpact by remember { mutableStateOf(formatNumberInput(config.maxPriceImpactPct)) }
   var maxEntriesPerMint by remember { mutableStateOf(config.maxEntriesPerMint.toString()) }
   var maxExposurePerMintSol by remember { mutableStateOf(formatNumberInput(config.maxExposurePerMintSol)) }
   var slippagePct by remember { mutableStateOf(formatNumberInput(config.slippagePct)) }
