@@ -591,7 +591,7 @@ class AgentOrchestrator(
     return (spendable / slotBudget).toInt().coerceIn(0, ceiling)
   }
 
-  private fun capEntryByEstimatedPriceImpact(
+  private suspend fun capEntryByEstimatedPriceImpact(
     report: AnalystAuditRecord,
     requestedSizeSol: Double,
     config: AgentConfig
