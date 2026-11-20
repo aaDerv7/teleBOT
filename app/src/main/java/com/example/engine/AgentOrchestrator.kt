@@ -10,6 +10,7 @@ import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.TargetPool
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -113,7 +114,7 @@ class AgentOrchestrator(
 
     // Attach the SharedFlow collector BEFORE opening the socket. With replay=0,
     // a migration arriving in the connect/subscribe race would otherwise be dropped.
-    val pumpPortalJob = scope.launch {
+    val pumpPortalJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
       pumpPortal.newPairs.collect { migration ->
         handlePumpPortalMigration(migration, _currentConfig.value)
       }
