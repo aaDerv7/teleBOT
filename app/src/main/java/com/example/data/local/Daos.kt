@@ -115,3 +115,19 @@ interface MarketTickDao {
   @Query("DELETE FROM market_ticks WHERE timestampMillis < :cutoffMillis")
   suspend fun pruneBefore(cutoffMillis: Long)
 }
+
+
+@Dao
+interface TradePredictionDao {
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insert(prediction: TradePredictionEntity)
+
+  @Query("UPDATE prediction_records SET positionId = :positionId WHERE predictionId = :predictionId")
+  suspend fun attachPosition(predictionId: String, positionId: Long)
+
+  @Query("UPDATE prediction_records SET outcomeNetReturnPct = :outcomePct, resolvedAtMillis = :resolvedAtMillis WHERE predictionId = :predictionId")
+  suspend fun resolve(predictionId: String, outcomePct: Double, resolvedAtMillis: Long)
+
+  @Query("SELECT * FROM prediction_records ORDER BY createdAtMillis DESC LIMIT :limit")
+  suspend fun recent(limit: Int): List<TradePredictionEntity>
+}
