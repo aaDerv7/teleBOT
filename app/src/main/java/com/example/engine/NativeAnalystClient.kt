@@ -30,6 +30,9 @@ data class AnalystAuditRecord(
   val tokenName: String? = null,
   val imageUrl: String? = null,
   val predictionId: String? = null,
+  val momentumPct: Double? = null,
+  val volatilityPct: Double? = null,
+  val liquidityChangePct: Double? = null,
   val checkedAtMillis: Long = System.currentTimeMillis()
 )
 
