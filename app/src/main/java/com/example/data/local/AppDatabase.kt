@@ -12,16 +12,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     PositionEntity::class,
     PortfolioSnapshotEntity::class,
     AgentLogEntity::class,
-    WalletBalanceEntity::class,
+    WalletBalanceEntity::class,\n    TradeExecutionEntity::class,
   ],
-  version = 3,
+  version = 4,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
   abstract fun positionDao(): PositionDao
   abstract fun portfolioSnapshotDao(): PortfolioSnapshotDao
   abstract fun agentLogDao(): AgentLogDao
-  abstract fun walletBalanceDao(): WalletBalanceDao
+  abstract fun walletBalanceDao(): WalletBalanceDao\n  abstract fun tradeExecutionDao(): TradeExecutionDao
 
   companion object {
     private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -37,6 +37,32 @@ abstract class AppDatabase : RoomDatabase() {
         db.execSQL("UPDATE positions SET principalSol = investedSol WHERE principalSol = 0")
       }
     }
+    private val MIGRATION_3_4 = object : Migration(3, 4) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+          CREATE TABLE IF NOT EXISTS trade_executions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            positionId INTEGER,
+            contractAddress TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            side TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            pool TEXT NOT NULL,
+            status TEXT NOT NULL,
+            requestedAmountSol REAL NOT NULL,
+            walletDeltaSol REAL,
+            networkFeeSol REAL,
+            requestedSlippagePct REAL NOT NULL,
+            estimatedPriceImpactPct REAL,
+            liquiditySnapshotUsd REAL,
+            transactionSignature TEXT,
+            timestampMillis INTEGER NOT NULL,
+            notes TEXT
+          )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_trade_executions_contractAddress ON trade_executions(contractAddress)")
+      }
+    }
     @Volatile private var INSTANCE: AppDatabase? = null
 
     fun getInstance(context: Context): AppDatabase {
@@ -45,7 +71,7 @@ abstract class AppDatabase : RoomDatabase() {
           context.applicationContext,
           AppDatabase::class.java,
           "solbot_terminal.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
       }
     }
   }
