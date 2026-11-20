@@ -84,3 +84,19 @@ data class TradeExecutionEntity(
   val timestampMillis: Long = System.currentTimeMillis(),
   val notes: String? = null
 )
+
+
+@Entity(tableName = "market_ticks", indices = [Index(value = ["mint", "timestampMillis"])])
+data class MarketTickEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val mint: String,
+  val timestampMillis: Long = System.currentTimeMillis(),
+  val priceUsd: Double? = null,
+  val marketCapUsd: Double,
+  val liquidityUsd: Double,
+  // Jupiter token search does not provide reliable live buy/sell flow; these stay zero until a verified trade feed is connected.
+  val buyVolumeUsd: Double = 0.0,
+  val sellVolumeUsd: Double = 0.0,
+  val buyCount: Int = 0,
+  val sellCount: Int = 0
+)
