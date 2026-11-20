@@ -487,8 +487,8 @@ class AgentOrchestrator(
         repository.addLog(
         AgentType.SNIPER, LogLevel.EXEC,
         "PAPER BUY ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL + est. fee ${String.format(Locale.US, "%.4f", buyFeeEstimateSol)} SOL @ MC ${formatCompact(entryMc)}",
-        report.mint
-      ) else repository.addLog(
+        report.mint)
+      } else repository.addLog(
         AgentType.SNIPER, LogLevel.WARN,
         "PAPER BUY blocked for ${report.symbol}: ${openResult.exceptionOrNull()?.message}", report.mint
       )
