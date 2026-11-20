@@ -19,6 +19,18 @@ class QuantCoreTest {
     assertTrue(result.liquidityChangePct > 0.0)
   }
 
+  @Test fun missingOrderFlowStaysUnknownWithoutBlockingMomentumRegime() {
+    val ticks = listOf(
+      MarketTick(1_000, 1.0, 10_000.0, 0.0, 0.0),
+      MarketTick(2_000, 1.02, 10_100.0, 0.0, 0.0),
+      MarketTick(3_000, 1.04, 10_200.0, 0.0, 0.0),
+      MarketTick(4_000, 1.06, 10_300.0, 0.0, 0.0)
+    )
+    val result = MarketIntelligenceEngine.analyze(ticks)
+    assertNull(result.buyPressurePct)
+    assertEquals(MarketRegime.BULLISH_MOMENTUM, result.regime)
+  }
+
   @Test fun insufficientMarketHistoryDoesNotInventRegime() {
     val result = MarketIntelligenceEngine.analyze(listOf(MarketTick(1, 1.0, 100.0, 1.0, 1.0)))
     assertEquals(MarketRegime.INSUFFICIENT_DATA, result.regime)
