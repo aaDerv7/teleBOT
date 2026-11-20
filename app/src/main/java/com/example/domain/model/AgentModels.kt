@@ -78,6 +78,8 @@ data class AgentConfig(
   val riskPerTradePct: Double = 1.0,
   val liquidityUsageCapPct: Double = 1.0,
   val maxConcurrentPositions: Int = 3,
+  val autoMaxPositionsEnabled: Boolean = true,
+  val maxPriceImpactPct: Double = 3.0,
   val maxEntriesPerMint: Int = 3,
   val maxExposurePerMintSol: Double = 1.5,
   val slippagePct: Double = 15.0,
