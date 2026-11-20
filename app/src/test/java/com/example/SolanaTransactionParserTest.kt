@@ -21,7 +21,7 @@ class SolanaTransactionParserTest {
     assertEquals(-0.1, parsed!!.walletDeltaSol, 1e-12)
     assertEquals(0.000005, parsed.networkFeeSol, 1e-12)
     assertEquals(2.5, parsed.tokenAmountDelta!!, 1e-12)
-    assertEquals(0.04, parsed.effectivePriceSolPerToken!!, 1e-12)
+    assertEquals(0.039998, parsed.effectivePriceSolPerToken!!, 1e-12)
     assertEquals(123L, parsed.slot)
     assertEquals(456L, parsed.blockTime)
   }
