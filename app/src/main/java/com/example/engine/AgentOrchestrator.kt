@@ -228,27 +228,21 @@ class AgentOrchestrator(
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
       "Analyzing ${candidate.symbol} • RugCheck + Jupiter Tokens v2 market check", candidate.contractAddress)
 
-    val (rug, marketSnapshot) = coroutineScope {
-      val security = async { runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull() }
-      // Jupiter can lag immediately after migration. Use DexScreener as a market-data
-      // fallback; it does not bypass RugCheck or any configured Analyst risk gates.
-      val market = async {
-        runCatching {
-          nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
-            ?: pumpPortal.fetchDexMetadata(candidate.contractAddress)?.let { dex ->
-              JupiterMarketData(
-                symbol = dex.symbol,
-                tokenName = dex.name.takeIf { it.isNotBlank() },
-                liquidityUsd = dex.liquidityUsd,
-                marketCapUsd = dex.marketCapUsd,
-                priceUsd = null,
-                pool = dex.pool
-              )
-            }
-        }.getOrNull()
-      }
-      security.await() to market.await()
+    val rugDeferred = scope.async {
+      runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull()
     }
+    // Jupiter is the only market-data provider. Newly migrated pools may take time
+    // to become indexed, so wait/retry rather than substituting another indexer.
+    var marketSnapshot: JupiterMarketData? = null
+    repeat(8) { attempt ->
+      if (marketSnapshot == null) {
+        marketSnapshot = runCatching {
+          nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
+        }.getOrNull()
+        if (marketSnapshot == null && attempt < 7) delay(2_000L)
+      }
+    }
+    val rug = rugDeferred.await()
 
     if (marketSnapshot == null) {
       val skipped = AnalystAuditRecord(
@@ -263,7 +257,7 @@ class AgentOrchestrator(
         insiderPct = rug?.insiderPct,
         liquidityUsd = null,
         marketCapUsd = null,
-        reasons = listOf("SKIPPED • Jupiter and DexScreener market data unavailable"),
+        reasons = listOf("SKIPPED • Jupiter market data unavailable after 8 attempts"),
         tokenName = rug?.name?.takeIf { it.isNotBlank() }
       )
       synchronized(analystAuditsLock) {
@@ -271,7 +265,7 @@ class AgentOrchestrator(
       }
       repository.addLog(
         AgentType.ANALYST, LogLevel.WARN,
-        "SKIP ${candidate.symbol} • Jupiter and DexScreener market data unavailable",
+        "SKIP ${candidate.symbol} • Jupiter market data unavailable after 8 attempts",
         candidate.contractAddress
       )
       return
