@@ -126,6 +126,22 @@ class AgentOrchestrator(
       )
     }
 
+    val pumpPortalDiagnosticsJob = scope.launch {
+      var lastLoggedState = ""
+      pumpPortal.connectionStatus.collect { diagnostic ->
+        val stateChanged = diagnostic.state != lastLoggedState
+        if (stateChanged) {
+          lastLoggedState = diagnostic.state
+          val detail = diagnostic.lastError?.let { " • $it" }.orEmpty()
+          repository.addLog(
+            AgentType.SCOUT,
+            if (diagnostic.state.contains("ERROR") || diagnostic.state.contains("FAILED")) LogLevel.WARN else LogLevel.INFO,
+            "PumpPortal WS: ${diagnostic.state} • migrations ${diagnostic.migrationEvents} • messages ${diagnostic.receivedMessages}$detail"
+          )
+        }
+      }
+    }
+
     // Attach the SharedFlow collector BEFORE opening the socket. With replay=0,
     // a migration arriving in the connect/subscribe race would otherwise be dropped.
     val pumpPortalJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -176,7 +192,7 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpPortalJob, riskPollJob, analystDispatcherJob)
+    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, riskPollJob, analystDispatcherJob)
   }
 
   fun stop() {
