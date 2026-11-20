@@ -15,7 +15,7 @@ class QuantCoreTest {
     val result = MarketIntelligenceEngine.analyze(ticks)
     assertEquals(MarketRegime.BULLISH_MOMENTUM, result.regime)
     assertTrue(result.momentumPct > 5.0)
-    assertTrue(result.buyPressurePct > 80.0)
+    assertTrue((result.buyPressurePct ?: 0.0) > 80.0)
     assertTrue(result.liquidityChangePct > 0.0)
   }
 
