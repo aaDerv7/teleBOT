@@ -256,6 +256,7 @@ fun SettingsScreen(
               label = "Max Auto Trade (SOL)",
               value = maxTradeSizeSol,
               onValueChange = { maxTradeSizeSol = it },
+              enabled = !autoSizing,
               modifier = Modifier.weight(1f)
             )
           }
