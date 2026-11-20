@@ -464,7 +464,7 @@ private fun ClosedPositionRow(
             }
           }
         }
-        Text("Parsed token deltas and effective wallet price are derived from confirmed transaction balances. Effective wallet price includes all SOL changes to the wallet in that transaction; it is not a pure pool quote. Requested slippage is not realized price impact.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("Parsed token deltas and effective wallet price are derived from confirmed transaction balances. Effective wallet price removes the known network fee, but rent, wrapped-SOL flows or other SOL changes may remain; it is not a pure pool quote. Requested slippage is not realized price impact.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
         Text("AGENT TRACE • ${relatedLogs.size} MATCHED EVENTS IN RECENT LOG WINDOW", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
         if (relatedLogs.isEmpty()) {
