@@ -1,6 +1,6 @@
 package com.example.engine
 
-import com.example.data.local.PositionEntity
+import com.example.data.local.PositionEntity\nimport com.example.data.local.TradeExecutionEntity
 import com.example.data.preferences.SettingsPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.model.AgentConfig
@@ -474,7 +474,17 @@ class AgentOrchestrator(
         maxExposurePerMintSol = exposureLimit,
         principalSol = entrySizeSol
       )
-      if (openResult.isSuccess) repository.addLog(
+      if (openResult.isSuccess) {
+        val opened = openResult.getOrNull()!!
+        repository.recordExecution(TradeExecutionEntity(
+          positionId = opened.id, contractAddress = report.mint, symbol = report.symbol,
+          side = "BUY", mode = "PAPER", pool = pool, status = "SIMULATED",
+          requestedAmountSol = entrySizeSol, walletDeltaSol = -entryCostSol,
+          networkFeeSol = buyFeeEstimateSol, requestedSlippagePct = config.slippagePct,
+          liquiditySnapshotUsd = report.liquidityUsd,
+          notes = "Paper execution; token quantity and realized market slippage are not simulated."
+        ))
+        repository.addLog(
         AgentType.SNIPER, LogLevel.EXEC,
         "PAPER BUY ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL + est. fee ${String.format(Locale.US, "%.4f", buyFeeEstimateSol)} SOL @ MC ${formatCompact(entryMc)}",
         report.mint
@@ -571,6 +581,18 @@ class AgentOrchestrator(
         config.maxExposurePerMintSol, allocation.entrySizeSol
       )
       if (openResult.isSuccess) {
+        val opened = openResult.getOrNull()!!
+        repository.recordExecution(TradeExecutionEntity(
+          positionId = opened.id, contractAddress = report.mint, symbol = report.symbol,
+          side = "BUY", mode = "LIVE", pool = pool, status = "CONFIRMED",
+          requestedAmountSol = allocation.entrySizeSol,
+          walletDeltaSol = settlement?.walletDeltaSol,
+          networkFeeSol = settlement?.networkFeeSol,
+          requestedSlippagePct = config.slippagePct,
+          liquiditySnapshotUsd = report.liquidityUsd,
+          transactionSignature = signature,
+          notes = if (settlement == null) "Settlement unavailable; recorded cost uses estimate." else "Confirmed wallet settlement."
+        ))
         // openPosition already deducts the confirmed entry from the shared Wallet balance.
         repository.addLog(AgentType.SNIPER, LogLevel.PASS,
           "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", allocation.entrySizeSol)} SOL • ${signature.take(10)}…",
@@ -770,6 +792,16 @@ class AgentOrchestrator(
       val netReceivedSol = settlement.walletDeltaSol
       val realizedNetPnlSol = netReceivedSol - costBasisSoldSol
       val realizedNetPnlPct = if (costBasisSoldSol > 0.0) realizedNetPnlSol / costBasisSoldSol * 100.0 else -100.0
+      repository.recordExecution(TradeExecutionEntity(
+        positionId = position.id, contractAddress = position.contractAddress, symbol = position.symbol,
+        side = "SELL", mode = "LIVE", pool = position.pool, status = "CONFIRMED",
+        requestedAmountSol = position.principalSol * fraction,
+        walletDeltaSol = settlement.walletDeltaSol,
+        networkFeeSol = settlement.networkFeeSol,
+        requestedSlippagePct = config.slippagePct,
+        transactionSignature = signature,
+        notes = "Wallet delta is net of transaction costs; actual token quantity/price impact require swap-level parsing."
+      ))
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
         position.contractAddress)
@@ -884,6 +916,18 @@ class AgentOrchestrator(
       solPriceUsd = config.solPriceUsd
     ) ?: return
 
+    if (position.isPaper) {
+      repository.recordExecution(TradeExecutionEntity(
+        positionId = position.id, contractAddress = position.contractAddress, symbol = position.symbol,
+        side = "SELL", mode = "PAPER", pool = position.pool, status = "SIMULATED",
+        requestedAmountSol = position.principalSol * sellFraction.coerceIn(0.05, 1.0),
+        walletDeltaSol = (position.currentValueSol * sellFraction.coerceIn(0.05, 1.0) -
+          estimatedSideFeeSol(config, position.currentValueSol * sellFraction.coerceIn(0.05, 1.0))),
+        networkFeeSol = estimatedSideFeeSol(config, position.currentValueSol * sellFraction.coerceIn(0.05, 1.0)),
+        requestedSlippagePct = config.slippagePct,
+        notes = "Paper exit estimate; no on-chain transaction or actual slippage."
+      ))
+    }
     repository.addLog(
       AgentType.BANK,
       if (finalPnlSol >= 0.0) LogLevel.PASS else LogLevel.WARN,
