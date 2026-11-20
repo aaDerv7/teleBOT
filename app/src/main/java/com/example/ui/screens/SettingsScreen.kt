@@ -197,10 +197,8 @@ fun SettingsScreen(
         AgentConfigSection(title = "2. Analyst • Contract Audit", accentColor = AnalystTint) {
           TerminalSwitchRow(label = "Auto Mode • Security & Market Audit", checked = fullAutoMode || analystAuto, onCheckedChange = { analystAuto = it })
           Text("Analyst Auto controls its own audit automation; completed PASS results are forwarded to Sniper regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TerminalNumberField(label = "Minimum Liquidity ($)", value = minLiq, onValueChange = { minLiq = it }, enabled = !fullAutoMode && !analystAuto, modifier = Modifier.weight(1f))
-            TerminalNumberField(label = "Maximum Market Cap ($)", value = maxMc, onValueChange = { maxMc = it }, enabled = !fullAutoMode && !analystAuto, modifier = Modifier.weight(1f))
-          }
+          TerminalNumberField(label = "Maximum Market Cap ($)", value = maxMc, onValueChange = { maxMc = it }, enabled = !fullAutoMode && !analystAuto, modifier = Modifier.fillMaxWidth())
+          Text("Liquidity is no longer filtered by a fixed dollar threshold. Sniper calculates the order size first, then checks estimated entry and exit impact against the reported pool liquidity.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Max Top 10 (%)",
@@ -303,7 +301,7 @@ fun SettingsScreen(
           }
           Text("Max Entries / Coin limits the full sequential profit-entry chain. A Stop Loss permanently halts further entries for that mint.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Max Estimated Price Impact (%)", value = maxPriceImpact, onValueChange = { maxPriceImpact = it }, modifier = Modifier.fillMaxWidth())
-          Text("Sniper estimates impact from pool liquidity and reduces or blocks an order above this threshold. This is a conservative liquidity-based estimate, not an exact pool quote.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("After sizing, Sniper applies both the max-impact limit and liquidity-usage cap, then estimates whether a similarly-sized exit is feasible. This is a pool model estimate, not a live execution quote.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(
             label = "Max Exposure / Coin (SOL)",
             value = maxExposurePerMintSol,
@@ -423,7 +421,6 @@ fun SettingsScreen(
                 riskAutoEnabled = fullAutoMode || riskAuto,
                 bankAutoEnabled = fullAutoMode || bankAuto,
                 sniperAutoEnabled = fullAutoMode || sniperAuto,
-                minLiquidityUsd = minLiq.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.minLiquidityUsd,
                 maxMarketCapUsd = maxMc.toDoubleOrNull()?.coerceAtLeast(100.0) ?: config.maxMarketCapUsd,
                 maxTop10HoldersPct = maxTop10.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxTop10HoldersPct,
                 maxDevHoldingPct = maxDev.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.maxDevHoldingPct,
