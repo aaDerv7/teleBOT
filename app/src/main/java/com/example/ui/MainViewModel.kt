@@ -9,6 +9,7 @@ import com.example.data.local.AgentLogEntity
 import com.example.data.local.PortfolioSnapshotEntity
 import com.example.data.local.PositionEntity
 import com.example.data.local.WalletBalanceEntity
+import com.example.data.local.TradeExecutionEntity
 import com.example.data.preferences.SettingsPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.model.AgentConfig
@@ -68,6 +69,9 @@ class MainViewModel(
   val configState: StateFlow<AgentConfig> = preferences.agentConfigFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AgentConfig())
 
+
+  val executionsState: StateFlow<List<TradeExecutionEntity>> = repository.observeExecutions()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val logsState: StateFlow<List<AgentLogEntity>> = repository.observeLatestLogs()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
