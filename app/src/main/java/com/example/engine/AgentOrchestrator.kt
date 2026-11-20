@@ -27,7 +27,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -64,6 +63,7 @@ class AgentOrchestrator(
     private const val RISK_POLL_INTERVAL_MS = 15_000L
     private const val PENDING_MARKET_TTL_MS = 15 * 60_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
+    private const val JUPITER_RETRY_INTERVAL_MS = 2_100L
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -162,8 +162,9 @@ class AgentOrchestrator(
           val candidate = scoutQueue.receiveCatching().getOrNull() ?: break
           beginJupiterCandidate(candidate, _currentConfig.value)
         } else {
-          val candidate = withTimeoutOrNull(waitMs) { scoutQueue.receiveCatching().getOrNull() }
-          if (candidate != null) beginJupiterCandidate(candidate, _currentConfig.value)
+          // Re-check the priority queue frequently while waiting so a fresh migration
+          // is never held behind a sleeping pending-token timer.
+          delay(waitMs.coerceAtMost(100L))
         }
       }
     }
@@ -284,7 +285,7 @@ class AgentOrchestrator(
       rugCheck = rugDeferred,
       firstSeenAtMs = candidate.firstSeenAtMs,
       retryCount = 0,
-      nextRetryAtMs = System.currentTimeMillis() + 5_000L
+      nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
     ))
   }
 
@@ -331,12 +332,8 @@ class AgentOrchestrator(
     }
 
     pending.retryCount += 1
-    val backoffMs = when (pending.retryCount) {
-      1 -> 10_000L
-      2 -> 20_000L
-      else -> 30_000L
-    }
-    pending.nextRetryAtMs = System.currentTimeMillis() + backoffMs
+    // Use the next globally available Jupiter slot; don't add a separate per-token backoff.
+    pending.nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
     enqueuePendingJupiter(pending)
   }
 
