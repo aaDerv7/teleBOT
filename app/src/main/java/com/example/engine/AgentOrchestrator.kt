@@ -759,7 +759,7 @@ class AgentOrchestrator(
 
     repository.addLog(
       AgentType.BANK,
-      if (exitPnlSol >= 0.0) LogLevel.PASS else LogLevel.WARN,
+      if (finalPnlSol >= 0.0) LogLevel.PASS else LogLevel.WARN,
       "Closed ${closed.symbol} ($reason) • ${formatSignedPct(finalPnlPct)} (${formatSignedSol(finalPnlSol)})",
       closed.contractAddress
     )
