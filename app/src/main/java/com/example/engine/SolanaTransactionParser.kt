@@ -39,11 +39,18 @@ object SolanaTransactionParser {
     val after = tokenAmount(meta.optJSONArray("postTokenBalances"), walletAddress, mint)
     val tokenDelta = after - before
     val quantity = kotlin.math.abs(tokenDelta)
+    // Remove the known base network fee from the wallet movement. Rent deposits,
+    // wrapped-SOL flows and unrelated SOL transfers can still affect this estimate.
+    val tradeSolMovement = when {
+      tokenDelta > 0.0 && walletDelta < 0.0 -> (kotlin.math.abs(walletDelta) - fee).coerceAtLeast(0.0)
+      tokenDelta < 0.0 && walletDelta > 0.0 -> walletDelta + fee
+      else -> kotlin.math.abs(walletDelta)
+    }
     return ParsedSolanaSwap(
       walletDeltaSol = walletDelta,
       networkFeeSol = fee,
       tokenAmountDelta = tokenDelta.takeIf { it != 0.0 },
-      effectivePriceSolPerToken = if (quantity > 0.0) kotlin.math.abs(walletDelta) / quantity else null,
+      effectivePriceSolPerToken = if (quantity > 0.0) tradeSolMovement / quantity else null,
       slot = tx.optLong("slot").takeIf { it > 0L },
       blockTime = tx.optLong("blockTime").takeIf { it > 0L }
     )
