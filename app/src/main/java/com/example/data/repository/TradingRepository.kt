@@ -7,6 +7,7 @@ import com.example.data.local.PortfolioSnapshotEntity
 import com.example.data.local.PositionEntity
 import com.example.data.local.WalletBalanceEntity
 import com.example.data.local.TradeExecutionEntity
+import com.example.data.local.MarketTickEntity
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.PositionStatus
@@ -20,6 +21,7 @@ class TradingRepository(private val database: AppDatabase) {
   private val logDao = database.agentLogDao()
   private val walletDao = database.walletBalanceDao()
   private val executionDao = database.tradeExecutionDao()
+  private val marketTickDao = database.marketTickDao()
 
   fun observeActivePositions(isPaper: Boolean): Flow<List<PositionEntity>> =
     positionDao.observeActivePositions(isPaper)
@@ -72,6 +74,18 @@ class TradingRepository(private val database: AppDatabase) {
 
   suspend fun getActivePositionsOnce(isPaper: Boolean): List<PositionEntity> =
     positionDao.getActivePositionsOnce(isPaper)
+
+  suspend fun getClosedPositionsOnce(isPaper: Boolean): List<PositionEntity> =
+    positionDao.getClosedPositionsOnce(isPaper)
+
+  suspend fun recordMarketTick(tick: MarketTickEntity) {
+    if (tick.marketCapUsd <= 0.0 || tick.liquidityUsd < 0.0) return
+    marketTickDao.insert(tick)
+    marketTickDao.pruneBefore(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L)
+  }
+
+  suspend fun getMarketTicks(mint: String, limit: Int = 120): List<MarketTickEntity> =
+    marketTickDao.recent(mint, limit.coerceIn(2, 500)).asReversed()
 
   suspend fun findActiveByContract(ca: String, isPaper: Boolean): PositionEntity? =
     positionDao.findActiveByContract(ca, isPaper)
