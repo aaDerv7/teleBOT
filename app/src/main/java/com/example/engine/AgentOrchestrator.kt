@@ -686,7 +686,7 @@ class AgentOrchestrator(
 
     val mintPositions = repository.getActivePositionsOnce(isPaper = updated.isPaper)
       .filter { it.contractAddress.equals(updated.contractAddress, ignoreCase = true) }
-    val aggregateInvestedSol = mintPositions.sumOf { it.investedSol }
+    val aggregateInvestedSol = mintPositions.sumOf { it.principalSol }
     val aggregateValueSol = mintPositions.sumOf { it.currentValueSol }
     val aggregatePnlSol = mintPositions.sumOf { it.pnlSol }
     val aggregatePnlPct = if (aggregateInvestedSol > 0.0) aggregatePnlSol / aggregateInvestedSol * 100.0 else 0.0
