@@ -471,7 +471,9 @@ class AgentOrchestrator(
     val tournamentRanking = StrategyTournament.rank(
       BacktestEngine.run(marketHistoryByMint, estimatedRoundTripCostPct)
     )
-    val tournamentLeader = tournamentRanking.firstOrNull()
+    val tournamentShadowLeader = tournamentRanking.firstOrNull()
+    val tournamentChampion = tournamentRanking.firstOrNull { it.eligibleForPromotion }
+    val tournamentChallenger = tournamentRanking.filter { it.eligibleForPromotion }.getOrNull(1)
     val predictionId = java.util.UUID.randomUUID().toString()
     repository.recordPrediction(TradePredictionEntity(
       predictionId = predictionId,
@@ -491,7 +493,7 @@ class AgentOrchestrator(
       it.probabilityProfit to (it.outcomeNetReturnPct!! > 0.0)
     })
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • calibration n=${calibration.sampleCount} Brier=${String.format(Locale.US, "%.3f", calibration.brierScore)} • backtest n=${baselineBacktest?.trades ?: 0} PF=${baselineBacktest?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "n/a"} • tournament ${tournamentLeader?.strategyId ?: "collecting"} n=${tournamentLeader?.trades ?: 0} ${if (tournamentLeader?.eligibleForPromotion == true) "eligible" else "shadow"}",
+      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • calibration n=${calibration.sampleCount} Brier=${String.format(Locale.US, "%.3f", calibration.brierScore)} • backtest n=${baselineBacktest?.trades ?: 0} PF=${baselineBacktest?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "n/a"} • champion ${tournamentChampion?.strategyId ?: "not promoted"} • challenger ${tournamentChallenger?.strategyId ?: "collecting"} • shadow leader ${tournamentShadowLeader?.strategyId ?: "collecting"} n=${tournamentShadowLeader?.trades ?: 0}",
       candidate.contractAddress)
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
