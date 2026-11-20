@@ -2,6 +2,7 @@ package com.example.data.local
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import androidx.room.Index
 
 @Entity(tableName = "positions")
 data class PositionEntity(
@@ -57,7 +58,7 @@ data class WalletBalanceEntity(
   val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "trade_executions")
+@Entity(tableName = "trade_executions", indices = [Index(value = ["transactionSignature"], unique = true)])
 data class TradeExecutionEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
   val positionId: Long? = null,
