@@ -174,7 +174,16 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
         Metric("Liquidity", audit.liquidityUsd?.let { "$${compact(it)}" } ?: "—")
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Metric("Market Cap / FDV", audit.marketCapUsd?.let { "$${compact(it)}" } ?: "—")
+        Metric("Market Cap / FDV", audit.marketCapUsd?.let { "${compact(it)}" } ?: "—")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Regime", audit.marketRegime ?: "Collecting")
+        Metric("P(profit)", audit.probabilityProfit?.let { "${String.format(Locale.US, "%.1f", it * 100)}%" } ?: "—")
+        Metric("P(loss)", audit.probabilityLoss?.let { "${String.format(Locale.US, "%.1f", it * 100)}%" } ?: "—")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Net EV", audit.expectedNetReturnPct?.let { "${String.format(Locale.US, "%+.2f", it)}%" } ?: "—")
+        Metric("Confidence", audit.quantConfidence?.let { "${String.format(Locale.US, "%.0f", it * 100)}%" } ?: "—")
       }
       Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         audit.reasons.forEach { reason ->
