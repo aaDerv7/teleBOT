@@ -33,6 +33,11 @@ data class AnalystAuditRecord(
   val momentumPct: Double? = null,
   val volatilityPct: Double? = null,
   val liquidityChangePct: Double? = null,
+  val marketRegime: String? = null,
+  val probabilityProfit: Double? = null,
+  val probabilityLoss: Double? = null,
+  val expectedNetReturnPct: Double? = null,
+  val quantConfidence: Double? = null,
   val checkedAtMillis: Long = System.currentTimeMillis()
 )
 
