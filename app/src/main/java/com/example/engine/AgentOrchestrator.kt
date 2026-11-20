@@ -430,17 +430,27 @@ class AgentOrchestrator(
       )
     })
     val closedHistory = repository.getClosedPositionsOnce(isPaper = !config.isLiveMode)
-    val wins = closedHistory.filter { it.pnlPct > 0.0 }
-    val losses = closedHistory.filter { it.pnlPct < 0.0 }
-    val breakeven = closedHistory.size - wins.size - losses.size
+    val priorPredictions = repository.getRecentPredictions(500).filter {
+      it.outcomeNetReturnPct != null && it.mode == if (config.isLiveMode) "LIVE" else "PAPER"
+    }
+    val regimeOutcomes = priorPredictions.filter { it.marketRegime == features.regime.name }
+      .mapNotNull { it.outcomeNetReturnPct }
+    // Prefer same-regime resolved forecasts when support exists; otherwise fall back to the full mode history.
+    val learningReturns = if (regimeOutcomes.size >= 5) regimeOutcomes else closedHistory.map { it.pnlPct }
+    val wins = learningReturns.filter { it > 0.0 }
+    val losses = learningReturns.filter { it < 0.0 }
+    val breakeven = learningReturns.size - wins.size - losses.size
     val probability = ProbabilityEngine.estimate(
       wins = wins.size,
       losses = losses.size,
       other = breakeven,
-      averageWinPct = wins.map { it.pnlPct }.average().takeIf { it.isFinite() } ?: 0.0,
-      averageLossPct = losses.map { kotlin.math.abs(it.pnlPct) }.average().takeIf { it.isFinite() } ?: 0.0,
+      averageWinPct = wins.average().takeIf { it.isFinite() } ?: 0.0,
+      averageLossPct = losses.map { kotlin.math.abs(it) }.average().takeIf { it.isFinite() } ?: 0.0,
       roundTripCostPct = 0.0
     )
+    val baselineBacktest = StrategyTournament.rank(listOf(
+      StrategyResult("BASELINE_CURRENT", closedHistory.map { it.pnlPct })
+    )).firstOrNull()
     val predictionId = java.util.UUID.randomUUID().toString()
     repository.recordPrediction(TradePredictionEntity(
       predictionId = predictionId,
@@ -456,12 +466,11 @@ class AgentOrchestrator(
       confidence = probability.confidence,
       expectedNetReturnPct = probability.expectedNetReturnPct
     ))
-    val priorPredictions = repository.getRecentPredictions(500).filter { it.outcomeNetReturnPct != null }
     val calibration = ProbabilityEngine.calibrate(priorPredictions.map {
       it.probabilityProfit to (it.outcomeNetReturnPct!! > 0.0)
     })
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • calibration n=${calibration.sampleCount} Brier=${String.format(Locale.US, "%.3f", calibration.brierScore)}",
+      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • calibration n=${calibration.sampleCount} Brier=${String.format(Locale.US, "%.3f", calibration.brierScore)} • backtest n=${baselineBacktest?.trades ?: 0} PF=${baselineBacktest?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "n/a"}",
       candidate.contractAddress)
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
