@@ -394,9 +394,11 @@ class AgentOrchestrator(
   ) {
     val isPaper = !config.isLiveMode
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
-    if (active.size >= config.maxConcurrentPositions) {
+    val balanceForCapacity = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
+    val effectiveMaxPositions = calculateMaxConcurrentPositions(balanceForCapacity, config)
+    if (effectiveMaxPositions <= 0 || active.size >= effectiveMaxPositions) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "Skipped ${report.symbol}: max concurrent positions (${active.size}/${config.maxConcurrentPositions}) reached", report.mint)
+        "Skipped ${report.symbol}: active positions ${active.size}/${effectiveMaxPositions} (balance-aware capacity; ceiling ${config.maxConcurrentPositions})", report.mint)
       return
     }
 
@@ -576,6 +578,50 @@ class AgentOrchestrator(
     }
   }
 
+  private fun calculateMaxConcurrentPositions(walletBalanceSol: Double, config: AgentConfig): Int {
+    val ceiling = config.maxConcurrentPositions.coerceIn(1, 20)
+    if (!config.autoMaxPositionsEnabled) return ceiling
+    val spendable = (walletBalanceSol - config.walletReserveSol.coerceAtLeast(0.0)).coerceAtLeast(0.0)
+    if (spendable < 0.01) return 0
+    // Reserve roughly 20% of spendable funds per concurrent slot, plus estimated round-trip fees.
+    // The configured global value remains a hard ceiling, never a target to exceed.
+    val targetPrincipalPerSlot = minOf(config.maxTradeSizeSol.coerceAtLeast(0.01), spendable * 0.20)
+    val slotBudget = targetPrincipalPerSlot + estimatedSideFeeSol(config) * 2.0
+    if (slotBudget <= 0.0) return 0
+    return (spendable / slotBudget).toInt().coerceIn(0, ceiling)
+  }
+
+  private fun capEntryByEstimatedPriceImpact(
+    report: AnalystAuditRecord,
+    requestedSizeSol: Double,
+    config: AgentConfig
+  ): Double {
+    val liquidityUsd = report.liquidityUsd ?: return 0.0
+    if (liquidityUsd <= 0.0 || config.solPriceUsd <= 0.0) return 0.0
+    val maxImpact = config.maxPriceImpactPct.coerceIn(0.5, 20.0) / 100.0
+    // Approximate a balanced constant-product pool: one-sided reserve ~= half of TVL.
+    val oneSideReserveUsd = liquidityUsd / 2.0
+    val maxOrderUsd = oneSideReserveUsd * maxImpact / (1.0 - maxImpact)
+    val maxOrderSol = maxOrderUsd / config.solPriceUsd
+    val capped = minOf(requestedSizeSol, maxOrderSol)
+    val estimatedImpact = ((requestedSizeSol * config.solPriceUsd) /
+      (oneSideReserveUsd + requestedSizeSol * config.solPriceUsd)) * 100.0
+    if (capped + 1e-9 < requestedSizeSol) {
+      repository.addLog(
+        AgentType.SNIPER, LogLevel.WARN,
+        "PRICE IMPACT SIZE REDUCED • est. ${String.format(Locale.US, "%.2f", estimatedImpact)}% > ${String.format(Locale.US, "%.2f", config.maxPriceImpactPct)}% • ${String.format(Locale.US, "%.4f", requestedSizeSol)} → ${String.format(Locale.US, "%.4f", capped)} SOL",
+        report.mint
+      )
+    } else {
+      repository.addLog(
+        AgentType.SNIPER, LogLevel.INFO,
+        "PRICE IMPACT CHECK PASS • estimated ${String.format(Locale.US, "%.2f", estimatedImpact)}% (limit ${String.format(Locale.US, "%.2f", config.maxPriceImpactPct)}%)",
+        report.mint
+      )
+    }
+    return capped
+  }
+
   private suspend fun passesFeeBurdenCheck(
     report: AnalystAuditRecord,
     entrySizeSol: Double,
@@ -628,7 +674,13 @@ class AgentOrchestrator(
           "AUTO SIZE BLOCKED • risk/liquidity/wallet limits produce entry below 0.01 SOL", report.mint)
         return null
       }
-      return sized
+      val impactCapped = capEntryByEstimatedPriceImpact(report, sized, config)
+      if (impactCapped < 0.01) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "AUTO SIZE BLOCKED • price-impact limit leaves entry below 0.01 SOL", report.mint)
+        return null
+      }
+      return impactCapped
     }
     if (config.tradeSizeSol > spendableSol) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -636,7 +688,13 @@ class AgentOrchestrator(
         report.mint)
       return null
     }
-    return config.tradeSizeSol
+    val impactCapped = capEntryByEstimatedPriceImpact(report, config.tradeSizeSol, config)
+    if (impactCapped < 0.01) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "MANUAL BUY BLOCKED • price-impact limit leaves entry below 0.01 SOL", report.mint)
+      return null
+    }
+    return impactCapped
   }
 
   private suspend fun executeLiveSell(position: PositionEntity, sellPercent: Int, reason: String, config: AgentConfig) {
