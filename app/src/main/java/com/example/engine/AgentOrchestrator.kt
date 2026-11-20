@@ -332,15 +332,6 @@ class AgentOrchestrator(
         reasons.isEmpty() -> AnalystDecision.PASS
         else -> AnalystDecision.PENDING
       }
-      // RugCheck WARN may use the automatic entry lane only when core market
-      // data and configured pool/liquidity requirements are satisfied.
-      val warnAutoEntryEligible = rug.riskLevel.equals("Warn", true) &&
-        !hardFailure &&
-        liquidity >= config.minLiquidityUsd &&
-        marketCap > 0.0 &&
-        (config.targetPool == TargetPool.ALL ||
-          (config.targetPool == TargetPool.RAYDIUM && jupiter.pool.equals("Raydium", true)) ||
-          (config.targetPool == TargetPool.PUMPSWAP && jupiter.pool.equals("PumpSwap", true)))
     }
 
     val audit = AnalystAuditRecord(
@@ -369,17 +360,21 @@ class AgentOrchestrator(
       AnalystDecision.PENDING -> {
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
           "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
-        if (rug?.riskLevel.equals("Warn", true) &&
+        val warnAutoEntry = rug?.riskLevel.equals("Warn", true) &&
           liquidity >= config.minLiquidityUsd &&
           marketCap > 0.0 &&
           !reasons.any { it.contains("active", true) || it.contains(" > ") ||
             it.contains("Danger", true) || it.startsWith("Target pool mismatch") } &&
           (config.targetPool == TargetPool.ALL ||
             (config.targetPool == TargetPool.RAYDIUM && jupiter.pool.equals("Raydium", true)) ||
-            (config.targetPool == TargetPool.PUMPSWAP && jupiter.pool.equals("PumpSwap", true)))) {
+            (config.targetPool == TargetPool.PUMPSWAP && jupiter.pool.equals("PumpSwap", true)))
+        if (warnAutoEntry) {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
             "RUGCHECK WARN AUTO-ENTRY • ${audit.symbol} • guarded entry lane", audit.mint)
           triggerSniper(audit, audit.pool, config)
+        } else {
+          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+            "MANUAL REVIEW REQUIRED • ${audit.symbol} • Analyst PENDING", audit.mint)
         }
       }
       AnalystDecision.SKIPPED -> Unit
