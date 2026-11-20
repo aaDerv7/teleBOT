@@ -49,6 +49,7 @@ data class AgentConfig(
   // Mode & Engine
   val isLiveMode: Boolean = false,
   val engineEnabled: Boolean = false,
+  val fullAutoModeEnabled: Boolean = false,
   val solPriceUsd: Double = 144.78,
 
   // Agent automation modes
