@@ -17,7 +17,12 @@ data class LightningTradeResult(val signature: String? = null, val error: String
 
 data class SolanaWalletSettlement(
   val walletDeltaSol: Double,
-  val networkFeeSol: Double
+  val networkFeeSol: Double,
+  val tokenAmountDelta: Double? = null,
+  val effectivePriceSolPerToken: Double? = null,
+  val slot: Long? = null,
+  val blockTime: Long? = null,
+  val parseStatus: String = "WALLET_ONLY"
 )
 
 class PumpPortalLightningClient {
@@ -57,7 +62,7 @@ class PumpPortalLightningClient {
     }
     false
   }
-  suspend fun getWalletSettlement(signature: String, walletAddress: String): SolanaWalletSettlement? = withContext(Dispatchers.IO) {
+  suspend fun getWalletSettlement(signature: String, walletAddress: String, mint: String? = null): SolanaWalletSettlement? = withContext(Dispatchers.IO) {
     val config = JSONObject()
       .put("encoding", "jsonParsed")
       .put("commitment", "confirmed")
@@ -67,6 +72,16 @@ class PumpPortalLightningClient {
       http.newCall(request).execute().use { response ->
         if (!response.isSuccessful) return@withContext null
         val root = JSONObject(response.body?.string().orEmpty())
+        val parsed = if (!mint.isNullOrBlank()) SolanaTransactionParser.parse(root, walletAddress, mint) else null
+        if (parsed != null) return@withContext SolanaWalletSettlement(
+          walletDeltaSol = parsed.walletDeltaSol,
+          networkFeeSol = parsed.networkFeeSol,
+          tokenAmountDelta = parsed.tokenAmountDelta,
+          effectivePriceSolPerToken = parsed.effectivePriceSolPerToken,
+          slot = parsed.slot,
+          blockTime = parsed.blockTime,
+          parseStatus = if (parsed.tokenAmountDelta != null) "PARSED" else "TOKEN_DELTA_UNAVAILABLE"
+        )
         val tx = root.optJSONObject("result") ?: return@withContext null
         val meta = tx.optJSONObject("meta") ?: return@withContext null
         if (meta.opt("err") != null && meta.opt("err") != JSONObject.NULL) return@withContext null
