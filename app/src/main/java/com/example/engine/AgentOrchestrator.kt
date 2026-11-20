@@ -1038,18 +1038,20 @@ class AgentOrchestrator(
     reason: String,
     config: AgentConfig
   ) {
-    // Paper mode mirrors the estimated round-trip cost. Live mode passes the actual
-    // wallet SOL delta from the confirmed transaction above.
-    val paperNetPnlSol = if (position.isPaper) {
+    // Paper settlement is calculated once and reused by both the position ledger
+    // and execution event, so the SELL fee cannot diverge or be deducted twice.
+    val paperSettlement = if (position.isPaper) {
       val fraction = sellFraction.coerceIn(0.05, 1.0)
-      val netProceeds = (position.currentValueSol * fraction - estimatedSideFeeSol(config, position.currentValueSol * fraction)).coerceAtLeast(0.0)
-      netProceeds - position.investedSol * fraction
-    } else exitPnlSol
-    val finalPnlPct = if (position.isPaper) {
-      val basis = position.investedSol * sellFraction.coerceIn(0.05, 1.0)
-      if (basis > 0.0) paperNetPnlSol / basis * 100.0 else -100.0
-    } else exitPnlPct
-    val finalPnlSol = if (position.isPaper) paperNetPnlSol else exitPnlSol
+      val grossProceeds = position.currentValueSol * fraction
+      PaperExecutionMath.settleSell(
+        currentValueSol = position.currentValueSol,
+        investedCostBasisSol = position.investedSol,
+        sellFraction = fraction,
+        estimatedFeeSol = estimatedSideFeeSol(config, grossProceeds)
+      )
+    } else null
+    val finalPnlPct = paperSettlement?.netPnlPct ?: exitPnlPct
+    val finalPnlSol = paperSettlement?.netPnlSol ?: exitPnlSol
     val closed = repository.closePosition(
       positionId = position.id,
       exitPnlPct = finalPnlPct,
@@ -1059,14 +1061,13 @@ class AgentOrchestrator(
       solPriceUsd = config.solPriceUsd
     ) ?: return
 
-    if (position.isPaper) {
+    paperSettlement?.let { settlement ->
       repository.recordExecution(TradeExecutionEntity(
         positionId = position.id, contractAddress = position.contractAddress, symbol = position.symbol,
         side = "SELL", mode = "PAPER", pool = position.pool, status = "SIMULATED",
-        requestedAmountSol = position.principalSol * sellFraction.coerceIn(0.05, 1.0),
-        walletDeltaSol = (position.currentValueSol * sellFraction.coerceIn(0.05, 1.0) -
-          estimatedSideFeeSol(config, position.currentValueSol * sellFraction.coerceIn(0.05, 1.0))),
-        networkFeeSol = estimatedSideFeeSol(config, position.currentValueSol * sellFraction.coerceIn(0.05, 1.0)),
+        requestedAmountSol = position.principalSol * settlement.sellFraction,
+        walletDeltaSol = settlement.netProceedsSol,
+        networkFeeSol = settlement.estimatedFeeSol,
         requestedSlippagePct = config.slippagePct,
         notes = "Paper exit estimate; no on-chain transaction or actual slippage."
       ))
