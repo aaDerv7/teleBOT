@@ -451,6 +451,11 @@ private fun ClosedPositionRow(
               ForensicMetric("Requested amount", String.format(Locale.US, "%.8f SOL", event.requestedAmountSol))
               event.walletDeltaSol?.let { ForensicMetric("Wallet delta", String.format(Locale.US, "%+.8f SOL", it)) }
               event.networkFeeSol?.let { ForensicMetric(if (event.mode == "PAPER") "Estimated fee" else "Network fee", String.format(Locale.US, "%.8f SOL", it)) }
+              event.tokenAmountDelta?.let { ForensicMetric("Token quantity delta", String.format(Locale.US, "%+.9f", it)) }
+              event.effectivePriceSolPerToken?.let { ForensicMetric("Effective wallet price", String.format(Locale.US, "%.12f SOL/token", it)) }
+              event.parsedSlot?.let { ForensicMetric("Solana slot", it.toString()) }
+              event.parsedBlockTime?.let { ForensicMetric("Block time", timeFormatter.format(Date(it * 1000L))) }
+              event.parseStatus?.let { ForensicMetric("Swap parse", it) }
               ForensicMetric("Requested slippage", String.format(Locale.US, "%.2f%%", event.requestedSlippagePct))
               event.liquiditySnapshotUsd?.let { ForensicMetric("Liquidity snapshot", "$" + formatCompactNumber(it)) }
               event.transactionSignature?.let { sig -> Text("TX: $sig", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
@@ -458,7 +463,7 @@ private fun ClosedPositionRow(
             }
           }
         }
-        Text("Actual token quantity, execution price and realized price impact still require swap-level transaction parsing. Requested slippage is not realized slippage.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("Parsed token deltas and effective wallet price are derived from confirmed transaction balances. Effective wallet price includes all SOL changes to the wallet in that transaction; it is not a pure pool quote. Requested slippage is not realized price impact.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
         Text("AGENT TRACE • ${relatedLogs.size} MATCHED EVENTS IN RECENT LOG WINDOW", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
         if (relatedLogs.isEmpty()) {
