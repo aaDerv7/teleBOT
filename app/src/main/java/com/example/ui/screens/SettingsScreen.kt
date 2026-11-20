@@ -244,7 +244,7 @@ fun SettingsScreen(
           Text("Sniper Auto is an execution preference; Analyst PASS routing remains active in both PAPER and LIVE modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = autoSizing, onCheckedChange = { autoSizing = it })
           Text(if (autoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, price impact and spendable wallet balance. Auto Buy selects MICRO (<$20), SMALL ($20–100) or GROWTH ($100+) from wallet balance and adapts the priority-fee ceiling." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          Text("Auto-sized entries can start at 0.001 SOL. MICRO fee ceiling: 0.0001 SOL/side; SMALL: 0.0005 SOL/side. Growth uses your configured fee. Fee and reserve checks remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Auto-sized entries can start at 0.001 SOL. MICRO fee ceiling: 0.00005 SOL/side; SMALL: 0.0001 SOL/side; GROWTH: 0.0005 SOL/side. Estimates include PumpPortal Lightning's 1% service fee plus network/priority fees. Fee and reserve checks remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Trade Size (SOL)",
