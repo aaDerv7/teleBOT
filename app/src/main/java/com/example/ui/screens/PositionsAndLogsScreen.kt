@@ -169,7 +169,7 @@ fun PositionsAndLogsScreen(
                 )
               }
               items(closedPositions, key = { "closed_${it.id}" }) { closed ->
-                ClosedPositionRow(position = closed, timeFormatter = timeFormatter)
+                ClosedPositionRow(position = closed, timeFormatter = timeFormatter, relatedLogs = logs.filter { it.contractAddress.equals(closed.contractAddress, ignoreCase = true) })
               }
             }
           }
@@ -396,45 +396,74 @@ private fun ActivePositionCard(
 @Composable
 private fun ClosedPositionRow(
   position: PositionEntity,
-  timeFormatter: SimpleDateFormat
+  timeFormatter: SimpleDateFormat,
+  relatedLogs: List<AgentLogEntity>
 ) {
+  var expanded by remember(position.id) { androidx.compose.runtime.mutableStateOf(false) }
   val isProfit = position.pnlSol >= 0.0
   val pnlColor = if (isProfit) ProfitGreen else LossRed
   TerminalCard {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 14.dp, vertical = 10.dp),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically
+    Column(
+      modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { expanded = !expanded }.padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-        TokenAvatar(imageUrl = position.tokenImageUrl, tokenName = position.tokenName ?: position.symbol, modifier = Modifier.size(30.dp))
-        Column {
-        Text(
-          text = "${position.tokenName?.takeIf { it.isNotBlank() } ?: position.symbol} • ${position.symbol} • ${position.closeReason ?: "CLOSED"}",
-          style = MaterialTheme.typography.bodyMedium,
-          fontWeight = FontWeight.SemiBold,
-          color = TextPrimary
-        )
-        val ts = position.closedAtMillis ?: position.openedAtMillis
-        Text(
-          text = "${timeFormatter.format(Date(ts))} • Entry $${formatCompactNumber(position.entryMarketCapUsd)}",
-          style = MaterialTheme.typography.bodySmall,
-          color = TextMuted
-        )
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+          TokenAvatar(imageUrl = position.tokenImageUrl, tokenName = position.tokenName ?: position.symbol, modifier = Modifier.size(30.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(text = "${position.tokenName?.takeIf { it.isNotBlank() } ?: position.symbol} • ${position.symbol} • ${position.closeReason ?: "CLOSED"}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            val ts = position.closedAtMillis ?: position.openedAtMillis
+            Text(text = "${timeFormatter.format(Date(ts))} • Entry $${formatCompactNumber(position.entryMarketCapUsd)}", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+          }
+        }
+        Column(horizontalAlignment = Alignment.End) {
+          Text(text = String.format(Locale.US, "%+.1f%%", position.pnlPct), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = pnlColor)
+          Text(text = String.format(Locale.US, "%+.6f SOL", position.pnlSol), style = MaterialTheme.typography.labelSmall, color = pnlColor)
         }
       }
-      Text(
-        text = String.format(Locale.US, "%+.1f%% (%+.3f SOL)", position.pnlPct, position.pnlSol),
-        style = MaterialTheme.typography.bodySmall,
-        fontWeight = FontWeight.SemiBold,
-        color = pnlColor
-      )
+      Text(if (expanded) "HIDE TRADE FORENSICS ▲" else "VIEW TRADE FORENSICS ▼", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
+      if (expanded) {
+        androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
+        Text("TRADE SUMMARY", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
+        ForensicMetric("Position ID", "#${position.id}")
+        ForensicMetric("Mode / Pool", "${if (position.isPaper) "PAPER" else "LIVE"} • ${position.pool}")
+        ForensicMetric("Contract", "${position.contractAddress.take(12)}…${position.contractAddress.takeLast(8)}")
+        ForensicMetric("Opened", timeFormatter.format(Date(position.openedAtMillis)))
+        ForensicMetric("Closed", position.closedAtMillis?.let { timeFormatter.format(Date(it)) } ?: "Not recorded")
+        ForensicMetric("Entry market cap", "$${formatCompactNumber(position.entryMarketCapUsd)}")
+        ForensicMetric("Last recorded market cap", "$${formatCompactNumber(position.currentMarketCapUsd)}")
+        ForensicMetric("Peak market cap", "$${formatCompactNumber(position.peakMarketCapUsd)}")
+        ForensicMetric("Invested cost basis", String.format(Locale.US, "%.8f SOL", position.investedSol))
+        ForensicMetric("Principal", String.format(Locale.US, "%.8f SOL", position.principalSol))
+        ForensicMetric("Realized net PnL", String.format(Locale.US, "%+.8f SOL", position.realizedPnlSol))
+        ForensicMetric("Close reason", position.closeReason ?: "Not recorded")
+        androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
+        Text("EXECUTION DATA", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
+        Text("Entry/exit token price, token quantity, actual slippage, actual price impact, pool liquidity snapshot, and per-leg fee breakdown are not stored in the current position record. They cannot be reconstructed reliably from market cap alone.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
+        Text("AGENT TRACE • ${relatedLogs.size} MATCHED EVENTS IN RECENT LOG WINDOW", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
+        if (relatedLogs.isEmpty()) {
+          Text("No matching agent events in the currently loaded log window. Older events may have been pruned or cleared.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        } else {
+          relatedLogs.sortedBy { it.timestampMillis }.forEach { event ->
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(text = "${timeFormatter.format(Date(event.timestampMillis))} • ${event.agentName} • ${event.level}", style = MaterialTheme.typography.labelSmall, color = when (event.level) { "ERROR" -> LossRed; "WARN" -> WarningAmber; "PASS", "EXEC" -> ProfitGreen; else -> TextMuted })
+              Text(event.message, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+            }
+          }
+        }
+      }
     }
   }
 }
 
+@Composable
+private fun ForensicMetric(label: String, value: String) {
+  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+    Text(label, style = MaterialTheme.typography.bodySmall, color = TextMuted, modifier = Modifier.weight(1f))
+    Text(value, style = MaterialTheme.typography.bodySmall, color = TextPrimary, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+  }
+}
 @Composable
 private fun MetricColumn(label: String, value: String) {
   Column {
