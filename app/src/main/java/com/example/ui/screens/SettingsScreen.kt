@@ -243,7 +243,8 @@ fun SettingsScreen(
           TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = sniperAuto, onCheckedChange = { sniperAuto = it })
           Text("Sniper Auto is an execution preference; Analyst PASS routing remains active in both PAPER and LIVE modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = autoSizing, onCheckedChange = { autoSizing = it })
-          Text(if (autoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, max order and spendable wallet balance." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text(if (autoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, price impact and spendable wallet balance. Auto Buy selects MICRO (<$20), SMALL ($20–100) or GROWTH ($100+) from wallet balance and adapts the priority-fee ceiling." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Auto-sized entries can start at 0.001 SOL. MICRO fee ceiling: 0.0001 SOL/side; SMALL: 0.0005 SOL/side. Growth uses your configured fee. Fee and reserve checks remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Trade Size (SOL)",
@@ -300,7 +301,7 @@ fun SettingsScreen(
             onValueChange = { maxExposurePerMintSol = it },
             modifier = Modifier.fillMaxWidth()
           )
-          Text("Sniper reduces each entry to the remaining allowance or blocks it if less than 0.01 SOL remains. RISK calculates combined exposure and PnL across entries.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Sniper reduces each entry to the remaining allowance or blocks it if less than 0.001 SOL remains. RISK calculates combined exposure and PnL across entries.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Slippage (%)",
@@ -465,7 +466,7 @@ fun SettingsScreen(
           OutlinedButton(
             onClick = {
               onResetPaperAccount()
-              onShowFeedback("Paper account reset to 14.85 SOL")
+              onShowFeedback("Paper account reset to $10.00 USD")
             },
             modifier = Modifier
               .fillMaxWidth()
