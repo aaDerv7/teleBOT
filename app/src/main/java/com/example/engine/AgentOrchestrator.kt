@@ -262,6 +262,10 @@ class AgentOrchestrator(
 
 
   private suspend fun beginJupiterCandidate(candidate: NewPairSignal, config: AgentConfig) {
+    val alreadyPending = synchronized(pendingJupiterCandidates) {
+      pendingJupiterCandidates.containsKey(candidate.contractAddress)
+    }
+    if (alreadyPending) return
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
       "Analyzing ${candidate.symbol} • RugCheck + Jupiter market check", candidate.contractAddress)
     val rugDeferred = scope.async {
@@ -290,7 +294,6 @@ class AgentOrchestrator(
     val candidate = pending.candidate
     val ageMs = System.currentTimeMillis() - pending.firstSeenAtMs
     if (ageMs >= PENDING_MARKET_TTL_MS) {
-      pending.rugCheck.cancel()
       val rug = runCatching { pending.rugCheck.await() }.getOrNull()
       val skipped = AnalystAuditRecord(
         mint = candidate.contractAddress,
