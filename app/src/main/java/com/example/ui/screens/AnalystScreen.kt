@@ -174,7 +174,7 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
         Metric("Liquidity", audit.liquidityUsd?.let { "$${compact(it)}" } ?: "—")
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Metric("Market Cap / FDV", audit.marketCapUsd?.let { "${compact(it)}" } ?: "—")
+        Metric("Market Cap / FDV", audit.marketCapUsd?.let { "USD ${compact(it)}" } ?: "—")
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Regime", audit.marketRegime ?: "Collecting")
