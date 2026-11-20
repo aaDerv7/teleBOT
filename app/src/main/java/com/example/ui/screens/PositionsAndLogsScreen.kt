@@ -288,54 +288,76 @@ private fun ActivePositionCard(
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          modifier = Modifier.weight(1f)
-        ) {
-          TokenAvatar(imageUrl = position.tokenImageUrl, tokenName = position.tokenName ?: position.symbol, modifier = Modifier.size(34.dp))
-          Column(modifier = Modifier.weight(1f)) {
+        TokenAvatar(
+          imageUrl = position.tokenImageUrl,
+          tokenName = position.tokenName ?: position.symbol,
+          modifier = Modifier.size(38.dp)
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Text(
             text = position.tokenName?.takeIf { it.isNotBlank() } ?: position.symbol,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = TextPrimary
+            color = TextPrimary,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
           )
-          Text(text = "${position.symbol}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-          }
-          Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = TerminalSurfaceElevated,
-            border = BorderStroke(1.dp, TerminalBorder)
-          ) {
-            Text(
-              text = position.pool,
-              style = MaterialTheme.typography.labelSmall,
-              color = TextSecondary,
-              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-          }
-          Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = if (position.isPaper) ProfitGreenMuted else Color(0x1AF59E0B)
-          ) {
-            Text(
-              text = if (position.isPaper) "PAPER" else "LIVE",
-              style = MaterialTheme.typography.labelSmall,
-              color = if (position.isPaper) ProfitGreen else WarningAmber,
-              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-          }
+          Text(
+            text = position.symbol,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
         }
-
         Text(
-          text = String.format(Locale.US, "%+.2f%% (%+.3f SOL)", position.pnlPct, position.pnlSol),
-          style = MaterialTheme.typography.bodySmall,
+          text = String.format(Locale.US, "%+.2f%%", position.pnlPct),
+          style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.Bold,
-          color = pnlColor
+          color = pnlColor,
+          maxLines = 1
+        )
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Surface(
+          shape = RoundedCornerShape(6.dp),
+          color = TerminalSurfaceElevated,
+          border = BorderStroke(1.dp, TerminalBorder)
+        ) {
+          Text(
+            text = position.pool,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+          )
+        }
+        Surface(
+          shape = RoundedCornerShape(6.dp),
+          color = if (position.isPaper) ProfitGreenMuted else Color(0x1AF59E0B)
+        ) {
+          Text(
+            text = if (position.isPaper) "PAPER" else "LIVE",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (position.isPaper) ProfitGreen else WarningAmber,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+          )
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        Text(
+          text = String.format(Locale.US, "%+.3f SOL", position.pnlSol),
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = pnlColor,
+          maxLines = 1
         )
       }
 
