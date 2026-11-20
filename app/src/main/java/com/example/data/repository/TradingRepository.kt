@@ -347,6 +347,11 @@ class TradingRepository(private val database: AppDatabase) {
     )
   }
 
+  fun observeExecutions(): Flow<List<TradeExecutionEntity>> = executionDao.observeAll()
+
+  fun observeExecutionsForPosition(positionId: Long): Flow<List<TradeExecutionEntity>> =
+    executionDao.observeByPosition(positionId)
+
   suspend fun recordExecution(execution: TradeExecutionEntity): Long = executionDao.insert(execution)
 
   suspend fun addLog(
