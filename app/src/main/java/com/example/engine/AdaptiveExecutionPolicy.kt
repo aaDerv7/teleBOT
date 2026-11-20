@@ -18,6 +18,7 @@ object AdaptiveExecutionPolicy {
     liquidityUsd: Double?,
     volatilityPct: Double = 0.0,
     urgency: Double = 0.0,
+    networkCongestion: Double = 0.0,
     maxPriorityFeeSharePct: Double = 0.20
   ): AdaptiveExecutionQuote {
     require(orderSizeSol.isFinite() && orderSizeSol >= 0.0)
@@ -31,11 +32,13 @@ object AdaptiveExecutionPolicy {
     }
     val volatilityAdjustment = (volatilityPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0)
       .times(0.35).coerceIn(0.0, 5.0)
-    val urgencyAdjustment = (urgency.takeIf { it.isFinite() } ?: 0.0).coerceIn(0.0, 1.0) * 2.0
+    val urgencyValue = (urgency.takeIf { it.isFinite() } ?: 0.0).coerceIn(0.0, 1.0)
+    val congestionValue = (networkCongestion.takeIf { it.isFinite() } ?: 0.0).coerceIn(0.0, 1.0)
+    val urgencyAdjustment = urgencyValue * 2.0
     val slippage = (baseSlip + liquidityAdjustment + volatilityAdjustment + urgencyAdjustment).coerceIn(1.0, 25.0)
 
     val basePriority = configuredPriorityFeeSol.takeIf { it.isFinite() }?.coerceAtLeast(0.000001) ?: 0.000001
-    val multiplier = 1.0 + urgency.coerceIn(0.0, 1.0) * 1.5 +
+    val multiplier = 1.0 + urgencyValue * 1.5 + congestionValue * 1.5 +
       (volatilityPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0).coerceAtMost(10.0) * 0.05
     val orderCap = orderSizeSol * maxPriorityFeeSharePct.coerceIn(0.01, 1.0) / 100.0
     val priorityFee = min(basePriority * multiplier, max(0.000001, orderCap))
