@@ -521,7 +521,9 @@ class AgentOrchestrator(
     val apiKey: String,
     val walletAddress: String,
     val entrySizeSol: Double,
-    val reservedSol: Double
+    val reservedSol: Double,
+    val slippagePct: Double,
+    val priorityFeeSol: Double
   )
 
   private suspend fun triggerSniper(
@@ -601,7 +603,11 @@ class AgentOrchestrator(
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) return
       if (!passesFeeBurdenCheck(report, entrySizeSol, config)) return
-      val buyFeeEstimateSol = estimatedSideFeeSol(config, entrySizeSol)
+      val executionQuote = AdaptiveExecutionPolicy.quote(
+        config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd
+      )
+      val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
+      val buyFeeEstimateSol = estimatedSideFeeSol(executionConfig, entrySizeSol)
       if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet cannot cover entry + estimated BUY fee", report.mint)
@@ -623,7 +629,8 @@ class AgentOrchestrator(
           positionId = opened.id, contractAddress = report.mint, symbol = report.symbol,
           side = "BUY", mode = "PAPER", pool = pool, status = "SIMULATED",
           requestedAmountSol = entrySizeSol, walletDeltaSol = -entryCostSol,
-          networkFeeSol = buyFeeEstimateSol, requestedSlippagePct = config.slippagePct,
+          networkFeeSol = buyFeeEstimateSol, requestedSlippagePct = executionQuote.slippagePct,
+          requestedPriorityFeeSol = executionQuote.priorityFeeSol,
           liquiditySnapshotUsd = report.liquidityUsd,
           notes = "Paper execution; token quantity and realized market slippage are not simulated."
         ))
@@ -672,8 +679,12 @@ class AgentOrchestrator(
           "BUY BLOCKED • remaining coin exposure is below 0.001 SOL", report.mint)
         return@withLock null
       }
-      if (!passesFeeBurdenCheck(report, entrySizeSol, config)) return@withLock null
-      val feeBufferSol = config.priorityFeeSol.coerceAtLeast(0.0) + 0.002 + entrySizeSol * 0.01
+      val executionQuote = AdaptiveExecutionPolicy.quote(
+        config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd
+      )
+      val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
+      if (!passesFeeBurdenCheck(report, entrySizeSol, executionConfig)) return@withLock null
+      val feeBufferSol = executionQuote.priorityFeeSol + 0.002 + entrySizeSol * 0.01
       if (entrySizeSol + feeBufferSol > spendableBeforeFees) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet cannot cover entry + execution fee buffer after reserve", report.mint)
@@ -682,14 +693,14 @@ class AgentOrchestrator(
       // Reserve the order AND its fee buffer before releasing the lock.
       val reservedSol = entrySizeSol + feeBufferSol
       reservedLiveEntrySol += reservedSol
-      LiveEntryAllocation(apiKey, walletAddress, entrySizeSol, reservedSol)
+      LiveEntryAllocation(apiKey, walletAddress, entrySizeSol, reservedSol, executionQuote.slippagePct, executionQuote.priorityFeeSol)
     } ?: return
 
     var releaseReservation = true
     try {
       val result = lightningClient.trade(
         allocation.apiKey, "buy", report.mint, allocation.entrySizeSol, true,
-        config.slippagePct, config.priorityFeeSol, pumpPortalPool(pool)
+        allocation.slippagePct, allocation.priorityFeeSol, pumpPortalPool(pool)
       )
       if (!result.isSuccess) {
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR,
@@ -731,7 +742,8 @@ class AgentOrchestrator(
           requestedAmountSol = allocation.entrySizeSol,
           walletDeltaSol = settlement?.walletDeltaSol,
           networkFeeSol = settlement?.networkFeeSol,
-          requestedSlippagePct = config.slippagePct,
+          requestedSlippagePct = allocation.slippagePct,
+          requestedPriorityFeeSol = allocation.priorityFeeSol,
           liquiditySnapshotUsd = report.liquidityUsd,
           transactionSignature = signature,
           notes = if (settlement == null) "Settlement unavailable; recorded cost uses estimate." else "Confirmed wallet settlement."
