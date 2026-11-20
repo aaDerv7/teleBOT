@@ -38,6 +38,20 @@ class TradingForegroundService : Service() {
 
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
+
+    fun startService(context: Context) {
+      val intent = Intent(context, TradingForegroundService::class.java).apply {
+        action = ACTION_START
+      }
+      context.startForegroundService(intent)
+    }
+
+    fun stopService(context: Context) {
+      val intent = Intent(context, TradingForegroundService::class.java).apply {
+        action = ACTION_STOP
+      }
+      context.startService(intent)
+    }
   }
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
