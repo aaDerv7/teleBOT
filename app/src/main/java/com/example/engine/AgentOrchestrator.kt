@@ -695,6 +695,7 @@ class AgentOrchestrator(
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
+        repository.attachPredictionToPosition(report.predictionId, opened.id)
         repository.recordExecution(TradeExecutionEntity(
           positionId = opened.id, contractAddress = report.mint, symbol = report.symbol,
           side = "BUY", mode = "PAPER", pool = pool, status = "SIMULATED",
