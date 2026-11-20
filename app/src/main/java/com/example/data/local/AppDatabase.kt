@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     WalletBalanceEntity::class,
     TradeExecutionEntity::class,
   ],
-  version = 5,
+  version = 6,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -70,6 +70,15 @@ abstract class AppDatabase : RoomDatabase() {
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_trade_executions_transactionSignature ON trade_executions(transactionSignature)")
       }
     }
+    private val MIGRATION_5_6 = object : Migration(5, 6) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE trade_executions ADD COLUMN tokenAmountDelta REAL")
+        db.execSQL("ALTER TABLE trade_executions ADD COLUMN effectivePriceSolPerToken REAL")
+        db.execSQL("ALTER TABLE trade_executions ADD COLUMN parsedSlot INTEGER")
+        db.execSQL("ALTER TABLE trade_executions ADD COLUMN parsedBlockTime INTEGER")
+        db.execSQL("ALTER TABLE trade_executions ADD COLUMN parseStatus TEXT")
+      }
+    }
     @Volatile private var INSTANCE: AppDatabase? = null
 
     fun getInstance(context: Context): AppDatabase {
@@ -78,7 +87,7 @@ abstract class AppDatabase : RoomDatabase() {
           context.applicationContext,
           AppDatabase::class.java,
           "solbot_terminal.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { INSTANCE = it }
       }
     }
   }
