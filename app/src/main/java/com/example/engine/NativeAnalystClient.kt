@@ -38,6 +38,7 @@ data class AnalystAuditRecord(
   val probabilityLoss: Double? = null,
   val expectedNetReturnPct: Double? = null,
   val quantConfidence: Double? = null,
+  val orderFlowAvailable: Boolean = false,
   val checkedAtMillis: Long = System.currentTimeMillis()
 )
 
