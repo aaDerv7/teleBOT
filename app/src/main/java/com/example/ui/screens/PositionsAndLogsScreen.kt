@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,7 +89,7 @@ fun PositionsAndLogsScreen(
   onShowFeedback: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
-  var selectedTab by remember { mutableIntStateOf(0) }
+  var selectedTab by rememberSaveable { mutableIntStateOf(0) }
   val clipboardManager = LocalClipboardManager.current
   val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
@@ -253,9 +254,9 @@ private fun SegmentedTabItem(
     modifier = modifier
       .clip(RoundedCornerShape(9.dp))
       .background(if (selected) TerminalSurfaceElevated else Color.Transparent)
-      .clickable(onClick = onClick)
       .testTag(tag)
-      .padding(vertical = 10.dp, horizontal = 8.dp),
+      .padding(vertical = 10.dp, horizontal = 8.dp)
+      .clickable(onClick = onClick),
     contentAlignment = Alignment.Center
   ) {
     Text(
