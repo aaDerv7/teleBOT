@@ -541,7 +541,10 @@ class AgentOrchestrator(
       reasons = reasons.ifEmpty { listOf("RugCheck Good • configured security and market checks passed") },
       tokenName = jupiter.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
       imageUrl = jupiter.imageUrl,
-      predictionId = predictionId
+      predictionId = predictionId,
+      momentumPct = features.momentumPct,
+      volatilityPct = features.volatilityPct,
+      liquidityChangePct = features.liquidityChangePct
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
@@ -668,6 +671,7 @@ class AgentOrchestrator(
       if (entrySizeSol < 0.001) return
       val executionQuote = AdaptiveExecutionPolicy.quote(
         config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd,
+        volatilityPct = report.volatilityPct ?: 0.0, urgency = 0.35,
         networkCongestion = networkCongestionEstimate()
       )
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
