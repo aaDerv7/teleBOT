@@ -37,6 +37,15 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
+      - name: Run Unit Tests
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew testDebugUnitTest --no-daemon --refresh-dependencies --no-configuration-cache
+          else
+            gradle testDebugUnitTest --no-daemon --refresh-dependencies --no-configuration-cache
+          fi
+
       - name: Build Debug APK
         run: |
           if [ -f "./gradlew" ]; then
