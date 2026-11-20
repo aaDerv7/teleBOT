@@ -442,10 +442,16 @@ class AgentOrchestrator(
     if (!config.isLiveMode) {
       val walletBalanceSol = repository.getWalletOnce(isPaper = true).solBalance.coerceAtLeast(0.0)
       val buyFeeEstimateSol = estimatedSideFeeSol(config)
-      val spendableSol = (walletBalanceSol - buyFeeEstimateSol).coerceAtLeast(0.0)
-      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableSol, false) ?: return
-      val entrySizeSol = minOf(calculatedSize, remainingMintExposure - buyFeeEstimateSol)
+      // Determine entry size from risk/liquidity/trade limits first; validate fees afterward.
+      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, walletBalanceSol, false) ?: return
+      val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.01) return
+      if (!passesFeeBurdenCheck(report, entrySizeSol, config)) return
+      if (entrySizeSol + buyFeeEstimateSol > walletBalanceSol) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "BUY BLOCKED • wallet cannot cover entry + estimated BUY fee", report.mint)
+        return
+      }
       val entryCostSol = entrySizeSol + buyFeeEstimateSol
       val entryMc = report.marketCapUsd ?: return
       val openResult = repository.openPosition(
@@ -487,18 +493,25 @@ class AgentOrchestrator(
       }
       val reserveSol = config.walletReserveSol.coerceAtLeast(0.0)
       val feeBufferSol = config.priorityFeeSol.coerceAtLeast(0.0) + 0.002
-      val spendableSol = (walletBalanceSol - reserveSol - feeBufferSol - reservedLiveEntrySol).coerceAtLeast(0.0)
-      if (spendableSol < 0.01) {
+      // Size first against balance available after wallet reserve and other pending orders.
+      val spendableBeforeFees = (walletBalanceSol - reserveSol - reservedLiveEntrySol).coerceAtLeast(0.0)
+      if (spendableBeforeFees < 0.01) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "BUY BLOCKED • wallet ${String.format(Locale.US, "%.4f", walletBalanceSol)} SOL; reserve, fees + pending entries leave < 0.01 SOL spendable",
+          "BUY BLOCKED • wallet ${String.format(Locale.US, "%.4f", walletBalanceSol)} SOL; reserve + pending entries leave < 0.01 SOL available",
           report.mint)
         return@withLock null
       }
-      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableSol, true) ?: return@withLock null
-      val entrySizeSol = minOf(calculatedSize, remainingMintExposure - estimatedSideFeeSol(config))
+      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
+      val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.01) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • remaining coin exposure is below 0.01 SOL", report.mint)
+        return@withLock null
+      }
+      if (!passesFeeBurdenCheck(report, entrySizeSol, config)) return@withLock null
+      if (entrySizeSol + feeBufferSol > spendableBeforeFees) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "BUY BLOCKED • wallet cannot cover entry + execution fee buffer after reserve", report.mint)
         return@withLock null
       }
       // Reserve the order AND its fee buffer before releasing the lock.
@@ -563,6 +576,26 @@ class AgentOrchestrator(
     }
   }
 
+  private suspend fun passesFeeBurdenCheck(
+    report: AnalystAuditRecord,
+    entrySizeSol: Double,
+    config: AgentConfig
+  ): Boolean {
+    val roundTripFeeSol = estimatedSideFeeSol(config) * 2.0
+    val feeBurdenPct = if (entrySizeSol > 0.0) roundTripFeeSol / entrySizeSol * 100.0 else Double.POSITIVE_INFINITY
+    if (!feeBurdenPct.isFinite() || feeBurdenPct > 10.0) {
+      val minimumEntrySol = roundTripFeeSol / 0.10
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "FEE CHECK BLOCKED • entry ${String.format(Locale.US, "%.4f", entrySizeSol)} SOL • round-trip fee ${String.format(Locale.US, "%.6f", roundTripFeeSol)} SOL (${String.format(Locale.US, "%.1f", feeBurdenPct)}%) • required entry ≥ ${String.format(Locale.US, "%.4f", minimumEntrySol)} SOL",
+        report.mint)
+      return false
+    }
+    repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+      "FEE CHECK PASS • entry ${String.format(Locale.US, "%.4f", entrySizeSol)} SOL • estimated round-trip ${String.format(Locale.US, "%.6f", roundTripFeeSol)} SOL (${String.format(Locale.US, "%.1f", feeBurdenPct)}%)",
+      report.mint)
+    return true
+  }
+
   // Paper/AutoSizing estimate: configured priority fee plus a small base network-fee estimate.
   // The 0.002 SOL Live execution buffer is reserved liquidity, not booked as a fee.
   // Live PnL uses the confirmed wallet delta, which captures the actual transaction outflow/inflow.
@@ -585,22 +618,14 @@ class AgentOrchestrator(
     if (config.autoSizingEnabled) {
       val riskBudgetSol = walletBalanceSol * (config.riskPerTradePct / 100.0)
       val stopFraction = (config.stopLossPct / 100.0).coerceIn(0.01, 1.0)
-      val roundTripFeeBudgetSol = estimatedSideFeeSol(config) * 2.0
-      // Fee cost is part of the trade risk budget, not extra invisible loss.
-      val riskAfterFeesSol = (riskBudgetSol - roundTripFeeBudgetSol).coerceAtLeast(0.0)
-      val riskLimited = riskAfterFeesSol / stopFraction
+      // Risk budget controls price-movement exposure. Fees are checked after sizing.
+      val riskLimited = riskBudgetSol / stopFraction
       val liquiditySol = (report.liquidityUsd ?: 0.0) / config.solPriceUsd.coerceAtLeast(1.0)
       val liquidityLimited = liquiditySol * (config.liquidityUsageCapPct / 100.0)
       val sized = minOf(config.maxTradeSizeSol, riskLimited, liquidityLimited, spendableSol)
-      val feeBurdenPct = if (sized > 0.0) roundTripFeeBudgetSol / sized * 100.0 else Double.POSITIVE_INFINITY
       if (!sized.isFinite() || sized < 0.01) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "AUTO SIZE BLOCKED • risk budget is consumed by estimated round-trip fees / limits", report.mint)
-        return null
-      }
-      if (feeBurdenPct > 10.0) {
-        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "AUTO SIZE BLOCKED • estimated round-trip fees are ${String.format(Locale.US, "%.1f", feeBurdenPct)}% of entry (max 10%)", report.mint)
+          "AUTO SIZE BLOCKED • risk/liquidity/wallet limits produce entry below 0.01 SOL", report.mint)
         return null
       }
       return sized
