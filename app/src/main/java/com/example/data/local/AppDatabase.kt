@@ -12,7 +12,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     PositionEntity::class,
     PortfolioSnapshotEntity::class,
     AgentLogEntity::class,
-    WalletBalanceEntity::class,\n    TradeExecutionEntity::class,
+    WalletBalanceEntity::class,
+    TradeExecutionEntity::class,
   ],
   version = 4,
   exportSchema = false
@@ -21,7 +22,8 @@ abstract class AppDatabase : RoomDatabase() {
   abstract fun positionDao(): PositionDao
   abstract fun portfolioSnapshotDao(): PortfolioSnapshotDao
   abstract fun agentLogDao(): AgentLogDao
-  abstract fun walletBalanceDao(): WalletBalanceDao\n  abstract fun tradeExecutionDao(): TradeExecutionDao
+  abstract fun walletBalanceDao(): WalletBalanceDao
+  abstract fun tradeExecutionDao(): TradeExecutionDao
 
   companion object {
     private val MIGRATION_1_2 = object : Migration(1, 2) {
