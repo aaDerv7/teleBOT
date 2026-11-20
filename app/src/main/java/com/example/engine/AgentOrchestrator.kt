@@ -410,6 +410,39 @@ class AgentOrchestrator(
     rug: RugCheckData?,
     jupiter: JupiterMarketData
   ) {
+    repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+      mint = candidate.contractAddress,
+      priceUsd = jupiter.priceUsd,
+      marketCapUsd = jupiter.marketCapUsd,
+      liquidityUsd = jupiter.liquidityUsd
+    ))
+    val history = repository.getMarketTicks(candidate.contractAddress)
+    val features = MarketIntelligenceEngine.analyze(history.map {
+      MarketTick(
+        timestampMillis = it.timestampMillis,
+        price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+        liquidityUsd = it.liquidityUsd,
+        buyVolumeUsd = it.buyVolumeUsd,
+        sellVolumeUsd = it.sellVolumeUsd,
+        buyCount = it.buyCount,
+        sellCount = it.sellCount
+      )
+    })
+    val closedHistory = repository.getClosedPositionsOnce(isPaper = !config.isLiveMode)
+    val wins = closedHistory.filter { it.pnlPct > 0.0 }
+    val losses = closedHistory.filter { it.pnlPct < 0.0 }
+    val breakeven = closedHistory.size - wins.size - losses.size
+    val probability = ProbabilityEngine.estimate(
+      wins = wins.size,
+      losses = losses.size,
+      other = breakeven,
+      averageWinPct = wins.map { it.pnlPct }.average().takeIf { it.isFinite() } ?: 0.0,
+      averageLossPct = losses.map { kotlin.math.abs(it.pnlPct) }.average().takeIf { it.isFinite() } ?: 0.0,
+      roundTripCostPct = 0.0
+    )
+    repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • historical net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}%",
+      candidate.contractAddress)
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
     val symbol = jupiter.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
@@ -988,7 +1021,32 @@ class AgentOrchestrator(
     if (activePositions.isEmpty()) return
     for (position in activePositions) {
       val market = nativeAnalyst.fetchJupiterMarket(position.contractAddress, position.pool) ?: continue
-      if (market.marketCapUsd > 0.0) evaluateRiskOnMarketUpdate(position, market.marketCapUsd, config)
+      if (market.marketCapUsd > 0.0) {
+        repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+          mint = position.contractAddress,
+          priceUsd = market.priceUsd,
+          marketCapUsd = market.marketCapUsd,
+          liquidityUsd = market.liquidityUsd
+        ))
+        val history = repository.getMarketTicks(position.contractAddress)
+        val features = MarketIntelligenceEngine.analyze(history.map {
+          MarketTick(
+            timestampMillis = it.timestampMillis,
+            price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+            liquidityUsd = it.liquidityUsd,
+            buyVolumeUsd = it.buyVolumeUsd,
+            sellVolumeUsd = it.sellVolumeUsd,
+            buyCount = it.buyCount,
+            sellCount = it.sellCount
+          )
+        })
+        if (features.sampleCount >= 4) {
+          repository.addLog(AgentType.RISK, LogLevel.INFO,
+            "MARKET REGIME ${position.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • volatility ${String.format(Locale.US, "%.2f", features.volatilityPct)}% • liquidity ${String.format(Locale.US, "%.1f", features.liquidityChangePct)}%",
+            position.contractAddress)
+        }
+        evaluateRiskOnMarketUpdate(position, market.marketCapUsd, config)
+      }
       delay(250L)
     }
   }
