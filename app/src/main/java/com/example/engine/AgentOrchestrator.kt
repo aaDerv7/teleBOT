@@ -1000,9 +1000,10 @@ class AgentOrchestrator(
       }
       val percent = sellPercent.coerceIn(1, 100)
       val urgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true)) 1.0 else 0.65
+      val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
       val executionQuote = AdaptiveExecutionPolicy.quote(
         config.slippagePct, config.priorityFeeSol, position.principalSol * percent / 100.0,
-        liquidityUsd = null, volatilityPct = kotlin.math.abs(position.pnlPct) * 0.05,
+        liquidityUsd = sellLiquidityUsd, volatilityPct = sellFeatures.volatilityPct,
         urgency = urgency, networkCongestion = networkCongestionEstimate()
       )
       val submissionStartedAt = System.currentTimeMillis()
@@ -1049,6 +1050,22 @@ class AgentOrchestrator(
     } finally {
       pendingLiveSells.remove(position.id)
     }
+  }
+
+  private suspend fun marketContextForMint(mint: String): Pair<MarketFeatures, Double?> {
+    val history = repository.getMarketTicks(mint)
+    val features = MarketIntelligenceEngine.analyze(history.map {
+      MarketTick(
+        timestampMillis = it.timestampMillis,
+        price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+        liquidityUsd = it.liquidityUsd,
+        buyVolumeUsd = it.buyVolumeUsd,
+        sellVolumeUsd = it.sellVolumeUsd,
+        buyCount = it.buyCount,
+        sellCount = it.sellCount
+      )
+    })
+    return features to history.lastOrNull()?.liquidityUsd
   }
 
   private fun networkCongestionEstimate(): Double =
@@ -1167,9 +1184,10 @@ class AgentOrchestrator(
     // and execution event, so the SELL fee cannot diverge or be deducted twice.
     val fractionForPolicy = sellFraction.coerceIn(0.05, 1.0)
     val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true)) 1.0 else 0.65
+    val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
     val executionQuote = AdaptiveExecutionPolicy.quote(
       config.slippagePct, config.priorityFeeSol, position.principalSol * fractionForPolicy,
-      liquidityUsd = null, volatilityPct = kotlin.math.abs(position.pnlPct) * 0.05,
+      liquidityUsd = sellLiquidityUsd, volatilityPct = sellFeatures.volatilityPct,
       urgency = sellUrgency, networkCongestion = networkCongestionEstimate()
     )
     val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
