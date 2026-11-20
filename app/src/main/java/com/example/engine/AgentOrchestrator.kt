@@ -544,7 +544,12 @@ class AgentOrchestrator(
       predictionId = predictionId,
       momentumPct = features.momentumPct,
       volatilityPct = features.volatilityPct,
-      liquidityChangePct = features.liquidityChangePct
+      liquidityChangePct = features.liquidityChangePct,
+      marketRegime = features.regime.name,
+      probabilityProfit = probability.probabilityProfit,
+      probabilityLoss = probability.probabilityLoss,
+      expectedNetReturnPct = probability.expectedNetReturnPct,
+      quantConfidence = probability.confidence
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
