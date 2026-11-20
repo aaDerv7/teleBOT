@@ -73,8 +73,8 @@ class SettingsPreferencesRepository(private val context: Context) {
   }
 
   val agentConfigFlow: Flow<AgentConfig> = context.dataStore.data.map { prefs ->
-    val poolStr = prefs[Keys.TARGET_POOL] ?: TargetPool.ALL.name
-    val pool = runCatching { TargetPool.valueOf(poolStr) }.getOrDefault(TargetPool.ALL)
+    val poolStr = prefs[Keys.TARGET_POOL] ?: TargetPool.PUMPSWAP.name
+    val pool = runCatching { TargetPool.valueOf(poolStr) }.getOrDefault(TargetPool.PUMPSWAP)
     AgentConfig(
       scoutAutoEnabled = prefs[Keys.SCOUT_AUTO_ENABLED] ?: true,
       analystAutoEnabled = prefs[Keys.ANALYST_AUTO_ENABLED] ?: true,
