@@ -313,8 +313,9 @@ class AgentOrchestrator(
           if (!matchesTarget) reasons += "Target pool mismatch: $resolvedPool != ${config.targetPool.label}"
         }
       }
+      // Liquidity only needs to be present at Analyst stage. Sniper sizes first,
+      // then validates this pool against the actual order size and exit estimate.
       if (liquidity <= 0.0) reasons += "Liquidity data unavailable"
-      else if (liquidity < config.minLiquidityUsd) reasons += "Liquidity $${formatCompact(liquidity)} < min $${formatCompact(config.minLiquidityUsd)}"
       if (marketCap <= 0.0) reasons += "Market cap / FDV unavailable"
       else if (marketCap > config.maxMarketCapUsd) reasons += "Market cap $${formatCompact(marketCap)} > max $${formatCompact(config.maxMarketCapUsd)}"
 
@@ -353,7 +354,7 @@ class AgentOrchestrator(
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
           "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
         val warnAutoEntry = rug?.riskLevel.equals("Warn", true) &&
-          liquidity >= config.minLiquidityUsd &&
+          liquidity > 0.0 &&
           marketCap > 0.0 &&
           !reasons.any { it.contains("active", true) || it.contains(" > ") ||
             it.contains("Danger", true) || it.startsWith("Target pool mismatch") } &&
@@ -625,25 +626,37 @@ class AgentOrchestrator(
     config: AgentConfig
   ): Double {
     val liquidityUsd = report.liquidityUsd ?: return 0.0
-    if (liquidityUsd <= 0.0 || config.solPriceUsd <= 0.0) return 0.0
-    val maxImpact = config.maxPriceImpactPct.coerceIn(0.5, 20.0) / 100.0
-    // Approximate a balanced constant-product pool: one-sided reserve ~= half of TVL.
+    if (liquidityUsd <= 0.0 || config.solPriceUsd <= 0.0 || requestedSizeSol <= 0.0) return 0.0
+
+    // Run only after Sniper has calculated a wallet/risk-based order size.
+    // For a balanced constant-product pool, each side's reserve is approximated as TVL / 2.
     val oneSideReserveUsd = liquidityUsd / 2.0
-    val maxOrderUsd = oneSideReserveUsd * maxImpact / (1.0 - maxImpact)
-    val maxOrderSol = maxOrderUsd / config.solPriceUsd
-    val capped = minOf(requestedSizeSol, maxOrderSol)
-    val estimatedImpact = ((requestedSizeSol * config.solPriceUsd) /
+    val maxImpact = config.maxPriceImpactPct.coerceIn(0.5, 20.0) / 100.0
+    val impactLimitedUsd = oneSideReserveUsd * maxImpact / (1.0 - maxImpact)
+    // Apply the liquidity-usage cap to the calculated order, not the wallet balance.
+    val usageLimitedUsd = liquidityUsd * (config.liquidityUsageCapPct.coerceIn(0.1, 20.0) / 100.0)
+    val allowedOrderUsd = minOf(impactLimitedUsd, usageLimitedUsd)
+    val allowedOrderSol = allowedOrderUsd / config.solPriceUsd
+    val capped = minOf(requestedSizeSol, allowedOrderSol)
+
+    // Approximate both entry and similarly-sized exit legs. A live pool quote remains the final authority.
+    val cappedNotionalUsd = capped * config.solPriceUsd
+    val entryImpactPct = (cappedNotionalUsd / (oneSideReserveUsd + cappedNotionalUsd)) * 100.0
+    val exitImpactPct = entryImpactPct
+    val requestedImpactPct = ((requestedSizeSol * config.solPriceUsd) /
       (oneSideReserveUsd + requestedSizeSol * config.solPriceUsd)) * 100.0
+
     if (capped + 1e-9 < requestedSizeSol) {
       repository.addLog(
         AgentType.SNIPER, LogLevel.WARN,
-        "PRICE IMPACT SIZE REDUCED • est. ${String.format(Locale.US, "%.2f", estimatedImpact)}% > ${String.format(Locale.US, "%.2f", config.maxPriceImpactPct)}% • ${String.format(Locale.US, "%.4f", requestedSizeSol)} → ${String.format(Locale.US, "%.4f", capped)} SOL",
+        "LIQUIDITY SIZE REDUCED • requested ${String.format(Locale.US, "%.4f", requestedSizeSol)} SOL • estimated impact ${String.format(Locale.US, "%.2f", requestedImpactPct)}% • allowed ${String.format(Locale.US, "%.4f", capped)} SOL",
         report.mint
       )
-    } else {
+    }
+    if (capped >= 0.001) {
       repository.addLog(
         AgentType.SNIPER, LogLevel.INFO,
-        "PRICE IMPACT CHECK PASS • estimated ${String.format(Locale.US, "%.2f", estimatedImpact)}% (limit ${String.format(Locale.US, "%.2f", config.maxPriceImpactPct)}%)",
+        "LIQUIDITY VALIDATION PASS • entry est. ${String.format(Locale.US, "%.2f", entryImpactPct)}% • exit est. ${String.format(Locale.US, "%.2f", exitImpactPct)}% • pool $ ${formatCompact(liquidityUsd)}",
         report.mint
       )
     }
@@ -695,12 +708,10 @@ class AgentOrchestrator(
       val stopFraction = (config.stopLossPct / 100.0).coerceIn(0.01, 1.0)
       // Risk budget controls price-movement exposure. Fees are checked after sizing.
       val riskLimited = riskBudgetSol / stopFraction
-      val liquiditySol = (report.liquidityUsd ?: 0.0) / config.solPriceUsd.coerceAtLeast(1.0)
-      val liquidityLimited = liquiditySol * (config.liquidityUsageCapPct / 100.0)
-      val sized = minOf(config.maxTradeSizeSol, riskLimited, liquidityLimited, spendableSol)
+      val sized = minOf(config.maxTradeSizeSol, riskLimited, spendableSol)
       if (!sized.isFinite() || sized < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "AUTO SIZE BLOCKED • risk/liquidity/wallet limits produce entry below 0.001 SOL", report.mint)
+          "AUTO SIZE BLOCKED • risk/wallet limits produce entry below 0.001 SOL", report.mint)
         return null
       }
       val impactCapped = capEntryByEstimatedPriceImpact(report, sized, config)
@@ -718,9 +729,9 @@ class AgentOrchestrator(
       return null
     }
     val impactCapped = capEntryByEstimatedPriceImpact(report, config.tradeSizeSol, config)
-    if (impactCapped < 0.01) {
+    if (impactCapped < 0.001) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "MANUAL BUY BLOCKED • price-impact limit leaves entry below 0.001 SOL", report.mint)
+        "MANUAL BUY BLOCKED • liquidity/price-impact limit leaves entry below 0.001 SOL", report.mint)
       return null
     }
     return impactCapped
