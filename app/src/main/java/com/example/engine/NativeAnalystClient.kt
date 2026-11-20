@@ -187,11 +187,8 @@ class NativeAnalystClient {
       }.getOrNull()
     }
 
-    // A migration can reach Scout just before Jupiter indexes its market snapshot.
-    // Retry exactly once after the same 2.1s keyless-safe interval; never poll endlessly.
-    requestOnce() ?: run {
-      delay(2_100L)
-      requestOnce()
-    }
+    // Exactly one request per scheduler turn. The orchestrator owns pending retries
+    // so fresh migrations can take priority and pending tokens use idle capacity.
+    requestOnce()
   }
 }
