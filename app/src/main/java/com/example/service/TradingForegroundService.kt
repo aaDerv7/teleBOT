@@ -31,6 +31,8 @@ class TradingForegroundService : Service() {
   companion object {
     private const val CHANNEL_ID = "solbot_trading_engine"
     private const val NOTIFICATION_ID = 1001
+    private const val AGENT_CHANNEL_ID = "solbot_agent_events"
+    private const val AGENT_NOTIFICATION_GROUP = "solbot_agents"
     private const val ACTION_START = "com.example.action.START_ENGINE"
     private const val ACTION_STOP = "com.example.action.STOP_ENGINE"
 
@@ -54,10 +56,12 @@ class TradingForegroundService : Service() {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var statusCollectorJob: Job? = null
+  private var logCollectorJob: Job? = null
 
   override fun onCreate() {
     super.onCreate()
     createNotificationChannel()
+    createAgentNotificationChannel()
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -95,6 +99,49 @@ class TradingForegroundService : Service() {
       }
     }
 
+    logCollectorJob?.cancel()
+    logCollectorJob = serviceScope.launch {
+      var initialized = false
+      var lastSeenLogId = 0L
+      app.repository.observeLatestLogs().collect { logs ->
+        if (!initialized) {
+          lastSeenLogId = logs.maxOfOrNull { it.id } ?: 0L
+          initialized = true
+        } else {
+          val freshLogs = logs.filter { it.id > lastSeenLogId }.sortedBy { it.id }
+          freshLogs.forEach { log ->
+            val agentNumber = when (log.agentName) {
+              "SCOUT" -> 1
+              "ANALYST" -> 2
+              "SNIPER" -> 3
+              "RISK" -> 4
+              "BANK" -> 5
+              else -> null
+            } ?: return@forEach
+            val mode = if (app.preferences.agentConfigFlow.first().isLiveMode) "LIVE" else "PAPER"
+            val eventNotification = NotificationCompat.Builder(this@TradingForegroundService, AGENT_CHANNEL_ID)
+              .setSmallIcon(R.mipmap.ic_launcher)
+              .setContentTitle("$agentNumber • ${log.agentName} • $mode")
+              .setContentText(log.message)
+              .setStyle(NotificationCompat.BigTextStyle().bigText(log.message))
+              .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+              .setAutoCancel(true)
+              .setContentIntent(PendingIntent.getActivity(
+                this@TradingForegroundService,
+                2000 + (log.id % 100000).toInt(),
+                Intent(this@TradingForegroundService, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+              ))
+              .setGroup(AGENT_NOTIFICATION_GROUP)
+              .build()
+            getSystemService(NotificationManager::class.java)
+              .notify(2000 + (log.id % 100000).toInt(), eventNotification)
+          }
+          lastSeenLogId = maxOf(lastSeenLogId, logs.maxOfOrNull { it.id } ?: lastSeenLogId)
+        }
+      }
+    }
+
     return START_STICKY
   }
 
@@ -116,6 +163,7 @@ class TradingForegroundService : Service() {
   override fun onDestroy() {
     _isServiceRunning.value = false
     statusCollectorJob?.cancel()
+    logCollectorJob?.cancel()
     serviceScope.cancel()
     super.onDestroy()
   }
@@ -133,6 +181,18 @@ class TradingForegroundService : Service() {
     }
     val manager = getSystemService(NotificationManager::class.java)
     manager.createNotificationChannel(channel)
+  }
+
+  private fun createAgentNotificationChannel() {
+    val channel = NotificationChannel(
+      AGENT_CHANNEL_ID,
+      "5 Agent Activity",
+      NotificationManager.IMPORTANCE_DEFAULT
+    ).apply {
+      description = "SCOUT, ANALYST, SNIPER, RISK, and BANK trading events"
+      setShowBadge(true)
+    }
+    getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
   }
 
   private fun buildNotification(contentText: String): Notification {

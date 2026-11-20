@@ -282,22 +282,6 @@ class AgentOrchestrator(
     val marketCap = jupiter.marketCapUsd
     if (rug == null) reasons += "RugCheck report unavailable"
 
-    // Conservative clone heuristic: exact name + symbol collision across different mints
-    // is flagged for manual review only; it is never treated as proof or auto-rejected.
-    val candidateName = jupiter.tokenName?.takeIf { it.isNotBlank() } ?: rug?.name?.takeIf { it.isNotBlank() }
-    val possibleClone = if (!candidateName.isNullOrBlank() && symbol.isNotBlank()) {
-      synchronized(analystAuditsLock) {
-        _analystAudits.value.firstOrNull { previous ->
-          previous.mint != candidate.contractAddress &&
-            previous.tokenName?.trim()?.equals(candidateName.trim(), ignoreCase = true) == true &&
-            previous.symbol.trim().equals(symbol.trim(), ignoreCase = true)
-        }
-      }
-    } else null
-    if (possibleClone != null) {
-      reasons += "Possible metadata clone: same name + symbol as ${possibleClone.mint.take(6)}…; manual review required"
-    }
-
     var decision = AnalystDecision.PENDING
     if (rug != null) {
       if (config.requireMintDisabled) {
@@ -348,6 +332,15 @@ class AgentOrchestrator(
         reasons.isEmpty() -> AnalystDecision.PASS
         else -> AnalystDecision.PENDING
       }
+      // RugCheck WARN may use the automatic entry lane only when core market
+      // data and configured pool/liquidity requirements are satisfied.
+      val warnAutoEntryEligible = rug.riskLevel.equals("Warn", true) &&
+        !hardFailure &&
+        liquidity >= config.minLiquidityUsd &&
+        marketCap > 0.0 &&
+        (config.targetPool == TargetPool.ALL ||
+          (config.targetPool == TargetPool.RAYDIUM && jupiter.pool.equals("Raydium", true)) ||
+          (config.targetPool == TargetPool.PUMPSWAP && jupiter.pool.equals("PumpSwap", true)))
     }
 
     val audit = AnalystAuditRecord(
@@ -373,8 +366,22 @@ class AgentOrchestrator(
       }
       AnalystDecision.REJECTED -> repository.addLog(AgentType.ANALYST, LogLevel.WARN,
         "DITOLAK ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
-      AnalystDecision.PENDING -> repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-        "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
+      AnalystDecision.PENDING -> {
+        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+          "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
+        if (rug?.riskLevel.equals("Warn", true) &&
+          liquidity >= config.minLiquidityUsd &&
+          marketCap > 0.0 &&
+          !reasons.any { it.contains("active", true) || it.contains(" > ") ||
+            it.contains("Danger", true) || it.startsWith("Target pool mismatch") } &&
+          (config.targetPool == TargetPool.ALL ||
+            (config.targetPool == TargetPool.RAYDIUM && jupiter.pool.equals("Raydium", true)) ||
+            (config.targetPool == TargetPool.PUMPSWAP && jupiter.pool.equals("PumpSwap", true)))) {
+          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+            "RUGCHECK WARN AUTO-ENTRY • ${audit.symbol} • guarded entry lane", audit.mint)
+          triggerSniper(audit, audit.pool, config)
+        }
+      }
       AnalystDecision.SKIPPED -> Unit
     }
   }
