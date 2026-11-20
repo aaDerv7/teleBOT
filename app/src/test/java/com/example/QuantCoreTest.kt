@@ -39,5 +39,7 @@ class QuantCoreTest {
     ))
     assertEquals("steady", ranking.first().strategyId)
     assertTrue(ranking.first().trades == 30)
+    assertTrue(ranking.first().eligibleForPromotion)
+    assertFalse(ranking.last().eligibleForPromotion)
   }
 }
