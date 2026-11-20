@@ -148,7 +148,9 @@ class AgentOrchestrator(
   }
 
   suspend fun panicSell(position: PositionEntity) {
-    val config = _currentConfig.value
+    val baseConfig = _currentConfig.value
+    val walletBalance = repository.getWalletOnce(isPaper = position.isPaper).solBalance.coerceAtLeast(0.0)
+    val config = applyCapitalProfile(walletBalance, baseConfig)
     repository.addLog(AgentType.RISK, LogLevel.WARN, "PANIC SELL triggered for ${position.symbol}", position.contractAddress)
     if (!position.isPaper) executeLiveSell(position, 100, "PANIC_SELL", config)
     else processClosedPosition(position, position.pnlPct, position.pnlSol, 1.0, "PANIC_SELL", config)
@@ -395,7 +397,12 @@ class AgentOrchestrator(
     val isPaper = !inputConfig.isLiveMode
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
     val balanceForCapacity = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
-    val config = resolveCapitalProfile(balanceForCapacity, inputConfig)
+    val config = applyCapitalProfile(balanceForCapacity, inputConfig)
+    val capitalProfile = capitalProfileName(balanceForCapacity, inputConfig)
+    if (inputConfig.sniperAutoEnabled && inputConfig.autoSizingEnabled) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "CAPITAL PROFILE $capitalProfile • wallet ${String.format(Locale.US, "%.2f", balanceForCapacity * inputConfig.solPriceUsd)} • priority fee ${String.format(Locale.US, "%.6f", config.priorityFeeSol)} SOL • min auto entry 0.001 SOL")
+    }
     val effectiveMaxPositions = calculateMaxConcurrentPositions(balanceForCapacity, config)
     if (effectiveMaxPositions <= 0 || active.size >= effectiveMaxPositions) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -580,20 +587,23 @@ class AgentOrchestrator(
     }
   }
 
-  private fun resolveCapitalProfile(walletBalanceSol: Double, config: AgentConfig): AgentConfig {
-    if (!config.sniperAutoEnabled || !config.autoSizingEnabled) return config
+  private fun capitalProfileName(walletBalanceSol: Double, config: AgentConfig): String {
     val balanceUsd = walletBalanceSol * config.solPriceUsd.coerceAtLeast(1.0)
-    val (profile, priorityFeeCap) = when {
-      balanceUsd < 20.0 -> "MICRO" to 0.0001
-      balanceUsd < 100.0 -> "SMALL" to 0.0005
-      else -> "GROWTH" to Double.POSITIVE_INFINITY
+    return when {
+      balanceUsd < 20.0 -> "MICRO"
+      balanceUsd < 100.0 -> "SMALL"
+      else -> "GROWTH"
     }
-    val effectivePriorityFee = minOf(config.priorityFeeSol, priorityFeeCap)
-    repository.addLog(
-      AgentType.SNIPER, LogLevel.INFO,
-      "CAPITAL PROFILE $profile • wallet ${String.format(Locale.US, "%.2f", balanceUsd)} • priority fee ${String.format(Locale.US, "%.6f", effectivePriorityFee)} SOL • min auto entry 0.001 SOL"
-    )
-    return config.copy(priorityFeeSol = effectivePriorityFee)
+  }
+
+  private fun applyCapitalProfile(walletBalanceSol: Double, config: AgentConfig): AgentConfig {
+    if (!config.sniperAutoEnabled || !config.autoSizingEnabled) return config
+    val priorityFeeCap = when (capitalProfileName(walletBalanceSol, config)) {
+      "MICRO" -> 0.0001
+      "SMALL" -> 0.0005
+      else -> Double.POSITIVE_INFINITY
+    }
+    return config.copy(priorityFeeSol = minOf(config.priorityFeeSol, priorityFeeCap))
   }
 
   private fun calculateMaxConcurrentPositions(walletBalanceSol: Double, config: AgentConfig): Int {
@@ -765,8 +775,11 @@ class AgentOrchestrator(
   }
 
   private suspend fun pollOpenPositions() {
-    val config = _currentConfig.value
-    val activePositions = repository.getActivePositionsOnce(isPaper = !config.isLiveMode)
+    val baseConfig = _currentConfig.value
+    val isPaper = !baseConfig.isLiveMode
+    val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
+    val config = applyCapitalProfile(walletBalance, baseConfig)
+    val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
     if (activePositions.isEmpty()) return
     for (position in activePositions) {
       val market = nativeAnalyst.fetchJupiterMarket(position.contractAddress, position.pool) ?: continue
