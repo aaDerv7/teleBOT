@@ -7,6 +7,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,6 +30,16 @@ data class PumpPortalNewPair(
   val signature: String,
   val cachedName: String? = null,
   val cachedSymbol: String? = null
+)
+
+data class PumpPortalConnectionStatus(
+  val state: String = "STOPPED",
+  val receivedMessages: Long = 0L,
+  val migrationEvents: Long = 0L,
+  val ignoredMessages: Long = 0L,
+  val lastEventType: String = "—",
+  val lastError: String? = null,
+  val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
 data class DexTokenMetadata(
@@ -64,6 +77,12 @@ class PumpPortalWebSocketClient private constructor() {
   // Replay a short window so an app-side collector restart cannot lose a just-seen migration.
   private val _newPairs = MutableSharedFlow<PumpPortalNewPair>(replay = 64, extraBufferCapacity = 128)
   val newPairs = _newPairs.asSharedFlow()
+  private val _connectionStatus = MutableStateFlow(PumpPortalConnectionStatus())
+  val connectionStatus: StateFlow<PumpPortalConnectionStatus> = _connectionStatus.asStateFlow()
+
+  private fun updateStatus(transform: (PumpPortalConnectionStatus) -> PumpPortalConnectionStatus) {
+    _connectionStatus.value = transform(_connectionStatus.value).copy(updatedAtMillis = System.currentTimeMillis())
+  }
 
   private val seenMigrations = object : LinkedHashMap<String, Boolean>(512, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
@@ -85,6 +104,7 @@ class PumpPortalWebSocketClient private constructor() {
     synchronized(lock) {
       if (running) return
       running = true
+      updateStatus { it.copy(state = "CONNECTING", lastError = null) }
       connectLocked()
     }
   }
@@ -92,6 +112,7 @@ class PumpPortalWebSocketClient private constructor() {
   fun stop() {
     synchronized(lock) {
       running = false
+      updateStatus { it.copy(state = "STOPPED") }
       generation++
       reconnectJob?.cancel()
       reconnectJob = null
@@ -116,6 +137,7 @@ class PumpPortalWebSocketClient private constructor() {
           reconnectJob = null
         }
         val subscribed = webSocket.send(JSONObject().put("method", "subscribeMigration").toString())
+        updateStatus { it.copy(state = if (subscribed) "CONNECTED • SUBSCRIBE SENT" else "SUBSCRIBE SEND FAILED", lastError = if (subscribed) null else "WebSocket rejected subscribeMigration") }
         if (!subscribed) webSocket.close(1011, "Migration subscription send failed")
       }
 
@@ -124,10 +146,12 @@ class PumpPortalWebSocketClient private constructor() {
       }
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        updateStatus { it.copy(state = "CONNECTION ERROR", lastError = t.message ?: t.javaClass.simpleName) }
         scheduleReconnect(webSocket, attempt)
       }
 
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        updateStatus { it.copy(state = "DISCONNECTED", lastError = "WebSocket closed: $code $reason".take(180)) }
         scheduleReconnect(webSocket, attempt)
       }
     })
@@ -149,13 +173,21 @@ class PumpPortalWebSocketClient private constructor() {
   private fun handleMessage(raw: String) {
     try {
       val json = JSONObject(raw)
+      val rawType = sequenceOf("txType", "type", "event", "method")
+        .map { json.optString(it).trim() }
+        .firstOrNull { it.isNotBlank() }
+        .orEmpty()
+      updateStatus { it.copy(receivedMessages = it.receivedMessages + 1, lastEventType = rawType.ifBlank { "(no event type)" }) }
       val eventType = sequenceOf("txType", "type", "event")
         .map { json.optString(it).lowercase() }
         .firstOrNull { it.isNotBlank() }
         .orEmpty()
-      if (eventType == "complete" || eventType == "migration" || eventType == "migrate") {
+      if (eventType == "complete" || eventType == "migration" || eventType == "migrate" || eventType == "migrated") {
         val mint = json.optString("mint").ifBlank { json.optString("tokenMint") }
-        if (mint.isBlank()) return
+        if (mint.isBlank()) {
+          updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1, state = "MIGRATION EVENT WITHOUT MINT") }
+          return
+        }
         val signature = json.optString("signature").ifBlank { json.optString("txSignature") }
         val dedupeKey = signature.ifBlank { mint }
         val isDuplicate = synchronized(seenMigrations) {
@@ -169,7 +201,7 @@ class PumpPortalWebSocketClient private constructor() {
         val cached = synchronized(tokenCache) { tokenCache[mint] }
         val name = json.optString("name").takeIf { it.isNotBlank() } ?: cached?.first
         val symbol = json.optString("symbol").takeIf { it.isNotBlank() } ?: cached?.second
-        _newPairs.tryEmit(
+        val emitted = _newPairs.tryEmit(
           PumpPortalNewPair(
             mint = mint,
             pool = json.optString("pool").takeIf { it.isNotBlank() } ?: "PumpSwap",
@@ -178,8 +210,15 @@ class PumpPortalWebSocketClient private constructor() {
             cachedSymbol = symbol
           )
         )
+        updateStatus { it.copy(migrationEvents = it.migrationEvents + 1, state = if (emitted) "MIGRATION RECEIVED" else "MIGRATION BUFFER FULL", lastError = if (emitted) null else "SharedFlow buffer rejected migration") }
+      } else {
+        updateStatus { current ->
+          val state = if (rawType.isBlank()) "CONNECTED • UNKNOWN MESSAGE SHAPE" else "CONNECTED • UNHANDLED EVENT: $rawType"
+          current.copy(ignoredMessages = current.ignoredMessages + 1, state = if (current.state.startsWith("CONNECTED • UNHANDLED") || current.state == "CONNECTED • UNKNOWN MESSAGE SHAPE") current.state else state)
+        }
       }
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+      updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1, state = "MESSAGE PARSE ERROR", lastError = error.message ?: error.javaClass.simpleName) }
       // Ignore malformed or unrelated stream messages; keep the socket alive.
     }
   }
