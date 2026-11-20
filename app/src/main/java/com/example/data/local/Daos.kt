@@ -18,6 +18,9 @@ interface PositionDao {
   @Query("SELECT * FROM positions WHERE isPaper = :isPaper AND status = 'CLOSED' ORDER BY closedAtMillis DESC LIMIT 50")
   fun observeClosedPositions(isPaper: Boolean): Flow<List<PositionEntity>>
 
+  @Query("SELECT * FROM positions WHERE isPaper = :isPaper AND status = 'CLOSED' ORDER BY closedAtMillis DESC LIMIT 500")
+  suspend fun getClosedPositionsOnce(isPaper: Boolean): List<PositionEntity>
+
   @Query("SELECT * FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED' LIMIT 1")
   suspend fun findActiveByContract(ca: String, isPaper: Boolean): PositionEntity?
 
