@@ -87,3 +87,12 @@ interface WalletBalanceDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(wallet: WalletBalanceEntity)
 }
+
+@Dao
+interface TradeExecutionDao {
+  @Query("SELECT * FROM trade_executions WHERE contractAddress = :ca ORDER BY timestampMillis ASC, id ASC")
+  fun observeByContract(ca: String): Flow<List<TradeExecutionEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(execution: TradeExecutionEntity): Long
+}
