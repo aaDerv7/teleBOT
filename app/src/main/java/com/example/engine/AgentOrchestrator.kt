@@ -924,7 +924,12 @@ class AgentOrchestrator(
         return
       }
       val percent = sellPercent.coerceIn(1, 100)
-      val result = lightningClient.trade(apiKey, "sell", position.contractAddress, "$percent%", false, config.slippagePct, config.priorityFeeSol, pumpPortalPool(position.pool))
+      val urgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true)) 1.0 else 0.65
+      val executionQuote = AdaptiveExecutionPolicy.quote(
+        config.slippagePct, config.priorityFeeSol, position.principalSol * percent / 100.0,
+        liquidityUsd = null, volatilityPct = kotlin.math.abs(position.pnlPct) * 0.05, urgency = urgency
+      )
+      val result = lightningClient.trade(apiKey, "sell", position.contractAddress, "$percent%", false, executionQuote.slippagePct, executionQuote.priorityFeeSol, pumpPortalPool(position.pool))
       if (!result.isSuccess) {
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING SELL failed: ${result.error}", position.contractAddress)
         return
@@ -953,7 +958,8 @@ class AgentOrchestrator(
         requestedAmountSol = position.principalSol * fraction,
         walletDeltaSol = settlement.walletDeltaSol,
         networkFeeSol = settlement.networkFeeSol,
-        requestedSlippagePct = config.slippagePct,
+        requestedSlippagePct = executionQuote.slippagePct,
+        requestedPriorityFeeSol = executionQuote.priorityFeeSol,
         transactionSignature = signature,
         notes = "Wallet delta is net of transaction costs; actual token quantity/price impact require swap-level parsing."
       ))
@@ -1052,14 +1058,21 @@ class AgentOrchestrator(
   ) {
     // Paper settlement is calculated once and reused by both the position ledger
     // and execution event, so the SELL fee cannot diverge or be deducted twice.
+    val fractionForPolicy = sellFraction.coerceIn(0.05, 1.0)
+    val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true)) 1.0 else 0.65
+    val executionQuote = AdaptiveExecutionPolicy.quote(
+      config.slippagePct, config.priorityFeeSol, position.principalSol * fractionForPolicy,
+      liquidityUsd = null, volatilityPct = kotlin.math.abs(position.pnlPct) * 0.05, urgency = sellUrgency
+    )
+    val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
     val paperSettlement = if (position.isPaper) {
-      val fraction = sellFraction.coerceIn(0.05, 1.0)
+      val fraction = fractionForPolicy
       val grossProceeds = position.currentValueSol * fraction
       PaperExecutionMath.settleSell(
         currentValueSol = position.currentValueSol,
         investedCostBasisSol = position.investedSol,
         sellFraction = fraction,
-        estimatedFeeSol = estimatedSideFeeSol(config, grossProceeds)
+        estimatedFeeSol = estimatedSideFeeSol(executionConfig, grossProceeds)
       )
     } else null
     val finalPnlPct = paperSettlement?.netPnlPct ?: exitPnlPct
@@ -1080,7 +1093,8 @@ class AgentOrchestrator(
         requestedAmountSol = position.principalSol * settlement.sellFraction,
         walletDeltaSol = settlement.netProceedsSol,
         networkFeeSol = settlement.estimatedFeeSol,
-        requestedSlippagePct = config.slippagePct,
+        requestedSlippagePct = executionQuote.slippagePct,
+        requestedPriorityFeeSol = executionQuote.priorityFeeSol,
         notes = "Paper exit estimate; no on-chain transaction or actual slippage."
       ))
     }
