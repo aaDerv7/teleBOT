@@ -312,7 +312,6 @@ fun SettingsScreen(
               label = "Priority Fee (SOL)",
               value = priorityFeeSol,
               onValueChange = { priorityFeeSol = it },
-              enabled = !sniperAuto,
               modifier = Modifier.weight(1f)
             )
           }
