@@ -61,8 +61,14 @@ class PumpPortalWebSocketClient private constructor() {
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private val _newPairs = MutableSharedFlow<PumpPortalNewPair>(extraBufferCapacity = 128)
+  // Replay a short window so an app-side collector restart cannot lose a just-seen migration.
+  private val _newPairs = MutableSharedFlow<PumpPortalNewPair>(replay = 64, extraBufferCapacity = 128)
   val newPairs = _newPairs.asSharedFlow()
+
+  private val seenMigrations = object : LinkedHashMap<String, Boolean>(512, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+      size > MAX_CACHE_ENTRIES
+  }
 
   private val tokenCache = object : LinkedHashMap<String, Pair<String, String>>(256, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, String>>?): Boolean =
@@ -109,7 +115,8 @@ class PumpPortalWebSocketClient private constructor() {
           reconnectJob?.cancel()
           reconnectJob = null
         }
-        webSocket.send(JSONObject().put("method", "subscribeMigration").toString())
+        val subscribed = webSocket.send(JSONObject().put("method", "subscribeMigration").toString())
+        if (!subscribed) webSocket.close(1011, "Migration subscription send failed")
       }
 
       override fun onMessage(webSocket: WebSocket, text: String) {
@@ -142,10 +149,23 @@ class PumpPortalWebSocketClient private constructor() {
   private fun handleMessage(raw: String) {
     try {
       val json = JSONObject(raw)
-      val eventType = json.optString("txType").lowercase()
+      val eventType = sequenceOf("txType", "type", "event")
+        .map { json.optString(it).lowercase() }
+        .firstOrNull { it.isNotBlank() }
+        .orEmpty()
       if (eventType == "complete" || eventType == "migration" || eventType == "migrate") {
-        val mint = json.optString("mint")
+        val mint = json.optString("mint").ifBlank { json.optString("tokenMint") }
         if (mint.isBlank()) return
+        val signature = json.optString("signature").ifBlank { json.optString("txSignature") }
+        val dedupeKey = signature.ifBlank { mint }
+        val isDuplicate = synchronized(seenMigrations) {
+          if (seenMigrations.containsKey(dedupeKey)) true
+          else {
+            seenMigrations[dedupeKey] = true
+            false
+          }
+        }
+        if (isDuplicate) return
         val cached = synchronized(tokenCache) { tokenCache[mint] }
         val name = json.optString("name").takeIf { it.isNotBlank() } ?: cached?.first
         val symbol = json.optString("symbol").takeIf { it.isNotBlank() } ?: cached?.second
@@ -153,7 +173,7 @@ class PumpPortalWebSocketClient private constructor() {
           PumpPortalNewPair(
             mint = mint,
             pool = json.optString("pool").takeIf { it.isNotBlank() } ?: "PumpSwap",
-            signature = json.optString("signature"),
+            signature = signature,
             cachedName = name,
             cachedSymbol = symbol
           )
