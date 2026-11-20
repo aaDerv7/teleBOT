@@ -495,7 +495,7 @@ class AgentOrchestrator(
         return@withLock null
       }
       val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableSol, true) ?: return@withLock null
-      val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
+      val entrySizeSol = minOf(calculatedSize, remainingMintExposure - estimatedSideFeeSol(config))
       if (entrySizeSol < 0.01) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • remaining coin exposure is below 0.01 SOL", report.mint)
