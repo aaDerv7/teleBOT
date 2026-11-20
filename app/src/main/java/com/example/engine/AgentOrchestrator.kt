@@ -656,7 +656,7 @@ class AgentOrchestrator(
     if (capped >= 0.001) {
       repository.addLog(
         AgentType.SNIPER, LogLevel.INFO,
-        "LIQUIDITY VALIDATION PASS • entry est. ${String.format(Locale.US, "%.2f", entryImpactPct)}% • exit est. ${String.format(Locale.US, "%.2f", exitImpactPct)}% • pool $ ${formatCompact(liquidityUsd)}",
+        "LIQUIDITY VALIDATION PASS • entry est. ${String.format(Locale.US, "%.2f", entryImpactPct)}% • exit est. ${String.format(Locale.US, "%.2f", exitImpactPct)}% • pool ${formatCompact(liquidityUsd)}",
         report.mint
       )
     }
