@@ -93,6 +93,8 @@ fun SettingsScreen(
   var riskPerTradePct by remember { mutableStateOf(formatNumberInput(config.riskPerTradePct)) }
   var liquidityUsageCapPct by remember { mutableStateOf(formatNumberInput(config.liquidityUsageCapPct)) }
   var maxPositions by remember { mutableStateOf(config.maxConcurrentPositions.toString()) }
+  var autoMaxPositions by remember { mutableStateOf(config.autoMaxPositionsEnabled) }
+  var maxPriceImpact by remember { mutableStateOf(formatNumberInput(config.maxPriceImpactPct))
   var maxEntriesPerMint by remember { mutableStateOf(config.maxEntriesPerMint.toString()) }
   var maxExposurePerMintSol by remember { mutableStateOf(formatNumberInput(config.maxExposurePerMintSol)) }
   var slippagePct by remember { mutableStateOf(formatNumberInput(config.slippagePct)) }
@@ -130,6 +132,8 @@ fun SettingsScreen(
     riskPerTradePct = formatNumberInput(config.riskPerTradePct)
     liquidityUsageCapPct = formatNumberInput(config.liquidityUsageCapPct)
     maxPositions = config.maxConcurrentPositions.toString()
+    autoMaxPositions = config.autoMaxPositionsEnabled
+    maxPriceImpact = formatNumberInput(config.maxPriceImpactPct)
     maxEntriesPerMint = config.maxEntriesPerMint.toString()
     maxExposurePerMintSol = formatNumberInput(config.maxExposurePerMintSol)
     slippagePct = formatNumberInput(config.slippagePct)
@@ -270,9 +274,11 @@ fun SettingsScreen(
               modifier = Modifier.weight(1f)
             )
           }
+          TerminalSwitchRow(label = "AUTO MAX POSITIONS • Balance-aware", checked = autoMaxPositions, onCheckedChange = { autoMaxPositions = it })
+          Text(if (autoMaxPositions) "Active position capacity is recalculated from available balance, wallet reserve and estimated round-trip fees. Max Positions below is the hard ceiling." else "Uses the fixed global position limit below.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
-              label = "Max Positions (Global)",
+              label = "Max Positions Ceiling",
               value = maxPositions,
               onValueChange = { maxPositions = it },
               modifier = Modifier.weight(1f)
@@ -284,7 +290,9 @@ fun SettingsScreen(
               modifier = Modifier.weight(1f)
             )
           }
-          Text("Limits repeated entries for the same token. Each entry remains a separate position; total exposure is capped across all open entries for that coin.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Max Entries / Coin limits the full sequential profit-entry chain. A Stop Loss permanently halts further entries for that mint.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalNumberField(label = "Max Estimated Price Impact (%)", value = maxPriceImpact, onValueChange = { maxPriceImpact = it }, modifier = Modifier.fillMaxWidth())
+          Text("Sniper estimates impact from pool liquidity and reduces or blocks an order above this threshold. This is a conservative liquidity-based estimate, not an exact pool quote.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(
             label = "Max Exposure / Coin (SOL)",
             value = maxExposurePerMintSol,
@@ -416,6 +424,8 @@ fun SettingsScreen(
                 riskPerTradePct = riskPerTradePct.toDoubleOrNull()?.coerceIn(0.1, 10.0) ?: config.riskPerTradePct,
                 liquidityUsageCapPct = liquidityUsageCapPct.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: config.liquidityUsageCapPct,
                 maxConcurrentPositions = maxPositions.toIntOrNull()?.coerceIn(1, 20) ?: config.maxConcurrentPositions,
+                autoMaxPositionsEnabled = autoMaxPositions,
+                maxPriceImpactPct = maxPriceImpact.toDoubleOrNull()?.coerceIn(0.5, 20.0) ?: config.maxPriceImpactPct,
                 maxEntriesPerMint = maxEntriesPerMint.toIntOrNull()?.coerceIn(1, 20) ?: config.maxEntriesPerMint,
                 maxExposurePerMintSol = maxExposurePerMintSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxExposurePerMintSol,
                 slippagePct = slippagePct.toDoubleOrNull()?.coerceIn(0.5, 99.0) ?: config.slippagePct,
