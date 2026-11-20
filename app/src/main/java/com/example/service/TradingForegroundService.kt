@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.example.MainActivity
@@ -32,37 +33,22 @@ class TradingForegroundService : Service() {
   companion object {
     private const val CHANNEL_ID = "solbot_trading_engine"
     private const val NOTIFICATION_ID = 1001
-    private const val AGENT_CHANNEL_ID = "solbot_agent_events"
-    private const val AGENT_NOTIFICATION_GROUP = "solbot_agents"
     private const val ACTION_START = "com.example.action.START_ENGINE"
     private const val ACTION_STOP = "com.example.action.STOP_ENGINE"
 
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
-
-    fun startService(context: Context) {
-      val intent = Intent(context, TradingForegroundService::class.java).apply {
-        action = ACTION_START
-      }
-      context.startForegroundService(intent)
-    }
-
-    fun stopService(context: Context) {
-      val intent = Intent(context, TradingForegroundService::class.java).apply {
-        action = ACTION_STOP
-      }
-      context.startService(intent)
-    }
   }
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var statusCollectorJob: Job? = null
   private var logCollectorJob: Job? = null
+  @Volatile private var latestAgentIndex: Int = -1
+  @Volatile private var latestCoinName: String = ""
 
   override fun onCreate() {
     super.onCreate()
     createNotificationChannel()
-    createAgentNotificationChannel()
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -72,17 +58,13 @@ class TradingForegroundService : Service() {
     }
 
     val app = application as SolBotApplication
-    val initialNotification = buildNotification("Initializing 5-agent trading pipeline...")
-
     ServiceCompat.startForeground(
       this,
       NOTIFICATION_ID,
-      initialNotification,
+      buildNotification(),
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-      } else {
-        0
-      }
+      } else 0
     )
 
     _isServiceRunning.value = true
@@ -94,9 +76,9 @@ class TradingForegroundService : Service() {
       combine(app.preferences.agentConfigFlow, app.orchestrator.status) { cfg, orch ->
         val mode = if (cfg.isLiveMode) "LIVE" else "PAPER"
         "$mode • PumpPortal Lightning • ${orch.runningCount}/5 agents active"
-      }.collect { summary ->
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(summary))
+      }.collect {
+        getSystemService(NotificationManager::class.java)
+          .notify(NOTIFICATION_ID, buildNotification())
       }
     }
 
@@ -119,24 +101,22 @@ class TradingForegroundService : Service() {
               "BANK" -> 5
               else -> null
             } ?: return@forEach
-            val mode = if (app.preferences.agentConfigFlow.first().isLiveMode) "LIVE" else "PAPER"
-            val eventNotification = NotificationCompat.Builder(this@TradingForegroundService, AGENT_CHANNEL_ID)
-              .setSmallIcon(R.mipmap.ic_launcher)
-              .setContentTitle("$agentNumber • ${log.agentName} • $mode")
-              .setContentText(log.message)
-              .setStyle(NotificationCompat.BigTextStyle().bigText(log.message))
-              .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-              .setAutoCancel(true)
-              .setContentIntent(PendingIntent.getActivity(
-                this@TradingForegroundService,
-                2000 + (log.id % 100000).toInt(),
-                Intent(this@TradingForegroundService, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-              ))
-              .setGroup(AGENT_NOTIFICATION_GROUP)
-              .build()
+
+            latestAgentIndex = agentNumber - 1
+            val mint = log.contractAddress
+            if (!mint.isNullOrBlank()) {
+              val audit = app.orchestrator.analystAudits.value.firstOrNull {
+                it.mint.equals(mint, ignoreCase = true)
+              }
+              val activePosition = app.repository.getActivePositionsOnce(
+                app.preferences.agentConfigFlow.first().isLiveMode.not()
+              ).firstOrNull { it.contractAddress.equals(mint, ignoreCase = true) }
+              val symbol = audit?.symbol?.takeIf { it.isNotBlank() }
+                ?: activePosition?.symbol?.takeIf { it.isNotBlank() }
+              if (symbol != null) latestCoinName = symbol
+            }
             getSystemService(NotificationManager::class.java)
-              .notify(2000 + (log.id % 100000).toInt(), eventNotification)
+              .notify(NOTIFICATION_ID, buildNotification())
           }
           lastSeenLogId = maxOf(lastSeenLogId, logs.maxOfOrNull { it.id } ?: lastSeenLogId)
         }
@@ -153,9 +133,7 @@ class TradingForegroundService : Service() {
   private fun stopEngineAndSelf() {
     val app = application as SolBotApplication
     app.orchestrator.stop()
-    serviceScope.launch {
-      app.preferences.setEngineEnabled(false)
-    }
+    serviceScope.launch { app.preferences.setEngineEnabled(false) }
     _isServiceRunning.value = false
     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     stopSelf()
@@ -180,40 +158,48 @@ class TradingForegroundService : Service() {
       description = getString(R.string.fgs_channel_desc)
       setShowBadge(false)
     }
-    val manager = getSystemService(NotificationManager::class.java)
-    manager.createNotificationChannel(channel)
-  }
-
-  private fun createAgentNotificationChannel() {
-    val channel = NotificationChannel(
-      AGENT_CHANNEL_ID,
-      "5 Agent Activity",
-      NotificationManager.IMPORTANCE_DEFAULT
-    ).apply {
-      description = "SCOUT, ANALYST, SNIPER, RISK, and BANK trading events"
-      setShowBadge(true)
-    }
     getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
   }
 
-  private fun buildNotification(contentText: String): Notification {
+  private fun buildNotification(): Notification {
     val openIntent = PendingIntent.getActivity(
-      this,
-      0,
-      Intent(this, MainActivity::class.java),
+      this, 0, Intent(this, MainActivity::class.java),
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
     val stopIntent = PendingIntent.getService(
-      this,
-      1,
+      this, 1,
       Intent(this, TradingForegroundService::class.java).apply { action = ACTION_STOP },
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
+    val compact = RemoteViews(packageName, R.layout.notification_agents)
+    val icons = intArrayOf(
+      R.id.agent_scout, R.id.agent_analyst, R.id.agent_sniper,
+      R.id.agent_risk, R.id.agent_bank
+    )
+    val labels = intArrayOf(
+      R.id.agent_number_1, R.id.agent_number_2, R.id.agent_number_3,
+      R.id.agent_number_4, R.id.agent_number_5
+    )
+    val glyphs = arrayOf("📡", "🧠", "🎯", "🛡️", "🏦")
+    glyphs.forEachIndexed { index, glyph ->
+      compact.setTextViewText(icons[index], glyph)
+      compact.setTextViewText(labels[index], (index + 1).toString())
+      val tint = if (index == latestAgentIndex) 0xFFFFFFFF.toInt() else 0xFF737B88.toInt()
+      compact.setTextColor(icons[index], tint)
+      compact.setTextColor(labels[index], tint)
+    }
+    compact.setTextViewText(
+      R.id.notification_coin_name,
+      latestCoinName.ifBlank { " " }
+    )
+
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(R.mipmap.ic_launcher)
-      .setContentTitle(getString(R.string.fgs_notification_title))
-      .setContentText(contentText)
+      .setCustomContentView(compact)
+      .setCustomBigContentView(compact)
+      .setContentTitle("teleBOT")
+      .setContentText(latestCoinName.ifBlank { "5-agent trading pipeline" })
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setContentIntent(openIntent)
