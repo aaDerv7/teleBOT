@@ -128,12 +128,14 @@ class TradingRepository(private val database: AppDatabase) {
     isPaper: Boolean,
     solPriceUsd: Double,
     tokenName: String? = null,
-    tokenImageUrl: String? = null
+    tokenImageUrl: String? = null,
+    maxEntriesPerMint: Int = 3
   ): Result<PositionEntity> {
     return database.withTransaction {
-      val existing = positionDao.findActiveByContract(contractAddress, isPaper)
-      if (existing != null) {
-        return@withTransaction Result.failure(IllegalStateException("Position already active for $contractAddress"))
+      val activeForMint = positionDao.countActiveByContract(contractAddress, isPaper)
+      val mintLimit = maxEntriesPerMint.coerceIn(1, 20)
+      if (activeForMint >= mintLimit) {
+        return@withTransaction Result.failure(IllegalStateException("Max entries per mint reached ($activeForMint/$mintLimit)"))
       }
 
       val wallet = walletDao.getWalletOnce(walletId(isPaper)) ?: defaultWallet(isPaper)

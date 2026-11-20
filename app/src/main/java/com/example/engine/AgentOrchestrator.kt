@@ -69,6 +69,7 @@ class AgentOrchestrator(
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
   // Reserves funds across parallel Analyst PASS events so each entry sizes against a distinct balance slice.
   private val liveEntryReservationMutex = Mutex()
+  private val mintEntryMutexes = ConcurrentHashMap<String, Mutex>()
   private var reservedLiveEntrySol = 0.0
 
   private var pipelineJobs: List<Job> = emptyList()
@@ -393,11 +394,28 @@ class AgentOrchestrator(
     pool: String,
     config: AgentConfig
   ) {
+    val mintMutex = mintEntryMutexes.computeIfAbsent(report.mint) { Mutex() }
+    mintMutex.withLock { triggerSniperLocked(report, pool, config) }
+  }
+
+  private suspend fun triggerSniperLocked(
+    report: AnalystAuditRecord,
+    pool: String,
+    config: AgentConfig
+  ) {
     val isPaper = !config.isLiveMode
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
     if (active.size >= config.maxConcurrentPositions) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "Skipped ${report.symbol}: max concurrent positions (${active.size}/${config.maxConcurrentPositions}) reached", report.mint)
+      return
+    }
+
+    val sameMintEntries = active.count { it.contractAddress.equals(report.mint, ignoreCase = true) }
+    val mintLimit = config.maxEntriesPerMint.coerceIn(1, 20)
+    if (sameMintEntries >= mintLimit) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "Skipped ${report.symbol}: max entries per mint ($sameMintEntries/$mintLimit) reached", report.mint)
       return
     }
 
@@ -408,7 +426,8 @@ class AgentOrchestrator(
       val openResult = repository.openPosition(
         contractAddress = report.mint, symbol = report.symbol, pool = pool,
         entryMarketCapUsd = entryMc, investedSol = entrySizeSol, isPaper = true,
-        solPriceUsd = config.solPriceUsd, tokenName = report.tokenName, tokenImageUrl = report.imageUrl
+        solPriceUsd = config.solPriceUsd, tokenName = report.tokenName, tokenImageUrl = report.imageUrl,
+        maxEntriesPerMint = config.maxEntriesPerMint
       )
       if (openResult.isSuccess) repository.addLog(
         AgentType.SNIPER, LogLevel.EXEC,
@@ -482,7 +501,7 @@ class AgentOrchestrator(
       val entryMc = report.marketCapUsd ?: return
       val openResult = repository.openPosition(
         report.mint, report.symbol, pool, entryMc, allocation.entrySizeSol, false,
-        config.solPriceUsd, report.tokenName, report.imageUrl
+        config.solPriceUsd, report.tokenName, report.imageUrl, config.maxEntriesPerMint
       )
       if (openResult.isSuccess) {
         // openPosition already deducts the confirmed entry from the shared Wallet balance.

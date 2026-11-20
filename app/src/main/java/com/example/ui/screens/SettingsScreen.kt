@@ -93,6 +93,7 @@ fun SettingsScreen(
   var riskPerTradePct by remember { mutableStateOf(formatNumberInput(config.riskPerTradePct)) }
   var liquidityUsageCapPct by remember { mutableStateOf(formatNumberInput(config.liquidityUsageCapPct)) }
   var maxPositions by remember { mutableStateOf(config.maxConcurrentPositions.toString()) }
+  var maxEntriesPerMint by remember { mutableStateOf(config.maxEntriesPerMint.toString()) }
   var slippagePct by remember { mutableStateOf(formatNumberInput(config.slippagePct)) }
   var priorityFeeSol by remember { mutableStateOf(formatNumberInput(config.priorityFeeSol)) }
   var targetPool by remember { mutableStateOf(config.targetPool) }
@@ -128,6 +129,7 @@ fun SettingsScreen(
     riskPerTradePct = formatNumberInput(config.riskPerTradePct)
     liquidityUsageCapPct = formatNumberInput(config.liquidityUsageCapPct)
     maxPositions = config.maxConcurrentPositions.toString()
+    maxEntriesPerMint = config.maxEntriesPerMint.toString()
     slippagePct = formatNumberInput(config.slippagePct)
     priorityFeeSol = formatNumberInput(config.priorityFeeSol)
     targetPool = config.targetPool
@@ -268,12 +270,19 @@ fun SettingsScreen(
           }
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
-              label = "Max Positions",
+              label = "Max Positions (Global)",
               value = maxPositions,
               onValueChange = { maxPositions = it },
               modifier = Modifier.weight(1f)
             )
+            TerminalNumberField(
+              label = "Max Entries / Coin",
+              value = maxEntriesPerMint,
+              onValueChange = { maxEntriesPerMint = it },
+              modifier = Modifier.weight(1f)
+            )
           }
+          Text("Limits repeated entries for the same token. Each entry remains a separate position; total exposure is still bounded by global positions, wallet reserve and sizing limits.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Slippage (%)",
@@ -398,6 +407,7 @@ fun SettingsScreen(
                 riskPerTradePct = riskPerTradePct.toDoubleOrNull()?.coerceIn(0.1, 10.0) ?: config.riskPerTradePct,
                 liquidityUsageCapPct = liquidityUsageCapPct.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: config.liquidityUsageCapPct,
                 maxConcurrentPositions = maxPositions.toIntOrNull()?.coerceIn(1, 20) ?: config.maxConcurrentPositions,
+                maxEntriesPerMint = maxEntriesPerMint.toIntOrNull()?.coerceIn(1, 20) ?: config.maxEntriesPerMint,
                 slippagePct = slippagePct.toDoubleOrNull()?.coerceIn(0.5, 99.0) ?: config.slippagePct,
                 priorityFeeSol = priorityFeeSol.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.priorityFeeSol,
                 targetPool = targetPool,
