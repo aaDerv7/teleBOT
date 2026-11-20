@@ -500,8 +500,10 @@ fun SettingsScreen(
 private fun AgentConfigSection(
   title: String,
   accentColor: Color,
+  initiallyExpanded: Boolean = false,
   content: @Composable () -> Unit
 ) {
+  var expanded by remember(title) { mutableStateOf(initiallyExpanded) }
   TerminalCard {
     Column(
       modifier = Modifier
@@ -509,12 +511,28 @@ private fun AgentConfigSection(
         .padding(14.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-      Text(
-        text = title,
-        style = MaterialTheme.typography.titleMedium,
-        color = accentColor
-      )
-      content()
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(10.dp))
+          .clickable { expanded = !expanded }
+          .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleMedium,
+          color = accentColor,
+          modifier = Modifier.weight(1f)
+        )
+        Text(
+          text = if (expanded) "▲" else "▼",
+          style = MaterialTheme.typography.labelMedium,
+          color = TextSecondary
+        )
+      }
+      if (expanded) content()
     }
   }
 }
