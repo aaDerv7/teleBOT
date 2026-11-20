@@ -306,12 +306,14 @@ fun SettingsScreen(
               label = "Slippage (%)",
               value = slippagePct,
               onValueChange = { slippagePct = it },
+              enabled = !sniperAuto,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Priority Fee (SOL)",
               value = priorityFeeSol,
               onValueChange = { priorityFeeSol = it },
+              enabled = !sniperAuto,
               modifier = Modifier.weight(1f)
             )
           }
