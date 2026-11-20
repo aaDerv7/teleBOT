@@ -656,11 +656,11 @@ class AgentOrchestrator(
       val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) return
-      if (!passesFeeBurdenCheck(report, entrySizeSol, config)) return
       val executionQuote = AdaptiveExecutionPolicy.quote(
         config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd
       )
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
+      if (!passesFeeBurdenCheck(report, entrySizeSol, executionConfig)) return
       val buyFeeEstimateSol = estimatedSideFeeSol(executionConfig, entrySizeSol)
       if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
