@@ -21,7 +21,7 @@ data class MarketFeatures(
   val sampleCount: Int,
   val ageMillis: Long,
   val momentumPct: Double,
-  val buyPressurePct: Double,
+  val buyPressurePct: Double?,
   val liquidityChangePct: Double,
   val volatilityPct: Double,
   val tradeCount: Int,
@@ -37,7 +37,7 @@ object MarketIntelligenceEngine {
         it.sellVolumeUsd.isFinite() && it.sellVolumeUsd >= 0.0
     }.sortedBy { it.timestampMillis }
     if (valid.size < 2) return MarketFeatures(
-      valid.size, 0L, 0.0, 50.0, 0.0, 0.0, valid.sumOf { it.buyCount + it.sellCount },
+      valid.size, 0L, 0.0, null, 0.0, 0.0, valid.sumOf { it.buyCount + it.sellCount },
       MarketRegime.INSUFFICIENT_DATA
     )
     val first = valid.first()
@@ -45,7 +45,7 @@ object MarketIntelligenceEngine {
     val totalBuy = valid.sumOf { it.buyVolumeUsd }
     val totalSell = valid.sumOf { it.sellVolumeUsd }
     val totalFlow = totalBuy + totalSell
-    val buyPressure = if (totalFlow > 0.0) totalBuy / totalFlow * 100.0 else 50.0
+    val buyPressure = if (totalFlow > 0.0) totalBuy / totalFlow * 100.0 else null
     val returns = valid.zipWithNext { a, b -> ln(b.price / a.price) * 100.0 }
     val mean = returns.average()
     val volatility = if (returns.size > 1) {
@@ -58,8 +58,8 @@ object MarketIntelligenceEngine {
     val regime = when {
       valid.size < 4 -> MarketRegime.INSUFFICIENT_DATA
       volatility >= 8.0 -> MarketRegime.HIGH_VOLATILITY
-      momentum >= 1.5 && buyPressure >= 55.0 -> MarketRegime.BULLISH_MOMENTUM
-      momentum <= -1.5 && buyPressure <= 45.0 -> MarketRegime.BEARISH_MOMENTUM
+      momentum >= 1.5 && (buyPressure == null || buyPressure >= 55.0) -> MarketRegime.BULLISH_MOMENTUM
+      momentum <= -1.5 && (buyPressure == null || buyPressure <= 45.0) -> MarketRegime.BEARISH_MOMENTUM
       else -> MarketRegime.SIDEWAYS
     }
     return MarketFeatures(
