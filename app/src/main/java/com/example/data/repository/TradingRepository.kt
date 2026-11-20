@@ -74,6 +74,15 @@ class TradingRepository(private val database: AppDatabase) {
   suspend fun findActiveByContract(ca: String, isPaper: Boolean): PositionEntity? =
     positionDao.findActiveByContract(ca, isPaper)
 
+  suspend fun countAllEntriesForMint(ca: String, isPaper: Boolean): Int =
+    positionDao.countAllByContract(ca, isPaper)
+
+  suspend fun getLatestEntryForMint(ca: String, isPaper: Boolean): PositionEntity? =
+    positionDao.getLatestByContract(ca, isPaper)
+
+  suspend fun hasStopLossForMint(ca: String, isPaper: Boolean): Boolean =
+    positionDao.countStopLossByContract(ca, isPaper) > 0
+
   suspend fun getWalletOnce(isPaper: Boolean): WalletBalanceEntity =
     walletDao.getWalletOnce(walletId(isPaper)) ?: defaultWallet(isPaper)
 
@@ -134,9 +143,22 @@ class TradingRepository(private val database: AppDatabase) {
   ): Result<PositionEntity> {
     return database.withTransaction {
       val activeForMint = positionDao.countActiveByContract(contractAddress, isPaper)
+      if (activeForMint > 0) {
+        return@withTransaction Result.failure(IllegalStateException("Sequential entry blocked: previous entry is still open"))
+      }
+      val completedEntries = positionDao.countAllByContract(contractAddress, isPaper)
       val mintLimit = maxEntriesPerMint.coerceIn(1, 20)
-      if (activeForMint >= mintLimit) {
-        return@withTransaction Result.failure(IllegalStateException("Max entries per mint reached ($activeForMint/$mintLimit)"))
+      if (completedEntries >= mintLimit) {
+        return@withTransaction Result.failure(IllegalStateException("Max sequential entries reached ($completedEntries/$mintLimit)"))
+      }
+      if (positionDao.countStopLossByContract(contractAddress, isPaper) > 0) {
+        return@withTransaction Result.failure(IllegalStateException("Sequential entry halted after Stop Loss"))
+      }
+      if (completedEntries > 0) {
+        val previous = positionDao.getLatestByContract(contractAddress, isPaper)
+        if (previous == null || previous.status != PositionStatus.CLOSED.name || previous.pnlSol <= 0.0) {
+          return@withTransaction Result.failure(IllegalStateException("Previous entry must be fully closed in net profit"))
+        }
       }
       val currentExposure = positionDao.sumActiveExposureByContract(contractAddress, isPaper)
       val exposureLimit = maxExposurePerMintSol.coerceAtLeast(0.01)
@@ -279,7 +301,8 @@ class TradingRepository(private val database: AppDatabase) {
           investedSol = pos.investedSol * remainingRatio,
           currentValueSol = pos.currentValueSol * remainingRatio,
           pnlSol = pos.pnlSol * remainingRatio,
-          pnlPct = realizedPnlPct
+          pnlPct = realizedPnlPct,
+          closeReason = reason
         )
       }
       positionDao.update(next)
