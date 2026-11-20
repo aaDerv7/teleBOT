@@ -85,7 +85,7 @@ data class AgentConfig(
   val maxExposurePerMintSol: Double = 1.5,
   val slippagePct: Double = 15.0,
   val priorityFeeSol: Double = 0.005,
-  val targetPool: TargetPool = TargetPool.ALL,
+  val targetPool: TargetPool = TargetPool.PUMPSWAP,
 
   // 4. Risk
   val takeProfitPct: Double = 100.0,
