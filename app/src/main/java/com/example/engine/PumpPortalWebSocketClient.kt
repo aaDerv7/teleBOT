@@ -74,8 +74,8 @@ class PumpPortalWebSocketClient private constructor() {
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  // Replay a short window so an app-side collector restart cannot lose a just-seen migration.
-  private val _newPairs = MutableSharedFlow<PumpPortalNewPair>(replay = 64, extraBufferCapacity = 128)
+  // Do not replay old migrations when Engine restarts; collector is attached before socket start.
+  private val _newPairs = MutableSharedFlow<PumpPortalNewPair>(replay = 0, extraBufferCapacity = 128)
   val newPairs = _newPairs.asSharedFlow()
   private val _connectionStatus = MutableStateFlow(PumpPortalConnectionStatus())
   val connectionStatus: StateFlow<PumpPortalConnectionStatus> = _connectionStatus.asStateFlow()
@@ -172,23 +172,47 @@ class PumpPortalWebSocketClient private constructor() {
 
   private fun handleMessage(raw: String) {
     try {
-      val json = JSONObject(raw)
+      val root = JSONObject(raw)
+      val payload = root.optJSONObject("data")
+        ?: root.optJSONObject("transaction")
+        ?: root
+      fun firstString(key: String): String {
+        val direct = root.optString(key).trim()
+        if (direct.isNotBlank() && direct != "null") return direct
+        val nested = payload.optString(key).trim()
+        return nested.takeUnless { it.isBlank() || it == "null" }.orEmpty()
+      }
+
       val rawType = sequenceOf("txType", "type", "event", "method")
-        .map { json.optString(it).trim() }
+        .map { firstString(it) }
         .firstOrNull { it.isNotBlank() }
         .orEmpty()
-      updateStatus { it.copy(receivedMessages = it.receivedMessages + 1, lastEventType = rawType.ifBlank { "(no event type)" }) }
+      updateStatus {
+        it.copy(
+          receivedMessages = it.receivedMessages + 1,
+          lastEventType = rawType.ifBlank { "(no event type)" }
+        )
+      }
+
       val eventType = sequenceOf("txType", "type", "event")
-        .map { json.optString(it).lowercase() }
+        .map { firstString(it).lowercase() }
         .firstOrNull { it.isNotBlank() }
         .orEmpty()
-      if (eventType == "complete" || eventType == "migration" || eventType == "migrate" || eventType == "migrated") {
-        val mint = json.optString("mint").ifBlank { json.optString("tokenMint") }
+      val isMigration = eventType in setOf("complete", "migration", "migrate", "migrated")
+      if (isMigration) {
+        val mint = firstString("mint").ifBlank { firstString("tokenMint") }
         if (mint.isBlank()) {
-          updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1, state = "MIGRATION EVENT WITHOUT MINT") }
+          updateStatus {
+            it.copy(
+              ignoredMessages = it.ignoredMessages + 1,
+              state = "MIGRATION EVENT WITHOUT MINT",
+              lastError = "Migration payload did not contain mint/tokenMint"
+            )
+          }
           return
         }
-        val signature = json.optString("signature").ifBlank { json.optString("txSignature") }
+
+        val signature = firstString("signature").ifBlank { firstString("txSignature") }
         val dedupeKey = signature.ifBlank { mint }
         val isDuplicate = synchronized(seenMigrations) {
           if (seenMigrations.containsKey(dedupeKey)) true
@@ -197,28 +221,48 @@ class PumpPortalWebSocketClient private constructor() {
             false
           }
         }
-        if (isDuplicate) return
+        if (isDuplicate) {
+          updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1, state = "DUPLICATE MIGRATION IGNORED") }
+          return
+        }
+
         val cached = synchronized(tokenCache) { tokenCache[mint] }
-        val name = json.optString("name").takeIf { it.isNotBlank() } ?: cached?.first
-        val symbol = json.optString("symbol").takeIf { it.isNotBlank() } ?: cached?.second
+        val name = firstString("name").takeIf { it.isNotBlank() } ?: cached?.first
+        val symbol = firstString("symbol").takeIf { it.isNotBlank() } ?: cached?.second
         val emitted = _newPairs.tryEmit(
           PumpPortalNewPair(
             mint = mint,
-            pool = json.optString("pool").takeIf { it.isNotBlank() } ?: "PumpSwap",
+            pool = firstString("pool").ifBlank { "PumpSwap" },
             signature = signature,
             cachedName = name,
             cachedSymbol = symbol
           )
         )
-        updateStatus { it.copy(migrationEvents = it.migrationEvents + 1, state = if (emitted) "MIGRATION RECEIVED" else "MIGRATION BUFFER FULL", lastError = if (emitted) null else "SharedFlow buffer rejected migration") }
+        updateStatus {
+          it.copy(
+            migrationEvents = it.migrationEvents + 1,
+            state = if (emitted) "MIGRATION RECEIVED" else "MIGRATION BUFFER FULL",
+            lastError = if (emitted) null else "SharedFlow buffer rejected migration"
+          )
+        }
       } else {
         updateStatus { current ->
           val state = if (rawType.isBlank()) "CONNECTED • UNKNOWN MESSAGE SHAPE" else "CONNECTED • UNHANDLED EVENT: $rawType"
-          current.copy(ignoredMessages = current.ignoredMessages + 1, state = if (current.state.startsWith("CONNECTED • UNHANDLED") || current.state == "CONNECTED • UNKNOWN MESSAGE SHAPE") current.state else state)
+          current.copy(
+            ignoredMessages = current.ignoredMessages + 1,
+            state = if (current.state.startsWith("CONNECTED • UNHANDLED") ||
+              current.state == "CONNECTED • UNKNOWN MESSAGE SHAPE") current.state else state
+          )
         }
       }
     } catch (error: Exception) {
-      updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1, state = "MESSAGE PARSE ERROR", lastError = error.message ?: error.javaClass.simpleName) }
+      updateStatus {
+        it.copy(
+          ignoredMessages = it.ignoredMessages + 1,
+          state = "MESSAGE PARSE ERROR",
+          lastError = error.message ?: error.javaClass.simpleName
+        )
+      }
       // Ignore malformed or unrelated stream messages; keep the socket alive.
     }
   }
