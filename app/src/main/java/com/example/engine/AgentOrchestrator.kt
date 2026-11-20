@@ -390,11 +390,12 @@ class AgentOrchestrator(
   private suspend fun triggerSniperLocked(
     report: AnalystAuditRecord,
     pool: String,
-    config: AgentConfig
+    inputConfig: AgentConfig
   ) {
-    val isPaper = !config.isLiveMode
+    val isPaper = !inputConfig.isLiveMode
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
     val balanceForCapacity = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
+    val config = resolveCapitalProfile(balanceForCapacity, inputConfig)
     val effectiveMaxPositions = calculateMaxConcurrentPositions(balanceForCapacity, config)
     if (effectiveMaxPositions <= 0 || active.size >= effectiveMaxPositions) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -435,7 +436,7 @@ class AgentOrchestrator(
       .sumOf { it.principalSol }
     val exposureLimit = config.maxExposurePerMintSol.coerceIn(0.01, 100.0)
     val remainingMintExposure = (exposureLimit - currentMintExposure).coerceAtLeast(0.0)
-    if (remainingMintExposure < 0.01) {
+    if (remainingMintExposure < 0.001) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "BUY BLOCKED • " + report.symbol + " max exposure reached (" + String.format(Locale.US, "%.3f", currentMintExposure) + "/" + String.format(Locale.US, "%.3f", exposureLimit) + " SOL)", report.mint)
       return
@@ -443,13 +444,14 @@ class AgentOrchestrator(
 
     if (!config.isLiveMode) {
       val walletBalanceSol = repository.getWalletOnce(isPaper = true).solBalance.coerceAtLeast(0.0)
+      val spendableAfterReserve = (walletBalanceSol - config.walletReserveSol.coerceAtLeast(0.0)).coerceAtLeast(0.0)
       val buyFeeEstimateSol = estimatedSideFeeSol(config)
-      // Determine entry size from risk/liquidity/trade limits first; validate fees afterward.
-      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, walletBalanceSol, false) ?: return
+      // Preserve the wallet reserve in Paper just as in Live mode.
+      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
-      if (entrySizeSol < 0.01) return
+      if (entrySizeSol < 0.001) return
       if (!passesFeeBurdenCheck(report, entrySizeSol, config)) return
-      if (entrySizeSol + buyFeeEstimateSol > walletBalanceSol) {
+      if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet cannot cover entry + estimated BUY fee", report.mint)
         return
@@ -497,7 +499,7 @@ class AgentOrchestrator(
       val feeBufferSol = config.priorityFeeSol.coerceAtLeast(0.0) + 0.002
       // Size first against balance available after wallet reserve and other pending orders.
       val spendableBeforeFees = (walletBalanceSol - reserveSol - reservedLiveEntrySol).coerceAtLeast(0.0)
-      if (spendableBeforeFees < 0.01) {
+      if (spendableBeforeFees < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet ${String.format(Locale.US, "%.4f", walletBalanceSol)} SOL; reserve + pending entries leave < 0.01 SOL available",
           report.mint)
@@ -505,7 +507,7 @@ class AgentOrchestrator(
       }
       val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
-      if (entrySizeSol < 0.01) {
+      if (entrySizeSol < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • remaining coin exposure is below 0.01 SOL", report.mint)
         return@withLock null
@@ -578,11 +580,27 @@ class AgentOrchestrator(
     }
   }
 
+  private fun resolveCapitalProfile(walletBalanceSol: Double, config: AgentConfig): AgentConfig {
+    if (!config.sniperAutoEnabled || !config.autoSizingEnabled) return config
+    val balanceUsd = walletBalanceSol * config.solPriceUsd.coerceAtLeast(1.0)
+    val (profile, priorityFeeCap) = when {
+      balanceUsd < 20.0 -> "MICRO" to 0.0001
+      balanceUsd < 100.0 -> "SMALL" to 0.0005
+      else -> "GROWTH" to Double.POSITIVE_INFINITY
+    }
+    val effectivePriorityFee = minOf(config.priorityFeeSol, priorityFeeCap)
+    repository.addLog(
+      AgentType.SNIPER, LogLevel.INFO,
+      "CAPITAL PROFILE $profile • wallet ${String.format(Locale.US, "%.2f", balanceUsd)} • priority fee ${String.format(Locale.US, "%.6f", effectivePriorityFee)} SOL • min auto entry 0.001 SOL"
+    )
+    return config.copy(priorityFeeSol = effectivePriorityFee)
+  }
+
   private fun calculateMaxConcurrentPositions(walletBalanceSol: Double, config: AgentConfig): Int {
     val ceiling = config.maxConcurrentPositions.coerceIn(1, 20)
     if (!config.autoMaxPositionsEnabled) return ceiling
     val spendable = (walletBalanceSol - config.walletReserveSol.coerceAtLeast(0.0)).coerceAtLeast(0.0)
-    if (spendable < 0.01) return 0
+    if (spendable < 0.001) return 0
     // Reserve roughly 20% of spendable funds per concurrent slot, plus estimated round-trip fees.
     // The configured global value remains a hard ceiling, never a target to exceed.
     val targetPrincipalPerSlot = minOf(config.maxTradeSizeSol.coerceAtLeast(0.01), spendable * 0.20)
@@ -656,7 +674,7 @@ class AgentOrchestrator(
     spendableSol: Double,
     isLive: Boolean
   ): Double? {
-    if (spendableSol < 0.01) {
+    if (spendableSol < 0.001) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "BUY BLOCKED • spendable balance is below 0.01 SOL", report.mint)
       return null
@@ -669,13 +687,13 @@ class AgentOrchestrator(
       val liquiditySol = (report.liquidityUsd ?: 0.0) / config.solPriceUsd.coerceAtLeast(1.0)
       val liquidityLimited = liquiditySol * (config.liquidityUsageCapPct / 100.0)
       val sized = minOf(config.maxTradeSizeSol, riskLimited, liquidityLimited, spendableSol)
-      if (!sized.isFinite() || sized < 0.01) {
+      if (!sized.isFinite() || sized < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "AUTO SIZE BLOCKED • risk/liquidity/wallet limits produce entry below 0.01 SOL", report.mint)
         return null
       }
       val impactCapped = capEntryByEstimatedPriceImpact(report, sized, config)
-      if (impactCapped < 0.01) {
+      if (impactCapped < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "AUTO SIZE BLOCKED • price-impact limit leaves entry below 0.01 SOL", report.mint)
         return null
