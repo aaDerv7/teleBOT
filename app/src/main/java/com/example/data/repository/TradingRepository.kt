@@ -231,10 +231,10 @@ class TradingRepository(private val database: AppDatabase) {
 
       val safeEntryMc = pos.entryMarketCapUsd.coerceAtLeast(1.0)
       val multiplier = newMarketCapUsd / safeEntryMc
-      val newPnlPct = (multiplier - 1.0) * 100.0
       val newValueSol = (pos.principalSol * multiplier).coerceAtLeast(0.0)
-      // PnL is net of the actual/estimated buy-side cost already included in investedSol.
+      // PnL and risk triggers include the actual/estimated buy-side cost in investedSol.
       val newPnlSol = newValueSol - pos.investedSol
+      val newPnlPct = if (pos.investedSol > 0.0) newPnlSol / pos.investedSol * 100.0 else -100.0
       val newPeak = maxOf(pos.peakMarketCapUsd, newMarketCapUsd)
 
       val next = pos.copy(
