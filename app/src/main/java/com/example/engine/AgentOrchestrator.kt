@@ -86,6 +86,7 @@ class AgentOrchestrator(
   private val liveEntryReservationMutex = Mutex()
   private val mintEntryMutexes = ConcurrentHashMap<String, Mutex>()
   private var reservedLiveEntrySol = 0.0
+  @Volatile private var recentConfirmationLatencyMs = 0L
 
   private var pipelineJobs: List<Job> = emptyList()
 
@@ -666,7 +667,8 @@ class AgentOrchestrator(
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) return
       val executionQuote = AdaptiveExecutionPolicy.quote(
-        config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd
+        config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd,
+        networkCongestion = networkCongestionEstimate()
       )
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionConfig)) return
@@ -762,6 +764,7 @@ class AgentOrchestrator(
 
     var releaseReservation = true
     try {
+      val submissionStartedAt = System.currentTimeMillis()
       val result = lightningClient.trade(
         allocation.apiKey, "buy", report.mint, allocation.entrySizeSol, true,
         allocation.slippagePct, allocation.priorityFeeSol, pumpPortalPool(pool)
@@ -775,7 +778,9 @@ class AgentOrchestrator(
       repository.addLog(AgentType.SNIPER, LogLevel.EXEC,
         "LIGHTNING BUY submitted • ${String.format(Locale.US, "%.3f", allocation.entrySizeSol)} SOL • ${signature.take(10)}…",
         report.mint)
-      if (!lightningClient.awaitConfirmation(signature)) {
+      val buyConfirmed = lightningClient.awaitConfirmation(signature)
+      recentConfirmationLatencyMs = (System.currentTimeMillis() - submissionStartedAt).coerceAtLeast(0L)
+      if (!buyConfirmed) {
         // The transaction may have landed despite a confirmation timeout. Keep its
         // reservation for this process session rather than risk double-spending.
         releaseReservation = false
@@ -992,8 +997,10 @@ class AgentOrchestrator(
       val urgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true)) 1.0 else 0.65
       val executionQuote = AdaptiveExecutionPolicy.quote(
         config.slippagePct, config.priorityFeeSol, position.principalSol * percent / 100.0,
-        liquidityUsd = null, volatilityPct = kotlin.math.abs(position.pnlPct) * 0.05, urgency = urgency
+        liquidityUsd = null, volatilityPct = kotlin.math.abs(position.pnlPct) * 0.05,
+        urgency = urgency, networkCongestion = networkCongestionEstimate()
       )
+      val submissionStartedAt = System.currentTimeMillis()
       val result = lightningClient.trade(apiKey, "sell", position.contractAddress, "$percent%", false, executionQuote.slippagePct, executionQuote.priorityFeeSol, pumpPortalPool(position.pool))
       if (!result.isSuccess) {
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING SELL failed: ${result.error}", position.contractAddress)
@@ -1001,7 +1008,9 @@ class AgentOrchestrator(
       }
       val signature = result.signature!!
       repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "LIGHTNING SELL submitted • ${signature.take(10)}…", position.contractAddress)
-      if (!lightningClient.awaitConfirmation(signature)) {
+      val sellConfirmed = lightningClient.awaitConfirmation(signature)
+      recentConfirmationLatencyMs = (System.currentTimeMillis() - submissionStartedAt).coerceAtLeast(0L)
+      if (!sellConfirmed) {
         repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position left open for verification", position.contractAddress)
         return
       }
@@ -1036,6 +1045,9 @@ class AgentOrchestrator(
       pendingLiveSells.remove(position.id)
     }
   }
+
+  private fun networkCongestionEstimate(): Double =
+    ((recentConfirmationLatencyMs - 1_000L).toDouble() / 9_000.0).coerceIn(0.0, 1.0)
 
   private fun pumpPortalPool(pool: String): String = when {
     pool.contains("raydium", true) -> "raydium"
@@ -1152,7 +1164,8 @@ class AgentOrchestrator(
     val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true)) 1.0 else 0.65
     val executionQuote = AdaptiveExecutionPolicy.quote(
       config.slippagePct, config.priorityFeeSol, position.principalSol * fractionForPolicy,
-      liquidityUsd = null, volatilityPct = kotlin.math.abs(position.pnlPct) * 0.05, urgency = sellUrgency
+      liquidityUsd = null, volatilityPct = kotlin.math.abs(position.pnlPct) * 0.05,
+      urgency = sellUrgency, networkCongestion = networkCongestionEstimate()
     )
     val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
     val paperSettlement = if (position.isPaper) {
