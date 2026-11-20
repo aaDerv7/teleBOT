@@ -50,7 +50,6 @@ class AgentOrchestrator(
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 15_000L
-    private const val SEEN_CA_TTL_MS = 30L * 60L * 1000L
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -65,7 +64,6 @@ class AgentOrchestrator(
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
   private val analystAuditsLock = Any()
   val analystAudits: StateFlow<List<AnalystAuditRecord>> = _analystAudits.asStateFlow()
-  private val seenContracts = ConcurrentHashMap<String, Long>()
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
   // Reserves funds across parallel Analyst PASS events so each entry sizes against a distinct balance slice.
   private val liveEntryReservationMutex = Mutex()
@@ -188,14 +186,6 @@ class AgentOrchestrator(
   }
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig) {
-    val now = System.currentTimeMillis()
-
-    // Prune expired entries
-    seenContracts.entries.removeIf { now - it.value > SEEN_CA_TTL_MS }
-    if (seenContracts.putIfAbsent(signal.contractAddress, now) != null) {
-      return
-    }
-
     // Migration events identify tokens that have graduated to a DEX pool.
     // Analyst validates the actual pool and liquidity before any entry.
 
@@ -223,7 +213,6 @@ class AgentOrchestrator(
       repository.addLog(AgentType.SCOUT, LogLevel.PASS,
         "MIGRATION DETECTED • ${signal.symbol} • sent to Analyst", signal.contractAddress)
     } else {
-      seenContracts.remove(signal.contractAddress)
       repository.addLog(AgentType.ANALYST, LogLevel.WARN,
         "Analyst queue full; migrated token not submitted", signal.contractAddress)
     }
@@ -411,12 +400,32 @@ class AgentOrchestrator(
       return
     }
 
-    val sameMintEntries = active.count { it.contractAddress.equals(report.mint, ignoreCase = true) }
-    val mintLimit = config.maxEntriesPerMint.coerceIn(1, 20)
-    if (sameMintEntries >= mintLimit) {
-      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "Skipped ${report.symbol}: max entries per mint ($sameMintEntries/$mintLimit) reached", report.mint)
+    val sameMintActive = active.filter { it.contractAddress.equals(report.mint, ignoreCase = true) }
+    if (sameMintActive.isNotEmpty()) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "SEQUENTIAL ENTRY WAIT • ${report.symbol} • previous entry is still open", report.mint)
       return
+    }
+
+    val mintLimit = config.maxEntriesPerMint.coerceIn(1, 20)
+    val completedEntries = repository.countAllEntriesForMint(report.mint, isPaper)
+    if (completedEntries >= mintLimit) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "SEQUENCE COMPLETE • ${report.symbol} • max entries reached ($completedEntries/$mintLimit)", report.mint)
+      return
+    }
+    if (repository.hasStopLossForMint(report.mint, isPaper)) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "SEQUENCE HALTED • ${report.symbol} • previous Stop Loss", report.mint)
+      return
+    }
+    if (completedEntries > 0) {
+      val previous = repository.getLatestEntryForMint(report.mint, isPaper)
+      if (previous == null || previous.status != "CLOSED" || previous.pnlSol <= 0.0) {
+        repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+          "SEQUENTIAL ENTRY WAIT • ${report.symbol} • previous entry must close in net profit", report.mint)
+        return
+      }
     }
 
     val currentMintExposure = active
@@ -714,6 +723,30 @@ class AgentOrchestrator(
         "Auto-compounded trade size: ${String.format(Locale.US, "%.3f", config.tradeSizeSol)} -> ${String.format(Locale.US, "%.3f", nextTradeSizeSol)} SOL",
         closed.contractAddress
       )
+    }
+
+    // A new sequence entry is allowed only after a full close with realized net profit.
+    // Re-run Analyst on fresh market/security data; never reuse the old PASS blindly.
+    if (closed.status == "CLOSED" && closed.pnlSol > 0.0 && reason != "SL") {
+      val latestConfig = _currentConfig.value
+      if (latestConfig.engineEnabled) {
+        repository.addLog(
+          AgentType.SNIPER, LogLevel.INFO,
+          "NEXT ENTRY UNLOCKED • ${closed.symbol} • previous entry closed in profit; refreshing Analyst",
+          closed.contractAddress
+        )
+        dispatchScoutToAnalyst(
+          NewPairSignal(
+            contractAddress = closed.contractAddress,
+            symbol = closed.symbol,
+            liquidityUsd = 0.0,
+            marketCapUsd = 0.0,
+            pool = closed.pool,
+            firstSeenAtMs = System.currentTimeMillis()
+          ),
+          latestConfig
+        )
+      }
     }
   }
 
