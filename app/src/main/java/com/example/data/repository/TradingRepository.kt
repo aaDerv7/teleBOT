@@ -139,7 +139,8 @@ class TradingRepository(private val database: AppDatabase) {
     tokenName: String? = null,
     tokenImageUrl: String? = null,
     maxEntriesPerMint: Int = 3,
-    maxExposurePerMintSol: Double = 1.5
+    maxExposurePerMintSol: Double = 1.5,
+    principalSol: Double = investedSol
   ): Result<PositionEntity> {
     return database.withTransaction {
       val activeForMint = positionDao.countActiveByContract(contractAddress, isPaper)
@@ -201,7 +202,9 @@ class TradingRepository(private val database: AppDatabase) {
         currentMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
         peakMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
         investedSol = investedSol,
-        currentValueSol = investedSol,
+        principalSol = principalSol.coerceAtLeast(0.0),
+        realizedPnlSol = 0.0,
+        currentValueSol = principalSol.coerceAtLeast(0.0),
         pnlPct = 0.0,
         pnlSol = 0.0,
         isPaper = isPaper,
@@ -229,7 +232,8 @@ class TradingRepository(private val database: AppDatabase) {
       val safeEntryMc = pos.entryMarketCapUsd.coerceAtLeast(1.0)
       val multiplier = newMarketCapUsd / safeEntryMc
       val newPnlPct = (multiplier - 1.0) * 100.0
-      val newValueSol = (pos.investedSol * multiplier).coerceAtLeast(0.0)
+      val newValueSol = (pos.principalSol * multiplier).coerceAtLeast(0.0)
+      // PnL is net of the actual/estimated buy-side cost already included in investedSol.
       val newPnlSol = newValueSol - pos.investedSol
       val newPeak = maxOf(pos.peakMarketCapUsd, newMarketCapUsd)
 
@@ -274,6 +278,7 @@ class TradingRepository(private val database: AppDatabase) {
       val realizedPnlSol = exitPnlSol ?: (pos.pnlSol * clampedFraction)
       val realizedPnlPct = exitPnlPct ?: pos.pnlPct
       val returnedSol = (pos.investedSol * clampedFraction + realizedPnlSol).coerceAtLeast(0.0)
+      val cumulativeRealizedPnl = pos.realizedPnlSol + realizedPnlSol
 
       val wallet = walletDao.getWalletOnce(walletId(pos.isPaper)) ?: defaultWallet(pos.isPaper)
       walletDao.upsert(
@@ -288,7 +293,8 @@ class TradingRepository(private val database: AppDatabase) {
         pos.copy(
           status = PositionStatus.CLOSED.name,
           pnlPct = realizedPnlPct,
-          pnlSol = realizedPnlSol,
+          pnlSol = cumulativeRealizedPnl,
+          realizedPnlSol = cumulativeRealizedPnl,
           currentValueSol = returnedSol,
           closedAtMillis = System.currentTimeMillis(),
           closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else reason
@@ -299,6 +305,8 @@ class TradingRepository(private val database: AppDatabase) {
         pos.copy(
           status = PositionStatus.OPEN.name,
           investedSol = pos.investedSol * remainingRatio,
+          principalSol = pos.principalSol * remainingRatio,
+          realizedPnlSol = cumulativeRealizedPnl,
           currentValueSol = pos.currentValueSol * remainingRatio,
           pnlSol = pos.pnlSol * remainingRatio,
           pnlPct = realizedPnlPct,
