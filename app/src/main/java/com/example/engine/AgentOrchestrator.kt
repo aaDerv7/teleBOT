@@ -2,6 +2,7 @@ package com.example.engine
 
 import com.example.data.local.PositionEntity
 import com.example.data.local.TradeExecutionEntity
+import com.example.data.local.TradePredictionEntity
 import com.example.data.preferences.SettingsPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.model.AgentConfig
@@ -440,8 +441,27 @@ class AgentOrchestrator(
       averageLossPct = losses.map { kotlin.math.abs(it.pnlPct) }.average().takeIf { it.isFinite() } ?: 0.0,
       roundTripCostPct = 0.0
     )
+    val predictionId = java.util.UUID.randomUUID().toString()
+    repository.recordPrediction(TradePredictionEntity(
+      predictionId = predictionId,
+      mint = candidate.contractAddress,
+      mode = if (config.isLiveMode) "LIVE" else "PAPER",
+      marketRegime = features.regime.name,
+      momentumPct = features.momentumPct,
+      volatilityPct = features.volatilityPct,
+      liquidityChangePct = features.liquidityChangePct,
+      probabilityProfit = probability.probabilityProfit,
+      probabilityLoss = probability.probabilityLoss,
+      probabilityOther = probability.probabilityOther,
+      confidence = probability.confidence,
+      expectedNetReturnPct = probability.expectedNetReturnPct
+    ))
+    val priorPredictions = repository.getRecentPredictions(500).filter { it.outcomeNetReturnPct != null }
+    val calibration = ProbabilityEngine.calibrate(priorPredictions.map {
+      it.probabilityProfit to (it.outcomeNetReturnPct!! > 0.0)
+    })
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • historical net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}%",
+      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • calibration n=${calibration.sampleCount} Brier=${String.format(Locale.US, "%.3f", calibration.brierScore)}",
       candidate.contractAddress)
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
@@ -510,7 +530,8 @@ class AgentOrchestrator(
       insiderPct = rug?.insiderPct, liquidityUsd = liquidity, marketCapUsd = marketCap,
       reasons = reasons.ifEmpty { listOf("RugCheck Good • configured security and market checks passed") },
       tokenName = jupiter.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
-      imageUrl = jupiter.imageUrl
+      imageUrl = jupiter.imageUrl,
+      predictionId = predictionId
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
@@ -654,7 +675,8 @@ class AgentOrchestrator(
         solPriceUsd = config.solPriceUsd, tokenName = report.tokenName, tokenImageUrl = report.imageUrl,
         maxEntriesPerMint = config.maxEntriesPerMint,
         maxExposurePerMintSol = exposureLimit,
-        principalSol = entrySizeSol
+        principalSol = entrySizeSol,
+        predictionId = report.predictionId
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
@@ -765,7 +787,8 @@ class AgentOrchestrator(
       val openResult = repository.openPosition(
         report.mint, report.symbol, pool, entryMc, recordedCostSol, false,
         config.solPriceUsd, report.tokenName, report.imageUrl, config.maxEntriesPerMint,
-        config.maxExposurePerMintSol, allocation.entrySizeSol
+        config.maxExposurePerMintSol, allocation.entrySizeSol,
+        predictionId = report.predictionId
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
@@ -1143,6 +1166,10 @@ class AgentOrchestrator(
       reason = reason,
       solPriceUsd = config.solPriceUsd
     ) ?: return
+
+    if (closed.status == "CLOSED") {
+      repository.resolvePrediction(position.predictionId, closed.pnlPct)
+    }
 
     paperSettlement?.let { settlement ->
       repository.recordExecution(TradeExecutionEntity(
