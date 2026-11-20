@@ -75,6 +75,11 @@ data class TradeExecutionEntity(
   val estimatedPriceImpactPct: Double? = null,
   val liquiditySnapshotUsd: Double? = null,
   val transactionSignature: String? = null,
+  val tokenAmountDelta: Double? = null,
+  val effectivePriceSolPerToken: Double? = null,
+  val parsedSlot: Long? = null,
+  val parsedBlockTime: Long? = null,
+  val parseStatus: String? = null,
   val timestampMillis: Long = System.currentTimeMillis(),
   val notes: String? = null
 )
