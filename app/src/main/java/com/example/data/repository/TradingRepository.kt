@@ -291,7 +291,7 @@ class TradingRepository(private val database: AppDatabase) {
           pnlSol = realizedPnlSol,
           currentValueSol = returnedSol,
           closedAtMillis = System.currentTimeMillis(),
-          closeReason = reason
+          closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else reason
         )
       } else {
         // Partial sell leaves remaining exposure open
@@ -302,7 +302,7 @@ class TradingRepository(private val database: AppDatabase) {
           currentValueSol = pos.currentValueSol * remainingRatio,
           pnlSol = pos.pnlSol * remainingRatio,
           pnlPct = realizedPnlPct,
-          closeReason = reason
+          closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else (pos.closeReason ?: reason)
         )
       }
       positionDao.update(next)
