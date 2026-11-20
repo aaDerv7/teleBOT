@@ -32,6 +32,13 @@ class QuantCoreTest {
     assertTrue(result.expectedNetReturnPct > 0.0)
   }
 
+  @Test fun probabilityCalibrationMeasuresResolvedForecasts() {
+    val result = ProbabilityEngine.calibrate(listOf(0.8 to true, 0.7 to false))
+    assertEquals(2, result.sampleCount)
+    assertTrue(result.brierScore > 0.0)
+    assertTrue(result.calibrationBias > 0.0)
+  }
+
   @Test fun tournamentPenalizesDrawdownAndSmallSamples() {
     val ranking = StrategyTournament.rank(listOf(
       StrategyResult("small-lucky", listOf(20.0, 15.0)),
