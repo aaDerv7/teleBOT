@@ -56,3 +56,24 @@ data class WalletBalanceEntity(
   val realizedPnlSol: Double = 0.0,
   val updatedAtMillis: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "trade_executions")
+data class TradeExecutionEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val positionId: Long? = null,
+  val contractAddress: String,
+  val symbol: String,
+  val side: String,
+  val mode: String,
+  val pool: String,
+  val status: String,
+  val requestedAmountSol: Double,
+  val walletDeltaSol: Double? = null,
+  val networkFeeSol: Double? = null,
+  val requestedSlippagePct: Double,
+  val estimatedPriceImpactPct: Double? = null,
+  val liquiditySnapshotUsd: Double? = null,
+  val transactionSignature: String? = null,
+  val timestampMillis: Long = System.currentTimeMillis(),
+  val notes: String? = null
+)
