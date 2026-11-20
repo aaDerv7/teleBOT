@@ -658,7 +658,9 @@ class AgentOrchestrator(
     val roundTripFeeSol = estimatedSideFeeSol(config, entrySizeSol) * 2.0
     val feeBurdenPct = if (entrySizeSol > 0.0) roundTripFeeSol / entrySizeSol * 100.0 else Double.POSITIVE_INFINITY
     if (!feeBurdenPct.isFinite() || feeBurdenPct > 10.0) {
-      val minimumEntrySol = roundTripFeeSol / 0.10
+      // Solve fixed round-trip costs + 2% Lightning service fees <= 10% of entry.
+      val fixedRoundTripFeeSol = (config.priorityFeeSol.coerceAtLeast(0.000001) + 0.00001) * 2.0
+      val minimumEntrySol = fixedRoundTripFeeSol / 0.08
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "FEE CHECK BLOCKED • entry ${String.format(Locale.US, "%.4f", entrySizeSol)} SOL • round-trip fee ${String.format(Locale.US, "%.6f", roundTripFeeSol)} SOL (${String.format(Locale.US, "%.1f", feeBurdenPct)}%) • required entry ≥ ${String.format(Locale.US, "%.4f", minimumEntrySol)} SOL",
         report.mint)
