@@ -21,6 +21,7 @@ class SettingsPreferencesRepository(private val context: Context) {
   private object Keys {
     val IS_LIVE_MODE = booleanPreferencesKey("is_live_mode")
     val ENGINE_ENABLED = booleanPreferencesKey("engine_enabled")
+    val FULL_AUTO_MODE_ENABLED = booleanPreferencesKey("full_auto_mode_enabled")
     val SOL_PRICE_USD = doublePreferencesKey("sol_price_usd")
 
     // Agent automation modes
@@ -82,6 +83,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       sniperAutoEnabled = prefs[Keys.SNIPER_AUTO_ENABLED] ?: true,
       isLiveMode = prefs[Keys.IS_LIVE_MODE] ?: false,
       engineEnabled = prefs[Keys.ENGINE_ENABLED] ?: false,
+      fullAutoModeEnabled = prefs[Keys.FULL_AUTO_MODE_ENABLED] ?: false,
       solPriceUsd = prefs[Keys.SOL_PRICE_USD] ?: 144.78,
       minLiquidityUsd = prefs[Keys.MIN_LIQUIDITY_USD] ?: 10_000.0,
       maxMarketCapUsd = prefs[Keys.MAX_MARKET_CAP_USD] ?: 100_000.0,
@@ -139,6 +141,7 @@ class SettingsPreferencesRepository(private val context: Context) {
 
   suspend fun updateAllAgentSettings(config: AgentConfig) {
     context.dataStore.edit { prefs ->
+      prefs[Keys.FULL_AUTO_MODE_ENABLED] = config.fullAutoModeEnabled
       prefs[Keys.SCOUT_AUTO_ENABLED] = config.scoutAutoEnabled
       prefs[Keys.ANALYST_AUTO_ENABLED] = config.analystAutoEnabled
       prefs[Keys.RISK_AUTO_ENABLED] = config.riskAutoEnabled
