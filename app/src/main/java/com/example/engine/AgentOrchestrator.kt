@@ -568,8 +568,7 @@ class AgentOrchestrator(
   private fun estimatedSideFeeSol(config: AgentConfig): Double =
     config.priorityFeeSol.coerceAtLeast(0.000001) + 0.002
 
-  // The Build #96 risk-sizing math is intentionally unchanged; only available spendable
-  // balance is reduced by reservations held by other in-flight Sniper entries.
+  // Fee-aware risk sizing; available spendable balance also excludes reservations held by other Sniper entries.
   private suspend fun calculateEntrySize(
     report: AnalystAuditRecord,
     config: AgentConfig,
