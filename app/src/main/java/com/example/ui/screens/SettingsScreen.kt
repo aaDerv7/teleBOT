@@ -184,7 +184,7 @@ fun SettingsScreen(
       // 1. Scout — discovery only; no market filters here.
       item {
         AgentConfigSection(title = "1. Scout • Discovery", accentColor = ScoutTint) {
-          TerminalSwitchRow(label = "Auto Mode • Continuous Discovery", checked = scoutAuto, onCheckedChange = { scoutAuto = it })
+          TerminalSwitchRow(label = "Auto Mode • Continuous Discovery", checked = fullAutoMode || scoutAuto, onCheckedChange = { scoutAuto = it })
           Text("Scout Auto controls discovery behavior; already emitted signals are never blocked from downstream agents.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("Source: PumpPortal WebSocket", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
           Text("Migration-only discovery • PumpSwap candidates", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -195,7 +195,7 @@ fun SettingsScreen(
       // 2. Analyst
       item {
         AgentConfigSection(title = "2. Analyst • Contract Audit", accentColor = AnalystTint) {
-          TerminalSwitchRow(label = "Auto Mode • Security & Market Audit", checked = analystAuto, onCheckedChange = { analystAuto = it })
+          TerminalSwitchRow(label = "Auto Mode • Security & Market Audit", checked = fullAutoMode || analystAuto, onCheckedChange = { analystAuto = it })
           Text("Analyst Auto controls its own audit automation; completed PASS results are forwarded to Sniper regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(label = "Minimum Liquidity ($)", value = minLiq, onValueChange = { minLiq = it }, enabled = !fullAutoMode && !analystAuto, modifier = Modifier.weight(1f))
@@ -249,9 +249,9 @@ fun SettingsScreen(
       // 3. Sniper
       item {
         AgentConfigSection(title = "3. Sniper • Execution", accentColor = SniperTint) {
-          TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = sniperAuto, onCheckedChange = { sniperAuto = it })
+          TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = fullAutoMode || sniperAuto, onCheckedChange = { sniperAuto = it })
           Text("Sniper Auto is an execution preference; Analyst PASS routing remains active in both PAPER and LIVE modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = autoSizing, onCheckedChange = { autoSizing = it })
+          TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = fullAutoMode || autoSizing, onCheckedChange = { autoSizing = it })
           Text(if (autoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, price impact and spendable wallet balance. Auto Buy selects MICRO (<$20), SMALL ($20–100) or GROWTH ($100+) from wallet balance and adapts the priority-fee ceiling." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("Auto-sized entries can start at 0.001 SOL. MICRO fee ceiling: 0.00005 SOL/side; SMALL: 0.0001 SOL/side; GROWTH: 0.0005 SOL/side. Estimates include PumpPortal Lightning's 1% service fee plus network/priority fees. Fee and reserve checks remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -285,7 +285,7 @@ fun SettingsScreen(
               modifier = Modifier.weight(1f)
             )
           }
-          TerminalSwitchRow(label = "AUTO MAX POSITIONS • Balance-aware", checked = autoMaxPositions, onCheckedChange = { autoMaxPositions = it })
+          TerminalSwitchRow(label = "AUTO MAX POSITIONS • Balance-aware", checked = fullAutoMode || autoMaxPositions, onCheckedChange = { autoMaxPositions = it })
           Text(if (autoMaxPositions) "Active position capacity is recalculated from available balance, wallet reserve and estimated round-trip fees. Max Positions below is the hard ceiling." else "Uses the fixed global position limit below.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -370,7 +370,7 @@ fun SettingsScreen(
       // 4. Risk
       item {
         AgentConfigSection(title = "4. Risk • Position Guardian", accentColor = RiskTint) {
-          TerminalSwitchRow(label = "Auto Mode • Position Protection", checked = riskAuto, onCheckedChange = { riskAuto = it })
+          TerminalSwitchRow(label = "Auto Mode • Position Protection", checked = fullAutoMode || riskAuto, onCheckedChange = { riskAuto = it })
           Text("Risk Auto controls its own protection mode; position and exit events continue through the pipeline regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.weight(1f))
@@ -384,7 +384,7 @@ fun SettingsScreen(
       // 5. Bank
       item {
         AgentConfigSection(title = "5. Bank • Treasury & Compounding", accentColor = BankTint) {
-          TerminalSwitchRow(label = "Auto Mode • Exit & Treasury", checked = bankAuto, onCheckedChange = { bankAuto = it })
+          TerminalSwitchRow(label = "Auto Mode • Exit & Treasury", checked = fullAutoMode || bankAuto, onCheckedChange = { bankAuto = it })
           Text("Bank Auto controls treasury automation; every completed exit is still recorded and handed to Bank regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !bankAuto, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
