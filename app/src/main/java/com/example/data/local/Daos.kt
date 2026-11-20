@@ -99,3 +99,16 @@ interface TradeExecutionDao {
   @Insert(onConflict = OnConflictStrategy.IGNORE)
   suspend fun insert(execution: TradeExecutionEntity): Long
 }
+
+
+@Dao
+interface MarketTickDao {
+  @Query("SELECT * FROM market_ticks WHERE mint = :mint ORDER BY timestampMillis DESC LIMIT :limit")
+  suspend fun recent(mint: String, limit: Int): List<MarketTickEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(tick: MarketTickEntity)
+
+  @Query("DELETE FROM market_ticks WHERE timestampMillis < :cutoffMillis")
+  suspend fun pruneBefore(cutoffMillis: Long)
+}
