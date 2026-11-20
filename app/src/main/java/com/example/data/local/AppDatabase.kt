@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     AgentLogEntity::class,
     WalletBalanceEntity::class,
   ],
-  version = 2,
+  version = 3,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -30,6 +30,13 @@ abstract class AppDatabase : RoomDatabase() {
         db.execSQL("ALTER TABLE positions ADD COLUMN tokenImageUrl TEXT")
       }
     }
+    private val MIGRATION_2_3 = object : Migration(2, 3) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE positions ADD COLUMN principalSol REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE positions ADD COLUMN realizedPnlSol REAL NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE positions SET principalSol = investedSol WHERE principalSol = 0")
+      }
+    }
     @Volatile private var INSTANCE: AppDatabase? = null
 
     fun getInstance(context: Context): AppDatabase {
@@ -38,7 +45,7 @@ abstract class AppDatabase : RoomDatabase() {
           context.applicationContext,
           AppDatabase::class.java,
           "solbot_terminal.db"
-        ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
       }
     }
   }
