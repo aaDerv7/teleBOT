@@ -563,10 +563,11 @@ class AgentOrchestrator(
     }
   }
 
-  // Conservative per-side estimate: configured priority fee plus the existing 0.002 SOL
-  // execution buffer. Actual Live PnL is settled from the confirmed wallet balance delta.
+  // Paper/AutoSizing estimate: configured priority fee plus a small base network-fee estimate.
+  // The 0.002 SOL Live execution buffer is reserved liquidity, not booked as a fee.
+  // Live PnL uses the confirmed wallet delta, which captures the actual transaction outflow/inflow.
   private fun estimatedSideFeeSol(config: AgentConfig): Double =
-    config.priorityFeeSol.coerceAtLeast(0.000001) + 0.002
+    config.priorityFeeSol.coerceAtLeast(0.000001) + 0.00001
 
   // Fee-aware risk sizing; available spendable balance also excludes reservations held by other Sniper entries.
   private suspend fun calculateEntrySize(
