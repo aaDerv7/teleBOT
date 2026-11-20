@@ -72,6 +72,7 @@ data class TradeExecutionEntity(
   val walletDeltaSol: Double? = null,
   val networkFeeSol: Double? = null,
   val requestedSlippagePct: Double,
+  val requestedPriorityFeeSol: Double? = null,
   val estimatedPriceImpactPct: Double? = null,
   val liquiditySnapshotUsd: Double? = null,
   val transactionSignature: String? = null,
