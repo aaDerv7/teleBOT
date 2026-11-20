@@ -746,7 +746,8 @@ class AgentOrchestrator(
         return@withLock null
       }
       val executionQuote = AdaptiveExecutionPolicy.quote(
-        config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd
+        config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd,
+        networkCongestion = networkCongestionEstimate()
       )
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionConfig)) return@withLock null
