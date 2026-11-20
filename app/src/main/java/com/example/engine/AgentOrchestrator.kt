@@ -430,7 +430,7 @@ class AgentOrchestrator(
 
     val currentMintExposure = active
       .filter { it.contractAddress.equals(report.mint, ignoreCase = true) }
-      .sumOf { it.investedSol }
+      .sumOf { it.principalSol }
     val exposureLimit = config.maxExposurePerMintSol.coerceIn(0.01, 100.0)
     val remainingMintExposure = (exposureLimit - currentMintExposure).coerceAtLeast(0.0)
     if (remainingMintExposure < 0.01) {
