@@ -452,12 +452,12 @@ class AgentOrchestrator(
     if (!config.isLiveMode) {
       val walletBalanceSol = repository.getWalletOnce(isPaper = true).solBalance.coerceAtLeast(0.0)
       val spendableAfterReserve = (walletBalanceSol - config.walletReserveSol.coerceAtLeast(0.0)).coerceAtLeast(0.0)
-      val buyFeeEstimateSol = estimatedSideFeeSol(config)
       // Preserve the wallet reserve in Paper just as in Live mode.
       val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) return
       if (!passesFeeBurdenCheck(report, entrySizeSol, config)) return
+      val buyFeeEstimateSol = estimatedSideFeeSol(config, entrySizeSol)
       if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet cannot cover entry + estimated BUY fee", report.mint)
@@ -503,7 +503,6 @@ class AgentOrchestrator(
         return@withLock null
       }
       val reserveSol = config.walletReserveSol.coerceAtLeast(0.0)
-      val feeBufferSol = config.priorityFeeSol.coerceAtLeast(0.0) + 0.002
       // Size first against balance available after wallet reserve and other pending orders.
       val spendableBeforeFees = (walletBalanceSol - reserveSol - reservedLiveEntrySol).coerceAtLeast(0.0)
       if (spendableBeforeFees < 0.001) {
@@ -520,6 +519,7 @@ class AgentOrchestrator(
         return@withLock null
       }
       if (!passesFeeBurdenCheck(report, entrySizeSol, config)) return@withLock null
+      val feeBufferSol = config.priorityFeeSol.coerceAtLeast(0.0) + 0.002 + entrySizeSol * 0.01
       if (entrySizeSol + feeBufferSol > spendableBeforeFees) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet cannot cover entry + execution fee buffer after reserve", report.mint)
@@ -557,7 +557,7 @@ class AgentOrchestrator(
       }
       val settlement = lightningClient.getWalletSettlement(signature, allocation.walletAddress)
       val actualSpendSol = settlement?.walletDeltaSol?.let { (-it).takeIf { spent -> spent > 0.0 } }
-      val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config))
+      val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config, allocation.entrySizeSol))
       if (settlement == null) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY SETTLEMENT UNAVAILABLE • using conservative estimated cost; verify transaction • ${signature.take(10)}…",
@@ -599,9 +599,9 @@ class AgentOrchestrator(
   private fun applyCapitalProfile(walletBalanceSol: Double, config: AgentConfig): AgentConfig {
     if (!config.sniperAutoEnabled || !config.autoSizingEnabled) return config
     val priorityFeeCap = when (capitalProfileName(walletBalanceSol, config)) {
-      "MICRO" -> 0.0001
-      "SMALL" -> 0.0005
-      else -> Double.POSITIVE_INFINITY
+      "MICRO" -> 0.00005
+      "SMALL" -> 0.0001
+      else -> 0.0005
     }
     return config.copy(priorityFeeSol = minOf(config.priorityFeeSol, priorityFeeCap))
   }
@@ -614,7 +614,7 @@ class AgentOrchestrator(
     // Reserve roughly 20% of spendable funds per concurrent slot, plus estimated round-trip fees.
     // The configured global value remains a hard ceiling, never a target to exceed.
     val targetPrincipalPerSlot = minOf(config.maxTradeSizeSol.coerceAtLeast(0.01), spendable * 0.20)
-    val slotBudget = targetPrincipalPerSlot + estimatedSideFeeSol(config) * 2.0
+    val slotBudget = targetPrincipalPerSlot + estimatedSideFeeSol(config, targetPrincipalPerSlot) * 2.0
     if (slotBudget <= 0.0) return 0
     return (spendable / slotBudget).toInt().coerceIn(0, ceiling)
   }
@@ -655,7 +655,7 @@ class AgentOrchestrator(
     entrySizeSol: Double,
     config: AgentConfig
   ): Boolean {
-    val roundTripFeeSol = estimatedSideFeeSol(config) * 2.0
+    val roundTripFeeSol = estimatedSideFeeSol(config, entrySizeSol) * 2.0
     val feeBurdenPct = if (entrySizeSol > 0.0) roundTripFeeSol / entrySizeSol * 100.0 else Double.POSITIVE_INFINITY
     if (!feeBurdenPct.isFinite() || feeBurdenPct > 10.0) {
       val minimumEntrySol = roundTripFeeSol / 0.10
@@ -670,11 +670,10 @@ class AgentOrchestrator(
     return true
   }
 
-  // Paper/AutoSizing estimate: configured priority fee plus a small base network-fee estimate.
-  // The 0.002 SOL Live execution buffer is reserved liquidity, not booked as a fee.
-  // Live PnL uses the confirmed wallet delta, which captures the actual transaction outflow/inflow.
-  private fun estimatedSideFeeSol(config: AgentConfig): Double =
-    config.priorityFeeSol.coerceAtLeast(0.000001) + 0.00001
+  // One estimated side includes PumpPortal Lightning's 1% service fee, priority fee and base network fee.
+  // Live PnL uses confirmed wallet settlement, which captures actual service/network costs.
+  private fun estimatedSideFeeSol(config: AgentConfig, tradeSizeSol: Double = 0.0): Double =
+    config.priorityFeeSol.coerceAtLeast(0.000001) + 0.00001 + tradeSizeSol.coerceAtLeast(0.0) * 0.01
 
   // Fee-aware risk sizing; available spendable balance also excludes reservations held by other Sniper entries.
   private suspend fun calculateEntrySize(
@@ -855,7 +854,7 @@ class AgentOrchestrator(
     // wallet SOL delta from the confirmed transaction above.
     val paperNetPnlSol = if (position.isPaper) {
       val fraction = sellFraction.coerceIn(0.05, 1.0)
-      val netProceeds = (position.currentValueSol * fraction - estimatedSideFeeSol(config)).coerceAtLeast(0.0)
+      val netProceeds = (position.currentValueSol * fraction - estimatedSideFeeSol(config, position.currentValueSol * fraction)).coerceAtLeast(0.0)
       netProceeds - position.investedSol * fraction
     } else exitPnlSol
     val finalPnlPct = if (position.isPaper) {
