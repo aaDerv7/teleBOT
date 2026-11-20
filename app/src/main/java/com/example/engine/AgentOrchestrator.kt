@@ -11,6 +11,7 @@ import com.example.domain.model.LogLevel
 import com.example.domain.model.TargetPool
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +29,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+
+private data class PendingJupiterCandidate(
+  val candidate: NewPairSignal,
+  val rugCheck: Deferred<RugCheckData?>,
+  val firstSeenAtMs: Long,
+  var retryCount: Int = 0,
+  var nextRetryAtMs: Long = System.currentTimeMillis()
+)
 
 data class OrchestratorStatus(
   val isRunning: Boolean = false,
@@ -52,6 +61,8 @@ class AgentOrchestrator(
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 15_000L
+    private const val PENDING_MARKET_TTL_MS = 15 * 60_000L
+    private const val MAX_PENDING_MARKET_CANDIDATES = 300
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -62,6 +73,8 @@ class AgentOrchestrator(
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
   private val scoutQueue = Channel<NewPairSignal>(capacity = 256)
+  // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
+  private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
   private val nativeAnalyst = NativeAnalystClient()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
   private val analystAuditsLock = Any()
@@ -121,11 +134,35 @@ class AgentOrchestrator(
     }
     pumpPortal.start()
 
-    val analystDispatcherJobs = (1..6).map {
-      scope.launch {
-        for (candidate in scoutQueue) {
-          if (!isActive) break
-          dispatchScoutToAnalyst(candidate, _currentConfig.value)
+    // One scheduler owns token-discovery Jupiter calls. New migrations always win;
+    // pending tokens consume otherwise-idle request slots without retry bursts.
+    val analystDispatcherJob = scope.launch {
+      while (isActive) {
+        val newCandidate = scoutQueue.tryReceive().getOrNull()
+        if (newCandidate != null) {
+          beginJupiterCandidate(newCandidate, _currentConfig.value)
+          continue
+        }
+
+        val nextPending = synchronized(pendingJupiterCandidates) {
+          pendingJupiterCandidates.values.minByOrNull { it.nextRetryAtMs }
+        }
+        val now = System.currentTimeMillis()
+        if (nextPending != null && nextPending.nextRetryAtMs <= now) {
+          synchronized(pendingJupiterCandidates) {
+            pendingJupiterCandidates.remove(nextPending.candidate.contractAddress)
+          }
+          retryPendingJupiterCandidate(nextPending, _currentConfig.value)
+          continue
+        }
+
+        val waitMs = nextPending?.let { (it.nextRetryAtMs - now).coerceAtLeast(1L) }
+        if (waitMs == null) {
+          val candidate = scoutQueue.receiveCatching().getOrNull() ?: break
+          beginJupiterCandidate(candidate, _currentConfig.value)
+        } else {
+          val candidate = withTimeoutOrNull(waitMs) { scoutQueue.receiveCatching().getOrNull() }
+          if (candidate != null) beginJupiterCandidate(candidate, _currentConfig.value)
         }
       }
     }
@@ -137,7 +174,7 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpPortalJob, riskPollJob) + analystDispatcherJobs
+    pipelineJobs = listOf(configListenerJob, pumpPortalJob, riskPollJob, analystDispatcherJob)
   }
 
   fun stop() {
@@ -224,27 +261,37 @@ class AgentOrchestrator(
   }
 
 
-  private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
+  private suspend fun beginJupiterCandidate(candidate: NewPairSignal, config: AgentConfig) {
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "Analyzing ${candidate.symbol} • RugCheck + Jupiter Tokens v2 market check", candidate.contractAddress)
-
+      "Analyzing ${candidate.symbol} • RugCheck + Jupiter market check", candidate.contractAddress)
     val rugDeferred = scope.async {
       runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull()
     }
-    // Jupiter is the only market-data provider. Newly migrated pools may take time
-    // to become indexed, so wait/retry rather than substituting another indexer.
-    var marketSnapshot: JupiterMarketData? = null
-    repeat(8) { attempt ->
-      if (marketSnapshot == null) {
-        marketSnapshot = runCatching {
-          nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
-        }.getOrNull()
-        if (marketSnapshot == null && attempt < 7) delay(2_000L)
-      }
+    val market = runCatching {
+      nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
+    }.getOrNull()
+    if (market != null) {
+      evaluateAnalystCandidate(candidate, config, rugDeferred.await(), market)
+      return
     }
-    val rug = rugDeferred.await()
+    enqueuePendingJupiter(PendingJupiterCandidate(
+      candidate = candidate,
+      rugCheck = rugDeferred,
+      firstSeenAtMs = candidate.firstSeenAtMs,
+      retryCount = 0,
+      nextRetryAtMs = System.currentTimeMillis() + 5_000L
+    ))
+  }
 
-    if (marketSnapshot == null) {
+  private suspend fun retryPendingJupiterCandidate(
+    pending: PendingJupiterCandidate,
+    config: AgentConfig
+  ) {
+    val candidate = pending.candidate
+    val ageMs = System.currentTimeMillis() - pending.firstSeenAtMs
+    if (ageMs >= PENDING_MARKET_TTL_MS) {
+      pending.rugCheck.cancel()
+      val rug = runCatching { pending.rugCheck.await() }.getOrNull()
       val skipped = AnalystAuditRecord(
         mint = candidate.contractAddress,
         symbol = rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol,
@@ -257,21 +304,87 @@ class AgentOrchestrator(
         insiderPct = rug?.insiderPct,
         liquidityUsd = null,
         marketCapUsd = null,
-        reasons = listOf("SKIPPED • Jupiter market data unavailable after 8 attempts"),
+        reasons = listOf("Jupiter market data not indexed within 15 minutes"),
         tokenName = rug?.name?.takeIf { it.isNotBlank() }
       )
       synchronized(analystAuditsLock) {
         _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
       }
-      repository.addLog(
-        AgentType.ANALYST, LogLevel.WARN,
-        "SKIP ${candidate.symbol} • Jupiter market data unavailable after 8 attempts",
-        candidate.contractAddress
-      )
+      repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+        "SKIP ${candidate.symbol} • Jupiter indexing timeout after 15 minutes", candidate.contractAddress)
       return
     }
 
-    evaluateAnalystCandidate(candidate, config, rug, marketSnapshot)
+    val market = runCatching {
+      nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
+    }.getOrNull()
+    if (market != null) {
+      evaluateAnalystCandidate(candidate, config, pending.rugCheck.await(), market)
+      repository.addLog(AgentType.ANALYST, LogLevel.PASS,
+        "JUPITER INDEXED • ${candidate.symbol} • pending resolved after ${pending.retryCount + 1} checks",
+        candidate.contractAddress)
+      return
+    }
+
+    pending.retryCount += 1
+    val backoffMs = when (pending.retryCount) {
+      1 -> 10_000L
+      2 -> 20_000L
+      else -> 30_000L
+    }
+    pending.nextRetryAtMs = System.currentTimeMillis() + backoffMs
+    enqueuePendingJupiter(pending)
+  }
+
+  private suspend fun enqueuePendingJupiter(pending: PendingJupiterCandidate) {
+    val mint = pending.candidate.contractAddress
+    synchronized(pendingJupiterCandidates) {
+      if (pendingJupiterCandidates.containsKey(mint)) return
+      if (pendingJupiterCandidates.size >= MAX_PENDING_MARKET_CANDIDATES) {
+        val oldest = pendingJupiterCandidates.values.minByOrNull { it.firstSeenAtMs }
+        if (oldest != null) {
+          pendingJupiterCandidates.remove(oldest.candidate.contractAddress)
+          oldest.rugCheck.cancel()
+          scope.launch {
+            repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+              "PENDING QUEUE FULL • dropped oldest Jupiter wait candidate", oldest.candidate.contractAddress)
+          }
+        }
+      }
+      pendingJupiterCandidates[mint] = pending
+    }
+    repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+      "PENDING JUPITER INDEX • retry ${pending.retryCount} queued behind new migrations",
+      mint)
+    synchronized(analystAuditsLock) {
+      val existing = _analystAudits.value.firstOrNull { it.mint == mint }
+      val waiting = AnalystAuditRecord(
+        mint = mint,
+        symbol = existing?.symbol ?: pending.candidate.symbol,
+        pool = pending.candidate.pool,
+        decision = AnalystDecision.PENDING,
+        riskLevel = "Waiting for Jupiter",
+        riskScore = existing?.riskScore,
+        top10HoldersPct = existing?.top10HoldersPct,
+        devHoldingPct = existing?.devHoldingPct,
+        insiderPct = existing?.insiderPct,
+        liquidityUsd = null,
+        marketCapUsd = null,
+        reasons = listOf("Waiting for Jupiter indexing • background retry"),
+        tokenName = existing?.tokenName,
+        imageUrl = existing?.imageUrl
+      )
+      _analystAudits.value = (listOf(waiting) + _analystAudits.value.filterNot { it.mint == mint }).take(50)
+    }
+  }
+
+  private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
+    // Profitable re-entry sequences use the same priority scheduler as fresh migrations.
+    val queued = scoutQueue.trySend(candidate)
+    if (queued.isFailure) {
+      repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+        "Re-entry refresh queue full; retry not submitted", candidate.contractAddress)
+    }
   }
 
   private suspend fun evaluateAnalystCandidate(
