@@ -182,6 +182,9 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
         Metric("P(loss)", audit.probabilityLoss?.let { "${String.format(Locale.US, "%.1f", it * 100)}%" } ?: "—")
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Order flow", if (audit.orderFlowAvailable) "Available" else "Not connected")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Net EV", audit.expectedNetReturnPct?.let { "${String.format(Locale.US, "%+.2f", it)}%" } ?: "—")
         Metric("Confidence", audit.quantConfidence?.let { "${String.format(Locale.US, "%.0f", it * 100)}%" } ?: "—")
       }
