@@ -29,6 +29,7 @@ data class AnalystAuditRecord(
   val reasons: List<String>,
   val tokenName: String? = null,
   val imageUrl: String? = null,
+  val predictionId: String? = null,
   val checkedAtMillis: Long = System.currentTimeMillis()
 )
 
