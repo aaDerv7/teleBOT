@@ -30,6 +30,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.engine.AnalystAuditRecord
 import com.example.engine.AnalystDecision
+import com.example.data.local.AgentLogEntity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.example.ui.components.TerminalCard
 import com.example.ui.components.TokenAvatar
 import com.example.ui.theme.AnalystTint
@@ -52,8 +57,10 @@ import java.util.Locale
 @Composable
 fun AnalystScreen(
   audits: List<AnalystAuditRecord>,
+  logs: List<AgentLogEntity> = emptyList(),
   modifier: Modifier = Modifier
 ) {
+  var selectedSection by remember { mutableIntStateOf(0) }
   val formatter = SimpleDateFormat("HH:mm:ss", Locale.US)
   Column(
     modifier = modifier
@@ -85,7 +92,24 @@ fun AnalystScreen(
       }
     }
     Spacer(Modifier.height(12.dp))
-    if (audits.isEmpty()) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      listOf("COIN AUDITS", "MARKET INTELLIGENCE").forEachIndexed { index, label ->
+        Surface(
+          modifier = Modifier.weight(1f).clickable { selectedSection = index },
+          color = if (selectedSection == index) AnalystTint.copy(alpha = 0.16f) else TerminalSurface,
+          shape = RoundedCornerShape(9.dp),
+          border = BorderStroke(1.dp, if (selectedSection == index) AnalystTint else TerminalBorder)
+        ) {
+          Text(label, modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+            color = if (selectedSection == index) AnalystTint else TextSecondary,
+            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        }
+      }
+    }
+    Spacer(Modifier.height(12.dp))
+    if (selectedSection == 1) {
+      MarketIntelligenceDashboard(audits = audits, logs = logs)
+    } else if (audits.isEmpty()) {
       Surface(
         color = TerminalSurface,
         shape = RoundedCornerShape(14.dp),
@@ -209,4 +233,95 @@ private fun compact(value: Double): String = when {
   value >= 1_000_000 -> String.format(Locale.US, "%.2fM", value / 1_000_000)
   value >= 1_000 -> String.format(Locale.US, "%.1fK", value / 1_000)
   else -> String.format(Locale.US, "%.0f", value)
+}
+
+
+@Composable
+private fun MarketIntelligenceDashboard(
+  audits: List<AnalystAuditRecord>,
+  logs: List<AgentLogEntity>
+) {
+  val latest = audits.firstOrNull()
+  val quantLogs = logs.filter { it.message.contains("QUANT", true) }
+  val regimeLogs = logs.filter { it.message.contains("MARKET REGIME", true) }
+  val backtestLogs = quantLogs.filter { it.message.contains("backtest", true) || it.message.contains("champion", true) }
+  val latestQuant = quantLogs.firstOrNull()?.message
+  val latestBacktest = backtestLogs.firstOrNull()?.message
+  val brier = latestQuant?.let { Regex("Brier=([0-9.]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
+  val sampleCount = latestQuant?.let { Regex("calibration n=(\\d+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
+  val backtestCount = latestQuant?.let { Regex("backtest n=(\\d+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
+  val profitFactor = latestQuant?.let { Regex("PF=([0-9.]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
+  val champion = latestBacktest?.let { Regex("champion ([^•]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1)?.trim() }
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    verticalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    item {
+      IntelligenceSectionTitle("LIVE MARKET SNAPSHOT", "Data terbaru dari proses ANALYST")
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntelligenceMetric("REGIME", latest?.marketRegime ?: "Menunggu data", Modifier.weight(1f))
+        IntelligenceMetric("P(PROFIT)", latest?.probabilityProfit?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "—", Modifier.weight(1f))
+        IntelligenceMetric("P(LOSS)", latest?.probabilityLoss?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "—", Modifier.weight(1f))
+      }
+      Spacer(Modifier.height(8.dp))
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntelligenceMetric("NET EV", latest?.expectedNetReturnPct?.let { String.format(Locale.US, "%+.2f%%", it) } ?: "—", Modifier.weight(1f))
+        IntelligenceMetric("CONFIDENCE", latest?.quantConfidence?.let { String.format(Locale.US, "%.0f%%", it * 100) } ?: "—", Modifier.weight(1f))
+      }
+    }
+    item {
+      IntelligenceSectionTitle("MODEL CALIBRATION", "Confidence support dan akurasi probabilitas")
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntelligenceMetric("SAMPLES", sampleCount ?: "Belum ada", Modifier.weight(1f))
+        IntelligenceMetric("BRIER SCORE", brier ?: "Belum ada", Modifier.weight(1f))
+      }
+      Text("Brier Score makin rendah makin baik. Nilai belum tersedia sampai prediksi memiliki hasil yang bisa dievaluasi.", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
+    }
+    item {
+      IntelligenceSectionTitle("BACKTEST & TOURNAMENT", "Hasil replay historis lokal; bukan jaminan performa live")
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntelligenceMetric("BACKTEST N", backtestCount ?: "Belum ada", Modifier.weight(1f))
+        IntelligenceMetric("PROFIT FACTOR", profitFactor ?: "Belum ada", Modifier.weight(1f))
+      }
+      IntelligenceMetric("CHAMPION", champion ?: "Belum terpilih", Modifier.fillMaxWidth())
+      Text("Champion/challenger saat ini merupakan hasil evaluasi internal yang dicatat engine; promosi strategi otomatis ke trading live belum diaktifkan.", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
+    }
+    item {
+      IntelligenceSectionTitle("LATEST ENGINE SIGNALS", "QUANT dan MARKET REGIME")
+      val visible = (quantLogs.take(3) + regimeLogs.take(3)).sortedByDescending { it.timestampMillis }.take(6)
+      if (visible.isEmpty()) {
+        Surface(color = TerminalSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, TerminalBorder)) {
+          Text("Menunggu aktivitas agent. Dashboard tetap bisa dibuka tanpa coin atau log.", modifier = Modifier.padding(14.dp), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+      } else {
+        visible.forEach { log ->
+          Surface(color = TerminalSurface, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, TerminalBorder)) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text(log.agentName + " • " + log.level, color = AnalystTint, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+              Text(log.message, color = TextPrimary, style = MaterialTheme.typography.bodySmall)
+              Text(SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(log.timestampMillis)), color = TextMuted, style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun IntelligenceSectionTitle(title: String, subtitle: String) {
+  Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+    Text(title, color = AnalystTint, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+    Text(subtitle, color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+  }
+}
+
+@Composable
+private fun IntelligenceMetric(label: String, value: String, modifier: Modifier = Modifier) {
+  Surface(modifier = modifier, color = TerminalSurface, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, TerminalBorder)) {
+    Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text(label, color = TextMuted, style = MaterialTheme.typography.labelSmall)
+      Text(value, color = TextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+    }
+  }
 }
