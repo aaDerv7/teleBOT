@@ -24,6 +24,7 @@ data class PositionEntity(
   val openedAtMillis: Long = System.currentTimeMillis(),
   val closedAtMillis: Long? = null,
   val closeReason: String? = null,
+  val predictionId: String? = null,
   val tokenName: String? = null,
   val tokenImageUrl: String? = null
 )
@@ -99,4 +100,25 @@ data class MarketTickEntity(
   val sellVolumeUsd: Double = 0.0,
   val buyCount: Int = 0,
   val sellCount: Int = 0
+)
+
+
+@Entity(tableName = "prediction_records")
+data class TradePredictionEntity(
+  @PrimaryKey val predictionId: String,
+  val mint: String,
+  val mode: String,
+  val createdAtMillis: Long = System.currentTimeMillis(),
+  val marketRegime: String,
+  val momentumPct: Double,
+  val volatilityPct: Double,
+  val liquidityChangePct: Double,
+  val probabilityProfit: Double,
+  val probabilityLoss: Double,
+  val probabilityOther: Double,
+  val confidence: Double,
+  val expectedNetReturnPct: Double,
+  val positionId: Long? = null,
+  val outcomeNetReturnPct: Double? = null,
+  val resolvedAtMillis: Long? = null
 )
