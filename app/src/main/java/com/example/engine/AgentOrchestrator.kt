@@ -441,20 +441,24 @@ class AgentOrchestrator(
 
     if (!config.isLiveMode) {
       val walletBalanceSol = repository.getWalletOnce(isPaper = true).solBalance.coerceAtLeast(0.0)
-      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, walletBalanceSol, false) ?: return
-      val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
+      val buyFeeEstimateSol = estimatedSideFeeSol(config)
+      val spendableSol = (walletBalanceSol - buyFeeEstimateSol).coerceAtLeast(0.0)
+      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableSol, false) ?: return
+      val entrySizeSol = minOf(calculatedSize, remainingMintExposure - buyFeeEstimateSol)
       if (entrySizeSol < 0.01) return
+      val entryCostSol = entrySizeSol + buyFeeEstimateSol
       val entryMc = report.marketCapUsd ?: return
       val openResult = repository.openPosition(
         contractAddress = report.mint, symbol = report.symbol, pool = pool,
-        entryMarketCapUsd = entryMc, investedSol = entrySizeSol, isPaper = true,
+        entryMarketCapUsd = entryMc, investedSol = entryCostSol, isPaper = true,
         solPriceUsd = config.solPriceUsd, tokenName = report.tokenName, tokenImageUrl = report.imageUrl,
         maxEntriesPerMint = config.maxEntriesPerMint,
-        maxExposurePerMintSol = exposureLimit
+        maxExposurePerMintSol = exposureLimit,
+        principalSol = entrySizeSol
       )
       if (openResult.isSuccess) repository.addLog(
         AgentType.SNIPER, LogLevel.EXEC,
-        "PAPER BUY ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL @ MC $${formatCompact(entryMc)}",
+        "PAPER BUY ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL + est. fee ${String.format(Locale.US, "%.4f", buyFeeEstimateSol)} SOL @ MC ${formatCompact(entryMc)}",
         report.mint
       ) else repository.addLog(
         AgentType.SNIPER, LogLevel.WARN,
@@ -527,11 +531,19 @@ class AgentOrchestrator(
           report.mint)
         return
       }
+      val settlement = lightningClient.getWalletSettlement(signature, allocation.walletAddress)
+      val actualSpendSol = settlement?.walletDeltaSol?.let { (-it).takeIf { spent -> spent > 0.0 } }
+      val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config))
+      if (settlement == null) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "BUY SETTLEMENT UNAVAILABLE • using conservative estimated cost; verify transaction • ${signature.take(10)}…",
+          report.mint)
+      }
       val entryMc = report.marketCapUsd ?: return
       val openResult = repository.openPosition(
-        report.mint, report.symbol, pool, entryMc, allocation.entrySizeSol, false,
+        report.mint, report.symbol, pool, entryMc, recordedCostSol, false,
         config.solPriceUsd, report.tokenName, report.imageUrl, config.maxEntriesPerMint,
-        config.maxExposurePerMintSol
+        config.maxExposurePerMintSol, allocation.entrySizeSol
       )
       if (openResult.isSuccess) {
         // openPosition already deducts the confirmed entry from the shared Wallet balance.
@@ -551,6 +563,11 @@ class AgentOrchestrator(
     }
   }
 
+  // Conservative per-side estimate: configured priority fee plus the existing 0.002 SOL
+  // execution buffer. Actual Live PnL is settled from the confirmed wallet balance delta.
+  private fun estimatedSideFeeSol(config: AgentConfig): Double =
+    config.priorityFeeSol.coerceAtLeast(0.000001) + 0.002
+
   // The Build #96 risk-sizing math is intentionally unchanged; only available spendable
   // balance is reduced by reservations held by other in-flight Sniper entries.
   private suspend fun calculateEntrySize(
@@ -568,13 +585,22 @@ class AgentOrchestrator(
     if (config.autoSizingEnabled) {
       val riskBudgetSol = walletBalanceSol * (config.riskPerTradePct / 100.0)
       val stopFraction = (config.stopLossPct / 100.0).coerceIn(0.01, 1.0)
-      val riskLimited = riskBudgetSol / stopFraction
+      val roundTripFeeBudgetSol = estimatedSideFeeSol(config) * 2.0
+      // Fee cost is part of the trade risk budget, not extra invisible loss.
+      val riskAfterFeesSol = (riskBudgetSol - roundTripFeeBudgetSol).coerceAtLeast(0.0)
+      val riskLimited = riskAfterFeesSol / stopFraction
       val liquiditySol = (report.liquidityUsd ?: 0.0) / config.solPriceUsd.coerceAtLeast(1.0)
       val liquidityLimited = liquiditySol * (config.liquidityUsageCapPct / 100.0)
       val sized = minOf(config.maxTradeSizeSol, riskLimited, liquidityLimited, spendableSol)
+      val feeBurdenPct = if (sized > 0.0) roundTripFeeBudgetSol / sized * 100.0 else Double.POSITIVE_INFINITY
       if (!sized.isFinite() || sized < 0.01) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "AUTO SIZE BLOCKED • risk/liquidity/wallet limits produce less than 0.01 SOL", report.mint)
+          "AUTO SIZE BLOCKED • risk budget is consumed by estimated round-trip fees / limits", report.mint)
+        return null
+      }
+      if (feeBurdenPct > 10.0) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "AUTO SIZE BLOCKED • estimated round-trip fees are ${String.format(Locale.US, "%.1f", feeBurdenPct)}% of entry (max 10%)", report.mint)
         return null
       }
       return sized
@@ -609,8 +635,22 @@ class AgentOrchestrator(
         repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position left open for verification", position.contractAddress)
         return
       }
+      val settlement = lightningClient.getWalletSettlement(signature, walletAddress)
+      if (settlement == null) {
+        repository.addLog(AgentType.RISK, LogLevel.ERROR,
+          "SELL CONFIRMED BUT SETTLEMENT UNAVAILABLE • position left open for manual reconciliation",
+          position.contractAddress)
+        return
+      }
       val fraction = percent / 100.0
-      processClosedPosition(position, position.pnlPct, position.pnlSol * fraction, fraction, reason, config)
+      val costBasisSoldSol = position.investedSol * fraction
+      val netReceivedSol = settlement.walletDeltaSol
+      val realizedNetPnlSol = netReceivedSol - costBasisSoldSol
+      val realizedNetPnlPct = if (costBasisSoldSol > 0.0) realizedNetPnlSol / costBasisSoldSol * 100.0 else -100.0
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
+        position.contractAddress)
+      processClosedPosition(position, realizedNetPnlPct, realizedNetPnlSol, fraction, reason, config)
     } finally {
       pendingLiveSells.remove(position.id)
     }
@@ -697,10 +737,22 @@ class AgentOrchestrator(
     reason: String,
     config: AgentConfig
   ) {
+    // Paper mode mirrors the estimated round-trip cost. Live mode passes the actual
+    // wallet SOL delta from the confirmed transaction above.
+    val paperNetPnlSol = if (position.isPaper) {
+      val fraction = sellFraction.coerceIn(0.05, 1.0)
+      val netProceeds = (position.currentValueSol * fraction - estimatedSideFeeSol(config)).coerceAtLeast(0.0)
+      netProceeds - position.investedSol * fraction
+    } else exitPnlSol
+    val finalPnlPct = if (position.isPaper) {
+      val basis = position.investedSol * sellFraction.coerceIn(0.05, 1.0)
+      if (basis > 0.0) paperNetPnlSol / basis * 100.0 else -100.0
+    } else exitPnlPct
+    val finalPnlSol = if (position.isPaper) paperNetPnlSol else exitPnlSol
     val closed = repository.closePosition(
       positionId = position.id,
-      exitPnlPct = exitPnlPct,
-      exitPnlSol = exitPnlSol,
+      exitPnlPct = finalPnlPct,
+      exitPnlSol = finalPnlSol,
       sellFraction = sellFraction,
       reason = reason,
       solPriceUsd = config.solPriceUsd
@@ -709,13 +761,13 @@ class AgentOrchestrator(
     repository.addLog(
       AgentType.BANK,
       if (exitPnlSol >= 0.0) LogLevel.PASS else LogLevel.WARN,
-      "Closed $${closed.symbol} ($reason) • ${formatSignedPct(exitPnlPct)} (${formatSignedSol(exitPnlSol)})",
+      "Closed ${closed.symbol} ($reason) • ${formatSignedPct(finalPnlPct)} (${formatSignedSol(finalPnlSol)})",
       closed.contractAddress
     )
 
-    if (config.autoCompoundEnabled && exitPnlSol > 0.0) {
+    if (config.autoCompoundEnabled && finalPnlSol > 0.0) {
       val reinvestRatio = (config.profitReinvestRatePct / 100.0).coerceIn(0.0, 1.0)
-      val nextTradeSizeSol = config.tradeSizeSol + (exitPnlSol * reinvestRatio)
+      val nextTradeSizeSol = config.tradeSizeSol + (finalPnlSol * reinvestRatio)
       preferences.updateTradeSizeSol(nextTradeSizeSol)
       repository.addLog(
         AgentType.BANK,
@@ -727,7 +779,7 @@ class AgentOrchestrator(
 
     // A new sequence entry is allowed only after a full close with realized net profit.
     // Re-run Analyst on fresh market/security data; never reuse the old PASS blindly.
-    if (closed.status == "CLOSED" && closed.pnlSol > 0.0 && reason != "SL") {
+    if (closed.status == "CLOSED" && closed.realizedPnlSol > 0.0 && reason != "SL") {
       val latestConfig = _currentConfig.value
       if (latestConfig.engineEnabled) {
         repository.addLog(
