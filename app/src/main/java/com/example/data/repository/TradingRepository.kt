@@ -129,13 +129,21 @@ class TradingRepository(private val database: AppDatabase) {
     solPriceUsd: Double,
     tokenName: String? = null,
     tokenImageUrl: String? = null,
-    maxEntriesPerMint: Int = 3
+    maxEntriesPerMint: Int = 3,
+    maxExposurePerMintSol: Double = 1.5
   ): Result<PositionEntity> {
     return database.withTransaction {
       val activeForMint = positionDao.countActiveByContract(contractAddress, isPaper)
       val mintLimit = maxEntriesPerMint.coerceIn(1, 20)
       if (activeForMint >= mintLimit) {
         return@withTransaction Result.failure(IllegalStateException("Max entries per mint reached ($activeForMint/$mintLimit)"))
+      }
+      val currentExposure = positionDao.sumActiveExposureByContract(contractAddress, isPaper)
+      val exposureLimit = maxExposurePerMintSol.coerceAtLeast(0.01)
+      if (currentExposure + investedSol > exposureLimit + 0.00000001) {
+        return@withTransaction Result.failure(
+          IllegalStateException("Max exposure per coin reached (" + String.format("%.4f", currentExposure) + "/" + String.format("%.4f", exposureLimit) + " SOL)")
+        )
       }
 
       val wallet = walletDao.getWalletOnce(walletId(isPaper)) ?: defaultWallet(isPaper)

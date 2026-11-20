@@ -24,6 +24,9 @@ interface PositionDao {
   @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")
   suspend fun countActiveByContract(ca: String, isPaper: Boolean): Int
 
+  @Query("SELECT COALESCE(SUM(investedSol), 0) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")
+  suspend fun sumActiveExposureByContract(ca: String, isPaper: Boolean): Double
+
   @Query("SELECT * FROM positions WHERE id = :id LIMIT 1")
   suspend fun getById(id: Long): PositionEntity?
 

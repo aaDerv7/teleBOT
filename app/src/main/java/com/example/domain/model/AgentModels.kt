@@ -79,6 +79,7 @@ data class AgentConfig(
   val liquidityUsageCapPct: Double = 1.0,
   val maxConcurrentPositions: Int = 3,
   val maxEntriesPerMint: Int = 3,
+  val maxExposurePerMintSol: Double = 1.5,
   val slippagePct: Double = 15.0,
   val priorityFeeSol: Double = 0.005,
   val targetPool: TargetPool = TargetPool.ALL,

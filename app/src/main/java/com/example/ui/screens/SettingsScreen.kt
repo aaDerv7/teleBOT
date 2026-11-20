@@ -94,6 +94,7 @@ fun SettingsScreen(
   var liquidityUsageCapPct by remember { mutableStateOf(formatNumberInput(config.liquidityUsageCapPct)) }
   var maxPositions by remember { mutableStateOf(config.maxConcurrentPositions.toString()) }
   var maxEntriesPerMint by remember { mutableStateOf(config.maxEntriesPerMint.toString()) }
+  var maxExposurePerMintSol by remember { mutableStateOf(formatNumberInput(config.maxExposurePerMintSol)) }
   var slippagePct by remember { mutableStateOf(formatNumberInput(config.slippagePct)) }
   var priorityFeeSol by remember { mutableStateOf(formatNumberInput(config.priorityFeeSol)) }
   var targetPool by remember { mutableStateOf(config.targetPool) }
@@ -130,6 +131,7 @@ fun SettingsScreen(
     liquidityUsageCapPct = formatNumberInput(config.liquidityUsageCapPct)
     maxPositions = config.maxConcurrentPositions.toString()
     maxEntriesPerMint = config.maxEntriesPerMint.toString()
+    maxExposurePerMintSol = formatNumberInput(config.maxExposurePerMintSol)
     slippagePct = formatNumberInput(config.slippagePct)
     priorityFeeSol = formatNumberInput(config.priorityFeeSol)
     targetPool = config.targetPool
@@ -282,7 +284,14 @@ fun SettingsScreen(
               modifier = Modifier.weight(1f)
             )
           }
-          Text("Limits repeated entries for the same token. Each entry remains a separate position; total exposure is still bounded by global positions, wallet reserve and sizing limits.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Limits repeated entries for the same token. Each entry remains a separate position; total exposure is capped across all open entries for that coin.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalNumberField(
+            label = "Max Exposure / Coin (SOL)",
+            value = maxExposurePerMintSol,
+            onValueChange = { maxExposurePerMintSol = it },
+            modifier = Modifier.fillMaxWidth()
+          )
+          Text("Sniper reduces each entry to the remaining allowance or blocks it if less than 0.01 SOL remains. RISK calculates combined exposure and PnL across entries.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Slippage (%)",
@@ -408,6 +417,7 @@ fun SettingsScreen(
                 liquidityUsageCapPct = liquidityUsageCapPct.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: config.liquidityUsageCapPct,
                 maxConcurrentPositions = maxPositions.toIntOrNull()?.coerceIn(1, 20) ?: config.maxConcurrentPositions,
                 maxEntriesPerMint = maxEntriesPerMint.toIntOrNull()?.coerceIn(1, 20) ?: config.maxEntriesPerMint,
+                maxExposurePerMintSol = maxExposurePerMintSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxExposurePerMintSol,
                 slippagePct = slippagePct.toDoubleOrNull()?.coerceIn(0.5, 99.0) ?: config.slippagePct,
                 priorityFeeSol = priorityFeeSol.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.priorityFeeSol,
                 targetPool = targetPool,

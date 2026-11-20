@@ -419,15 +419,29 @@ class AgentOrchestrator(
       return
     }
 
+    val currentMintExposure = active
+      .filter { it.contractAddress.equals(report.mint, ignoreCase = true) }
+      .sumOf { it.investedSol }
+    val exposureLimit = config.maxExposurePerMintSol.coerceIn(0.01, 100.0)
+    val remainingMintExposure = (exposureLimit - currentMintExposure).coerceAtLeast(0.0)
+    if (remainingMintExposure < 0.01) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "BUY BLOCKED • " + report.symbol + " max exposure reached (" + String.format(Locale.US, "%.3f", currentMintExposure) + "/" + String.format(Locale.US, "%.3f", exposureLimit) + " SOL)", report.mint)
+      return
+    }
+
     if (!config.isLiveMode) {
       val walletBalanceSol = repository.getWalletOnce(isPaper = true).solBalance.coerceAtLeast(0.0)
-      val entrySizeSol = calculateEntrySize(report, config, walletBalanceSol, walletBalanceSol, false) ?: return
+      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, walletBalanceSol, false) ?: return
+      val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
+      if (entrySizeSol < 0.01) return
       val entryMc = report.marketCapUsd ?: return
       val openResult = repository.openPosition(
         contractAddress = report.mint, symbol = report.symbol, pool = pool,
         entryMarketCapUsd = entryMc, investedSol = entrySizeSol, isPaper = true,
         solPriceUsd = config.solPriceUsd, tokenName = report.tokenName, tokenImageUrl = report.imageUrl,
-        maxEntriesPerMint = config.maxEntriesPerMint
+        maxEntriesPerMint = config.maxEntriesPerMint,
+        maxExposurePerMintSol = exposureLimit
       )
       if (openResult.isSuccess) repository.addLog(
         AgentType.SNIPER, LogLevel.EXEC,
@@ -467,7 +481,13 @@ class AgentOrchestrator(
           report.mint)
         return@withLock null
       }
-      val entrySizeSol = calculateEntrySize(report, config, walletBalanceSol, spendableSol, true) ?: return@withLock null
+      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableSol, true) ?: return@withLock null
+      val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
+      if (entrySizeSol < 0.01) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "BUY BLOCKED • remaining coin exposure is below 0.01 SOL", report.mint)
+        return@withLock null
+      }
       // Reserve the order AND its fee buffer before releasing the lock.
       val reservedSol = entrySizeSol + feeBufferSol
       reservedLiveEntrySol += reservedSol
@@ -501,7 +521,8 @@ class AgentOrchestrator(
       val entryMc = report.marketCapUsd ?: return
       val openResult = repository.openPosition(
         report.mint, report.symbol, pool, entryMc, allocation.entrySizeSol, false,
-        config.solPriceUsd, report.tokenName, report.imageUrl, config.maxEntriesPerMint
+        config.solPriceUsd, report.tokenName, report.imageUrl, config.maxEntriesPerMint,
+        config.maxExposurePerMintSol
       )
       if (openResult.isSuccess) {
         // openPosition already deducts the confirmed entry from the shared Wallet balance.
@@ -615,6 +636,16 @@ class AgentOrchestrator(
       solPriceUsd = config.solPriceUsd
     ) ?: return
 
+    val mintPositions = repository.getActivePositionsOnce(isPaper = updated.isPaper)
+      .filter { it.contractAddress.equals(updated.contractAddress, ignoreCase = true) }
+    val aggregateInvestedSol = mintPositions.sumOf { it.investedSol }
+    val aggregateValueSol = mintPositions.sumOf { it.currentValueSol }
+    val aggregatePnlSol = mintPositions.sumOf { it.pnlSol }
+    val aggregatePnlPct = if (aggregateInvestedSol > 0.0) aggregatePnlSol / aggregateInvestedSol * 100.0 else 0.0
+    val aggregateRiskSummary = "COIN RISK • exposure " + String.format(Locale.US, "%.3f", aggregateInvestedSol) +
+      " SOL • value " + String.format(Locale.US, "%.3f", aggregateValueSol) +
+      " SOL • PnL " + formatSignedSol(aggregatePnlSol) + " (" + formatSignedPct(aggregatePnlPct) + ")"
+
     val drawdownFromPeakPct = if (updated.peakMarketCapUsd > 0.0) {
       ((updated.peakMarketCapUsd - updated.currentMarketCapUsd) / updated.peakMarketCapUsd) * 100.0
     } else 0.0
@@ -631,7 +662,7 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.RISK,
         LogLevel.EXEC,
-        "$triggerReason triggered on $${updated.symbol} (${formatSignedPct(updated.pnlPct)})",
+        "$triggerReason triggered on ${updated.symbol} (${formatSignedPct(updated.pnlPct)}) • $aggregateRiskSummary",
         updated.contractAddress
       )
       if (!updated.isPaper) {

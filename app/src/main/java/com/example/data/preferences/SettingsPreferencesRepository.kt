@@ -51,6 +51,7 @@ class SettingsPreferencesRepository(private val context: Context) {
     val LIQUIDITY_USAGE_CAP_PCT = doublePreferencesKey("sniper_liquidity_usage_cap_pct")
     val MAX_CONCURRENT_POSITIONS = intPreferencesKey("sniper_max_concurrent_positions")
     val MAX_ENTRIES_PER_MINT = intPreferencesKey("sniper_max_entries_per_mint")
+    val MAX_EXPOSURE_PER_MINT_SOL = doublePreferencesKey("sniper_max_exposure_per_mint_sol")
     val SLIPPAGE_PCT = doublePreferencesKey("sniper_slippage_pct")
     val PRIORITY_FEE_SOL = doublePreferencesKey("sniper_priority_fee_sol")
     val TARGET_POOL = stringPreferencesKey("sniper_target_pool")
@@ -96,6 +97,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       liquidityUsageCapPct = prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] ?: 1.0,
       maxConcurrentPositions = prefs[Keys.MAX_CONCURRENT_POSITIONS] ?: 3,
       maxEntriesPerMint = prefs[Keys.MAX_ENTRIES_PER_MINT] ?: 3,
+      maxExposurePerMintSol = prefs[Keys.MAX_EXPOSURE_PER_MINT_SOL] ?: 1.5,
       slippagePct = prefs[Keys.SLIPPAGE_PCT] ?: 15.0,
       priorityFeeSol = prefs[Keys.PRIORITY_FEE_SOL] ?: 0.005,
       targetPool = pool,
@@ -156,6 +158,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] = config.liquidityUsageCapPct
       prefs[Keys.MAX_CONCURRENT_POSITIONS] = config.maxConcurrentPositions
       prefs[Keys.MAX_ENTRIES_PER_MINT] = config.maxEntriesPerMint.coerceIn(1, 20)
+      prefs[Keys.MAX_EXPOSURE_PER_MINT_SOL] = config.maxExposurePerMintSol.coerceIn(0.01, 100.0)
       prefs[Keys.SLIPPAGE_PCT] = config.slippagePct
       prefs[Keys.PRIORITY_FEE_SOL] = config.priorityFeeSol
       prefs[Keys.TARGET_POOL] = config.targetPool.name
