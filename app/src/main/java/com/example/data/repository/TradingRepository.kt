@@ -8,6 +8,7 @@ import com.example.data.local.PositionEntity
 import com.example.data.local.WalletBalanceEntity
 import com.example.data.local.TradeExecutionEntity
 import com.example.data.local.MarketTickEntity
+import com.example.data.local.TradePredictionEntity
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.PositionStatus
@@ -22,6 +23,7 @@ class TradingRepository(private val database: AppDatabase) {
   private val walletDao = database.walletBalanceDao()
   private val executionDao = database.tradeExecutionDao()
   private val marketTickDao = database.marketTickDao()
+  private val predictionDao = database.tradePredictionDao()
 
   fun observeActivePositions(isPaper: Boolean): Flow<List<PositionEntity>> =
     positionDao.observeActivePositions(isPaper)
@@ -77,6 +79,23 @@ class TradingRepository(private val database: AppDatabase) {
 
   suspend fun getClosedPositionsOnce(isPaper: Boolean): List<PositionEntity> =
     positionDao.getClosedPositionsOnce(isPaper)
+
+  suspend fun recordPrediction(prediction: TradePredictionEntity) {
+    predictionDao.insert(prediction)
+  }
+
+  suspend fun attachPredictionToPosition(predictionId: String?, positionId: Long) {
+    if (!predictionId.isNullOrBlank()) predictionDao.attachPosition(predictionId, positionId)
+  }
+
+  suspend fun resolvePrediction(predictionId: String?, outcomePct: Double) {
+    if (!predictionId.isNullOrBlank() && outcomePct.isFinite()) {
+      predictionDao.resolve(predictionId, outcomePct, System.currentTimeMillis())
+    }
+  }
+
+  suspend fun getRecentPredictions(limit: Int = 200): List<TradePredictionEntity> =
+    predictionDao.recent(limit.coerceIn(1, 1000))
 
   suspend fun recordMarketTick(tick: MarketTickEntity) {
     if (tick.marketCapUsd <= 0.0 || tick.liquidityUsd < 0.0) return
@@ -156,7 +175,8 @@ class TradingRepository(private val database: AppDatabase) {
     tokenImageUrl: String? = null,
     maxEntriesPerMint: Int = 3,
     maxExposurePerMintSol: Double = 1.5,
-    principalSol: Double = investedSol
+    principalSol: Double = investedSol,
+    predictionId: String? = null
   ): Result<PositionEntity> {
     return database.withTransaction {
       val activeForMint = positionDao.countActiveByContract(contractAddress, isPaper)
@@ -219,6 +239,7 @@ class TradingRepository(private val database: AppDatabase) {
         peakMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
         investedSol = investedSol,
         principalSol = principalSol.coerceAtLeast(0.0),
+        predictionId = predictionId,
         realizedPnlSol = 0.0,
         currentValueSol = principalSol.coerceAtLeast(0.0),
         pnlPct = 0.0,
