@@ -79,7 +79,26 @@ data class ProbabilityEstimate(
   val expectedNetReturnPct: Double
 )
 
+data class ProbabilityCalibration(
+  val sampleCount: Int,
+  val brierScore: Double,
+  val calibrationBias: Double
+)
+
 object ProbabilityEngine {
+  fun calibrate(outcomes: List<Pair<Double, Boolean>>): ProbabilityCalibration {
+    val valid = outcomes.filter { it.first.isFinite() && it.first in 0.0..1.0 }
+    if (valid.isEmpty()) return ProbabilityCalibration(0, 0.0, 0.0)
+    val brier = valid.map { (probability, profitable) ->
+      val actual = if (profitable) 1.0 else 0.0
+      (probability - actual) * (probability - actual)
+    }.average()
+    val bias = valid.map { (probability, profitable) ->
+      probability - if (profitable) 1.0 else 0.0
+    }.average()
+    return ProbabilityCalibration(valid.size, brier, bias)
+  }
+
   fun estimate(
     wins: Int,
     losses: Int,
