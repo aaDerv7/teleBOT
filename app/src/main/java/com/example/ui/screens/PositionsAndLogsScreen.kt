@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.AgentLogEntity
 import com.example.data.local.PositionEntity
+import com.example.data.local.TradeExecutionEntity
 import com.example.domain.model.PositionStatus
 import com.example.ui.components.TerminalCard
 import com.example.ui.components.TokenAvatar
@@ -81,6 +82,7 @@ fun PositionsAndLogsScreen(
   activePositions: List<PositionEntity>,
   closedPositions: List<PositionEntity>,
   logs: List<AgentLogEntity>,
+  executions: List<TradeExecutionEntity>,
   onPanicSell: (PositionEntity) -> Unit,
   onClearLogs: () -> Unit,
   onShowFeedback: (String) -> Unit,
@@ -169,7 +171,7 @@ fun PositionsAndLogsScreen(
                 )
               }
               items(closedPositions, key = { "closed_${it.id}" }) { closed ->
-                ClosedPositionRow(position = closed, timeFormatter = timeFormatter, relatedLogs = logs.filter { it.contractAddress.equals(closed.contractAddress, ignoreCase = true) })
+                ClosedPositionRow(position = closed, timeFormatter = timeFormatter, relatedLogs = logs.filter { it.contractAddress.equals(closed.contractAddress, ignoreCase = true) }, executions = executions.filter { it.positionId == closed.id })
               }
             }
           }
@@ -397,7 +399,8 @@ private fun ActivePositionCard(
 private fun ClosedPositionRow(
   position: PositionEntity,
   timeFormatter: SimpleDateFormat,
-  relatedLogs: List<AgentLogEntity>
+  relatedLogs: List<AgentLogEntity>,
+  executions: List<TradeExecutionEntity>
 ) {
   var expanded by remember(position.id) { androidx.compose.runtime.mutableStateOf(false) }
   val isProfit = position.pnlSol >= 0.0
@@ -438,8 +441,24 @@ private fun ClosedPositionRow(
         ForensicMetric("Realized net PnL", String.format(Locale.US, "%+.8f SOL", position.realizedPnlSol))
         ForensicMetric("Close reason", position.closeReason ?: "Not recorded")
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
-        Text("EXECUTION DATA", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
-        Text("Entry/exit token price, token quantity, actual slippage, actual price impact, pool liquidity snapshot, and per-leg fee breakdown are not stored in the current position record. They cannot be reconstructed reliably from market cap alone.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("EXECUTION LEDGER • ${executions.size} EVENTS", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
+        if (executions.isEmpty()) {
+          Text("No execution events are linked to this position yet. This can happen for positions created before the ledger was added.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        } else {
+          executions.forEach { event ->
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
+              Text("${event.side} • ${event.mode} • ${event.status} • ${timeFormatter.format(Date(event.timestampMillis))}", style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+              ForensicMetric("Requested amount", String.format(Locale.US, "%.8f SOL", event.requestedAmountSol))
+              event.walletDeltaSol?.let { ForensicMetric("Wallet delta", String.format(Locale.US, "%+.8f SOL", it)) }
+              event.networkFeeSol?.let { ForensicMetric(if (event.mode == "PAPER") "Estimated fee" else "Network fee", String.format(Locale.US, "%.8f SOL", it)) }
+              ForensicMetric("Requested slippage", String.format(Locale.US, "%.2f%%", event.requestedSlippagePct))
+              event.liquiditySnapshotUsd?.let { ForensicMetric("Liquidity snapshot", "$" + formatCompactNumber(it)) }
+              event.transactionSignature?.let { sig -> Text("TX: $sig", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+              event.notes?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = TextMuted) }
+            }
+          }
+        }
+        Text("Actual token quantity, execution price and realized price impact still require swap-level transaction parsing. Requested slippage is not realized slippage.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
         Text("AGENT TRACE • ${relatedLogs.size} MATCHED EVENTS IN RECENT LOG WINDOW", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
         if (relatedLogs.isEmpty()) {
