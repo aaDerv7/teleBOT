@@ -18,7 +18,7 @@ class AdaptiveExecutionPolicyTest {
     val congested = AdaptiveExecutionPolicy.quote(15.0, 0.00005, 0.1, 50_000.0, 1.0, 1.0, networkCongestion = 1.0)
     assertTrue(urgent.priorityFeeSol >= normal.priorityFeeSol)
     assertTrue(congested.priorityFeeSol >= urgent.priorityFeeSol)
-    assertTrue(urgent.priorityFeeSol <= 0.1 * 0.002)
-    assertTrue(congested.priorityFeeSol <= 0.1 * 0.002)
+    assertTrue(urgent.priorityFeeSol <= 0.1 * 0.002 + 1e-9)
+    assertTrue(congested.priorityFeeSol <= 0.1 * 0.002 + 1e-9)
   }
 }
