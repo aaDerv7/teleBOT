@@ -458,6 +458,7 @@ private fun ClosedPositionRow(
               event.parseStatus?.let { ForensicMetric("Swap parse", it) }
               ForensicMetric("Requested slippage", String.format(Locale.US, "%.2f%%", event.requestedSlippagePct))
               event.requestedPriorityFeeSol?.let { ForensicMetric("Requested priority fee", String.format(Locale.US, "%.8f SOL", it)) }
+              event.estimatedPriceImpactPct?.let { ForensicMetric("Estimated price impact", String.format(Locale.US, "%.2f%%", it)) }
               event.liquiditySnapshotUsd?.let { ForensicMetric("Liquidity snapshot", "$" + formatCompactNumber(it)) }
               event.transactionSignature?.let { sig -> Text("TX: $sig", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
               event.notes?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = TextMuted) }
