@@ -571,7 +571,8 @@ class AgentOrchestrator(
       probabilityProfit = probability.probabilityProfit,
       probabilityLoss = probability.probabilityLoss,
       expectedNetReturnPct = probability.expectedNetReturnPct,
-      quantConfidence = probability.confidence
+      quantConfidence = probability.confidence,
+      orderFlowAvailable = features.buyPressurePct != null
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
