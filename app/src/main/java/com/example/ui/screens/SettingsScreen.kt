@@ -71,6 +71,7 @@ fun SettingsScreen(
   modifier: Modifier = Modifier
 ) {
   // Local form states synchronized when DataStore updates
+  var fullAutoMode by remember { mutableStateOf(config.fullAutoModeEnabled) }
   var scoutAuto by remember { mutableStateOf(config.scoutAutoEnabled) }
   var analystAuto by remember { mutableStateOf(config.analystAutoEnabled) }
   var riskAuto by remember { mutableStateOf(config.riskAutoEnabled) }
@@ -112,6 +113,7 @@ fun SettingsScreen(
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
 
   LaunchedEffect(config) {
+    fullAutoMode = config.fullAutoModeEnabled
     scoutAuto = config.scoutAutoEnabled
     analystAuto = config.analystAutoEnabled
     riskAuto = config.riskAutoEnabled
@@ -172,6 +174,13 @@ fun SettingsScreen(
         )
       }
 
+      item {
+        AgentConfigSection(title = "TRADING MODE", accentColor = SniperTint) {
+          TerminalSwitchRow(label = if (fullAutoMode) "FULL AUTO • All agents managed" else "MANUAL • Individual controls", checked = fullAutoMode, onCheckedChange = { fullAutoMode = it })
+          Text(if (fullAutoMode) "All five agents, auto sizing, balance-aware positions and auto-compound are enabled. Automation-managed parameters are locked; safety limits and wallet reserve remain editable." else "Manual mode restores individual agent switches and editable sizing/execution parameters. Risk protections and hard limits remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+      }
+
       // 1. Scout — discovery only; no market filters here.
       item {
         AgentConfigSection(title = "1. Scout • Discovery", accentColor = ScoutTint) {
@@ -189,22 +198,22 @@ fun SettingsScreen(
           TerminalSwitchRow(label = "Auto Mode • Security & Market Audit", checked = analystAuto, onCheckedChange = { analystAuto = it })
           Text("Analyst Auto controls its own audit automation; completed PASS results are forwarded to Sniper regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TerminalNumberField(label = "Minimum Liquidity ($)", value = minLiq, onValueChange = { minLiq = it }, enabled = !analystAuto, modifier = Modifier.weight(1f))
-            TerminalNumberField(label = "Maximum Market Cap ($)", value = maxMc, onValueChange = { maxMc = it }, enabled = !analystAuto, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Minimum Liquidity ($)", value = minLiq, onValueChange = { minLiq = it }, enabled = !fullAutoMode && !analystAuto, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Maximum Market Cap ($)", value = maxMc, onValueChange = { maxMc = it }, enabled = !fullAutoMode && !analystAuto, modifier = Modifier.weight(1f))
           }
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Max Top 10 (%)",
               value = maxTop10,
               onValueChange = { maxTop10 = it },
-              enabled = !analystAuto,
+              enabled = !fullAutoMode && !analystAuto,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Max Dev (%)",
               value = maxDev,
               onValueChange = { maxDev = it },
-              enabled = !analystAuto,
+              enabled = !fullAutoMode && !analystAuto,
               modifier = Modifier.weight(1f)
             )
           }
@@ -213,14 +222,14 @@ fun SettingsScreen(
               label = "Max Bundle (%)",
               value = maxBundle,
               onValueChange = { maxBundle = it },
-              enabled = !analystAuto,
+              enabled = !fullAutoMode && !analystAuto,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Max Snipers",
               value = maxSnipers,
               onValueChange = { maxSnipers = it },
-              enabled = !analystAuto,
+              enabled = !fullAutoMode && !analystAuto,
               modifier = Modifier.weight(1f)
             )
           }
@@ -250,14 +259,14 @@ fun SettingsScreen(
               label = "Trade Size (SOL)",
               value = tradeSizeSol,
               onValueChange = { tradeSizeSol = it },
-              enabled = !autoSizing,
+              enabled = !fullAutoMode && !autoSizing,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Max Auto Trade (SOL)",
               value = maxTradeSizeSol,
               onValueChange = { maxTradeSizeSol = it },
-              enabled = !autoSizing,
+              enabled = !fullAutoMode && !autoSizing,
               modifier = Modifier.weight(1f)
             )
           }
@@ -307,14 +316,14 @@ fun SettingsScreen(
               label = "Slippage (%)",
               value = slippagePct,
               onValueChange = { slippagePct = it },
-              enabled = !sniperAuto,
+              enabled = !fullAutoMode && !sniperAuto,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Priority Fee (SOL)",
               value = priorityFeeSol,
               onValueChange = { priorityFeeSol = it },
-              enabled = !sniperAuto,
+              enabled = !fullAutoMode && !sniperAuto,
               modifier = Modifier.weight(1f)
             )
           }
@@ -364,11 +373,11 @@ fun SettingsScreen(
           TerminalSwitchRow(label = "Auto Mode • Position Protection", checked = riskAuto, onCheckedChange = { riskAuto = it })
           Text("Risk Auto controls its own protection mode; position and exit events continue through the pipeline regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, enabled = !riskAuto, modifier = Modifier.weight(1f))
-            TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it }, enabled = !riskAuto, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.weight(1f))
           }
-          TerminalNumberField(label = "Maximum Drawdown (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, enabled = !riskAuto, modifier = Modifier.fillMaxWidth())
-          TerminalSwitchRow(label = "Emergency Exit", checked = emergencyExit, onCheckedChange = { emergencyExit = it }, enabled = !riskAuto)
+          TerminalNumberField(label = "Maximum Drawdown (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.fillMaxWidth())
+          TerminalSwitchRow(label = "Emergency Exit", checked = emergencyExit, onCheckedChange = { emergencyExit = it }, enabled = !fullAutoMode && !riskAuto)
         }
       }
 
@@ -377,20 +386,20 @@ fun SettingsScreen(
         AgentConfigSection(title = "5. Bank • Treasury & Compounding", accentColor = BankTint) {
           TerminalSwitchRow(label = "Auto Mode • Exit & Treasury", checked = bankAuto, onCheckedChange = { bankAuto = it })
           Text("Bank Auto controls treasury automation; every completed exit is still recorded and handed to Bank regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !bankAuto, modifier = Modifier.fillMaxWidth())
+          TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !bankAuto, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Sell % / Signal",
               value = sellPct,
               onValueChange = { sellPct = it },
-              enabled = !bankAuto,
+              enabled = !fullAutoMode && !bankAuto,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Reinvest Rate (%)",
               value = reinvestRate,
               onValueChange = { reinvestRate = it },
-              enabled = !bankAuto,
+              enabled = !fullAutoMode && !bankAuto,
               modifier = Modifier.weight(1f)
             )
           }
@@ -408,11 +417,12 @@ fun SettingsScreen(
           Button(
             onClick = {
               val next = config.copy(
-                scoutAutoEnabled = scoutAuto,
-                analystAutoEnabled = analystAuto,
-                riskAutoEnabled = riskAuto,
-                bankAutoEnabled = bankAuto,
-                sniperAutoEnabled = sniperAuto,
+                fullAutoModeEnabled = fullAutoMode,
+                scoutAutoEnabled = fullAutoMode || scoutAuto,
+                analystAutoEnabled = fullAutoMode || analystAuto,
+                riskAutoEnabled = fullAutoMode || riskAuto,
+                bankAutoEnabled = fullAutoMode || bankAuto,
+                sniperAutoEnabled = fullAutoMode || sniperAuto,
                 minLiquidityUsd = minLiq.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.minLiquidityUsd,
                 maxMarketCapUsd = maxMc.toDoubleOrNull()?.coerceAtLeast(100.0) ?: config.maxMarketCapUsd,
                 maxTop10HoldersPct = maxTop10.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxTop10HoldersPct,
@@ -422,13 +432,13 @@ fun SettingsScreen(
                 requireMintDisabled = requireMintDisabled,
                 requireFreezeDisabled = requireFreezeDisabled,
                 tradeSizeSol = tradeSizeSol.toDoubleOrNull()?.coerceAtLeast(0.01) ?: config.tradeSizeSol,
-                autoSizingEnabled = autoSizing,
+                autoSizingEnabled = fullAutoMode || autoSizing,
                 walletReserveSol = walletReserveSol.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: config.walletReserveSol,
                 maxTradeSizeSol = maxTradeSizeSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxTradeSizeSol,
                 riskPerTradePct = riskPerTradePct.toDoubleOrNull()?.coerceIn(0.1, 10.0) ?: config.riskPerTradePct,
                 liquidityUsageCapPct = liquidityUsageCapPct.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: config.liquidityUsageCapPct,
                 maxConcurrentPositions = maxPositions.toIntOrNull()?.coerceIn(1, 20) ?: config.maxConcurrentPositions,
-                autoMaxPositionsEnabled = autoMaxPositions,
+                autoMaxPositionsEnabled = fullAutoMode || autoMaxPositions,
                 maxPriceImpactPct = maxPriceImpact.toDoubleOrNull()?.coerceIn(0.5, 20.0) ?: config.maxPriceImpactPct,
                 maxEntriesPerMint = maxEntriesPerMint.toIntOrNull()?.coerceIn(1, 20) ?: config.maxEntriesPerMint,
                 maxExposurePerMintSol = maxExposurePerMintSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxExposurePerMintSol,
@@ -441,7 +451,7 @@ fun SettingsScreen(
                 maxDrawdownPct = maxDrawdownPct.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxDrawdownPct,
                 emergencyExitEnabled = emergencyExit,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
-                autoCompoundEnabled = autoCompound,
+                autoCompoundEnabled = fullAutoMode || autoCompound,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct
               )
               onSaveSettings(next)
