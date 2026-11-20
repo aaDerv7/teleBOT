@@ -106,6 +106,9 @@ class TradingRepository(private val database: AppDatabase) {
   suspend fun getMarketTicks(mint: String, limit: Int = 120): List<MarketTickEntity> =
     marketTickDao.recent(mint, limit.coerceIn(2, 500)).asReversed()
 
+  suspend fun getRecentMarketHistory(limit: Int = 2_000): List<MarketTickEntity> =
+    marketTickDao.recentAll(limit.coerceIn(100, 10_000)).asReversed()
+
   suspend fun findActiveByContract(ca: String, isPaper: Boolean): PositionEntity? =
     positionDao.findActiveByContract(ca, isPaper)
 
