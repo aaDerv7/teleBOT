@@ -452,6 +452,26 @@ class AgentOrchestrator(
     val baselineBacktest = StrategyTournament.rank(listOf(
       StrategyResult("BASELINE_CURRENT", closedHistory.map { it.pnlPct })
     )).firstOrNull()
+    val marketHistoryByMint = repository.getRecentMarketHistory(2_000).groupBy { it.mint }.mapValues { (_, rows) ->
+      rows.map { row ->
+        MarketTick(
+          timestampMillis = row.timestampMillis,
+          price = row.priceUsd?.takeIf { it > 0.0 } ?: row.marketCapUsd,
+          liquidityUsd = row.liquidityUsd,
+          buyVolumeUsd = row.buyVolumeUsd,
+          sellVolumeUsd = row.sellVolumeUsd,
+          buyCount = row.buyCount,
+          sellCount = row.sellCount
+        )
+      }
+    }
+    val tradeSizeForCost = config.tradeSizeSol.coerceAtLeast(0.001)
+    val estimatedRoundTripCostPct =
+      (estimatedSideFeeSol(config, tradeSizeForCost) * 2.0 / tradeSizeForCost * 100.0).coerceAtLeast(0.0)
+    val tournamentRanking = StrategyTournament.rank(
+      BacktestEngine.run(marketHistoryByMint, estimatedRoundTripCostPct)
+    )
+    val tournamentLeader = tournamentRanking.firstOrNull()
     val predictionId = java.util.UUID.randomUUID().toString()
     repository.recordPrediction(TradePredictionEntity(
       predictionId = predictionId,
@@ -471,7 +491,7 @@ class AgentOrchestrator(
       it.probabilityProfit to (it.outcomeNetReturnPct!! > 0.0)
     })
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • calibration n=${calibration.sampleCount} Brier=${String.format(Locale.US, "%.3f", calibration.brierScore)} • backtest n=${baselineBacktest?.trades ?: 0} PF=${baselineBacktest?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "n/a"}",
+      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • calibration n=${calibration.sampleCount} Brier=${String.format(Locale.US, "%.3f", calibration.brierScore)} • backtest n=${baselineBacktest?.trades ?: 0} PF=${baselineBacktest?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "n/a"} • tournament ${tournamentLeader?.strategyId ?: "collecting"} n=${tournamentLeader?.trades ?: 0} ${if (tournamentLeader?.eligibleForPromotion == true) "eligible" else "shadow"}",
       candidate.contractAddress)
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
