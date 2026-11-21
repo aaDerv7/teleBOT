@@ -35,8 +35,15 @@ private data class PendingJupiterCandidate(
   val candidate: NewPairSignal,
   val rugCheck: Deferred<RugCheckData?>,
   val firstSeenAtMs: Long,
+  val reuseVerificationSnapshot: Boolean = false,
   var retryCount: Int = 0,
   var nextRetryAtMs: Long = System.currentTimeMillis()
+)
+
+private data class VerificationSnapshot(
+  val rugCheck: RugCheckData,
+  val pool: String,
+  val checkedAtMs: Long
 )
 
 data class OrchestratorStatus(
@@ -65,6 +72,8 @@ class AgentOrchestrator(
     private const val PENDING_MARKET_TTL_MS = 15 * 60_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
     private const val JUPITER_RETRY_INTERVAL_MS = 2_100L
+    private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
+    private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -78,6 +87,8 @@ class AgentOrchestrator(
   // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
   private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
   private val nativeAnalyst = NativeAnalystClient()
+  private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
+  private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
   private val analystAuditsLock = Any()
   val analystAudits: StateFlow<List<AnalystAuditRecord>> = _analystAudits.asStateFlow()
@@ -286,22 +297,60 @@ class AgentOrchestrator(
       pendingJupiterCandidates.containsKey(candidate.contractAddress)
     }
     if (alreadyPending) return
-    repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "Analyzing ${candidate.symbol} • RugCheck + Jupiter market check", candidate.contractAddress)
-    val rugDeferred = scope.async {
-      runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull()
+
+    val isReentry = reentryCandidateMints.remove(candidate.contractAddress)
+    val cachedVerification = if (isReentry) {
+      verificationSnapshots[candidate.contractAddress.lowercase(Locale.US)]?.takeIf { snapshot ->
+        val ageMs = System.currentTimeMillis() - snapshot.checkedAtMs
+        ageMs in 0..VERIFICATION_SNAPSHOT_TTL_MS &&
+          snapshot.pool.equals(candidate.pool, ignoreCase = true)
+      }
+    } else null
+    val reuseVerification = cachedVerification != null
+    val rugDeferred = if (cachedVerification != null) {
+      repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+        "RE-ENTRY SNAPSHOT • ${candidate.symbol} • RugCheck reused; checking fresh market state",
+        candidate.contractAddress)
+      scope.async { cachedVerification.rugCheck }
+    } else {
+      if (isReentry) {
+        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+          "RE-ENTRY SNAPSHOT EXPIRED • ${candidate.symbol} • full verification refresh",
+          candidate.contractAddress)
+      } else {
+        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+          "Analyzing ${candidate.symbol} • RugCheck + Jupiter market check", candidate.contractAddress)
+      }
+      scope.async {
+        runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull()
+      }
     }
-    val market = runCatching {
+
+    val cachedMarket = if (isReentry) {
+      nativeAnalyst.cachedJupiterMarket(candidate.contractAddress, REENTRY_MARKET_SNAPSHOT_TTL_MS)
+    } else null
+    val market = cachedMarket ?: runCatching {
       nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
     }.getOrNull()
+
     if (market != null) {
-      evaluateAnalystCandidate(candidate, config, rugDeferred.await(), market)
+      if (cachedMarket != null) {
+        repository.addLog(AgentType.ANALYST, LogLevel.PASS,
+          "MARKET SNAPSHOT REUSED • ${candidate.symbol} • age within 15s; Jupiter request skipped",
+          candidate.contractAddress)
+      }
+      evaluateAnalystCandidate(
+        candidate, config, rugDeferred.await(), market,
+        refreshVerificationSnapshot = !reuseVerification,
+        recordMarketTick = cachedMarket == null
+      )
       return
     }
     enqueuePendingJupiter(PendingJupiterCandidate(
       candidate = candidate,
       rugCheck = rugDeferred,
       firstSeenAtMs = candidate.firstSeenAtMs,
+      reuseVerificationSnapshot = reuseVerification,
       retryCount = 0,
       nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
     ))
@@ -342,7 +391,10 @@ class AgentOrchestrator(
       nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
     }.getOrNull()
     if (market != null) {
-      evaluateAnalystCandidate(candidate, config, pending.rugCheck.await(), market)
+      evaluateAnalystCandidate(
+        candidate, config, pending.rugCheck.await(), market,
+        refreshVerificationSnapshot = !pending.reuseVerificationSnapshot
+      )
       repository.addLog(AgentType.ANALYST, LogLevel.PASS,
         "JUPITER INDEXED • ${candidate.symbol} • pending resolved after ${pending.retryCount + 1} checks",
         candidate.contractAddress)
@@ -399,8 +451,10 @@ class AgentOrchestrator(
 
   private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
     // Profitable re-entry sequences use the same priority scheduler as fresh migrations.
+    reentryCandidateMints.add(candidate.contractAddress)
     val queued = scoutQueue.trySend(candidate)
     if (queued.isFailure) {
+      reentryCandidateMints.remove(candidate.contractAddress)
       repository.addLog(AgentType.ANALYST, LogLevel.WARN,
         "Re-entry refresh queue full; retry not submitted", candidate.contractAddress)
     }
@@ -410,14 +464,18 @@ class AgentOrchestrator(
     candidate: NewPairSignal,
     config: AgentConfig,
     rug: RugCheckData?,
-    jupiter: JupiterMarketData
+    jupiter: JupiterMarketData,
+    refreshVerificationSnapshot: Boolean = true,
+    recordMarketTick: Boolean = true
   ) {
-    repository.recordMarketTick(com.example.data.local.MarketTickEntity(
-      mint = candidate.contractAddress,
-      priceUsd = jupiter.priceUsd,
-      marketCapUsd = jupiter.marketCapUsd,
-      liquidityUsd = jupiter.liquidityUsd
-    ))
+    if (recordMarketTick) {
+      repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+        mint = candidate.contractAddress,
+        priceUsd = jupiter.priceUsd,
+        marketCapUsd = jupiter.marketCapUsd,
+        liquidityUsd = jupiter.liquidityUsd
+      ))
+    }
     val history = repository.getMarketTicks(candidate.contractAddress)
     val features = MarketIntelligenceEngine.analyze(history.map {
       MarketTick(
@@ -553,6 +611,14 @@ class AgentOrchestrator(
         reasons.isEmpty() -> AnalystDecision.PASS
         else -> AnalystDecision.PENDING
       }
+    }
+
+    if (refreshVerificationSnapshot && rug != null && decision != AnalystDecision.REJECTED) {
+      verificationSnapshots[candidate.contractAddress.lowercase(Locale.US)] = VerificationSnapshot(
+        rugCheck = rug,
+        pool = jupiter.pool,
+        checkedAtMs = System.currentTimeMillis()
+      )
     }
 
     val audit = AnalystAuditRecord(
