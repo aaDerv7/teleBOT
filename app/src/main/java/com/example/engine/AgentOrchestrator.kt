@@ -173,7 +173,9 @@ class AgentOrchestrator(
       while (isActive) {
         val newCandidate = analystIntakeQueue.tryReceive().getOrNull()
         if (newCandidate != null) {
-          beginJupiterCandidate(newCandidate, _currentConfig.value)
+          // Drain Scout intake immediately; the shared priority scheduler orders
+          // all resulting Jupiter requests ahead of re-entry/background work.
+          scope.launch { beginJupiterCandidate(newCandidate, _currentConfig.value) }
           continue
         }
 
@@ -185,14 +187,14 @@ class AgentOrchestrator(
           synchronized(pendingJupiterCandidates) {
             pendingJupiterCandidates.remove(nextPending.candidate.contractAddress)
           }
-          retryPendingJupiterCandidate(nextPending, _currentConfig.value)
+          scope.launch { retryPendingJupiterCandidate(nextPending, _currentConfig.value) }
           continue
         }
 
         val waitMs = nextPending?.let { (it.nextRetryAtMs - now).coerceAtLeast(1L) }
         if (waitMs == null) {
           val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-          beginJupiterCandidate(candidate, _currentConfig.value)
+          scope.launch { beginJupiterCandidate(candidate, _currentConfig.value) }
         } else {
           // Re-check the priority queue frequently while waiting so a fresh migration
           // is never held behind a sleeping pending-token timer.
