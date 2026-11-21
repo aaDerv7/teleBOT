@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import java.math.BigDecimal
 import com.example.R
 import com.example.domain.model.AgentConfig
+import com.example.domain.model.KellyMode
 import com.example.domain.model.TargetPool
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.AnalystTint
@@ -92,6 +93,7 @@ fun SettingsScreen(
   var walletReserveSol by remember { mutableStateOf(formatNumberInput(config.walletReserveSol)) }
   var maxTradeSizeSol by remember { mutableStateOf(formatNumberInput(config.maxTradeSizeSol)) }
   var riskPerTradePct by remember { mutableStateOf(formatNumberInput(config.riskPerTradePct)) }
+  var kellyMode by remember { mutableStateOf(config.kellyMode) }
   var maxPositions by remember { mutableStateOf(config.maxConcurrentPositions.toString()) }
   var autoMaxPositions by remember { mutableStateOf(config.autoMaxPositionsEnabled) }
   var maxPriceImpact by remember { mutableStateOf(formatNumberInput(config.maxPriceImpactPct)) }
@@ -131,6 +133,7 @@ fun SettingsScreen(
     walletReserveSol = formatNumberInput(config.walletReserveSol)
     maxTradeSizeSol = formatNumberInput(config.maxTradeSizeSol)
     riskPerTradePct = formatNumberInput(config.riskPerTradePct)
+    kellyMode = config.kellyMode
     maxPositions = config.maxConcurrentPositions.toString()
     autoMaxPositions = config.autoMaxPositionsEnabled
     maxPriceImpact = formatNumberInput(config.maxPriceImpactPct)
@@ -249,6 +252,17 @@ fun SettingsScreen(
           Text("Sniper Auto is an execution preference; Analyst PASS routing remains active in both PAPER and LIVE modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = fullAutoMode || autoSizing, onCheckedChange = { autoSizing = it })
           Text(if (autoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, price impact and spendable wallet balance. Auto Buy selects MICRO (<$20), SMALL ($20–100) or GROWTH ($100+) from wallet balance and adapts the priority-fee ceiling." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("KELLY MODE • Fraction of calculated Full Kelly", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            KellyMode.values().forEach { mode ->
+              if (kellyMode == mode) {
+                Button(onClick = { kellyMode = mode }, enabled = !fullAutoMode, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) { Text(mode.label) }
+              } else {
+                OutlinedButton(onClick = { kellyMode = mode }, enabled = !fullAutoMode, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) { Text(mode.label) }
+              }
+            }
+          }
+          Text("Quarter = 25%, Half = 50%, Full = 100%. Risk / Trade, wallet balance, max trade size and exposure limits still cap every entry. Kelly only applies when AUTO SIZING is enabled.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("Auto-sized entries can start at 0.001 SOL. MICRO fee ceiling: 0.00005 SOL/side; SMALL: 0.0001 SOL/side; GROWTH: 0.0005 SOL/side. Estimates include PumpPortal Lightning's 1% service fee plus network/priority fees. Fee and reserve checks remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -423,6 +437,7 @@ fun SettingsScreen(
                 walletReserveSol = walletReserveSol.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: config.walletReserveSol,
                 maxTradeSizeSol = maxTradeSizeSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxTradeSizeSol,
                 riskPerTradePct = riskPerTradePct.toDoubleOrNull()?.coerceIn(0.1, 10.0) ?: config.riskPerTradePct,
+                kellyMode = kellyMode,
                 maxConcurrentPositions = maxPositions.toIntOrNull()?.coerceIn(1, 20) ?: config.maxConcurrentPositions,
                 autoMaxPositionsEnabled = fullAutoMode || autoMaxPositions,
                 maxPriceImpactPct = maxPriceImpact.toDoubleOrNull()?.coerceIn(0.5, 20.0) ?: config.maxPriceImpactPct,
