@@ -92,7 +92,6 @@ fun SettingsScreen(
   var walletReserveSol by remember { mutableStateOf(formatNumberInput(config.walletReserveSol)) }
   var maxTradeSizeSol by remember { mutableStateOf(formatNumberInput(config.maxTradeSizeSol)) }
   var riskPerTradePct by remember { mutableStateOf(formatNumberInput(config.riskPerTradePct)) }
-  var liquidityUsageCapPct by remember { mutableStateOf(formatNumberInput(config.liquidityUsageCapPct)) }
   var maxPositions by remember { mutableStateOf(config.maxConcurrentPositions.toString()) }
   var autoMaxPositions by remember { mutableStateOf(config.autoMaxPositionsEnabled) }
   var maxPriceImpact by remember { mutableStateOf(formatNumberInput(config.maxPriceImpactPct)) }
@@ -132,7 +131,6 @@ fun SettingsScreen(
     walletReserveSol = formatNumberInput(config.walletReserveSol)
     maxTradeSizeSol = formatNumberInput(config.maxTradeSizeSol)
     riskPerTradePct = formatNumberInput(config.riskPerTradePct)
-    liquidityUsageCapPct = formatNumberInput(config.liquidityUsageCapPct)
     maxPositions = config.maxConcurrentPositions.toString()
     autoMaxPositions = config.autoMaxPositionsEnabled
     maxPriceImpact = formatNumberInput(config.maxPriceImpactPct)
@@ -269,20 +267,12 @@ fun SettingsScreen(
             )
           }
           TerminalNumberField(label = "Wallet Reserve (SOL)", value = walletReserveSol, onValueChange = { walletReserveSol = it }, modifier = Modifier.fillMaxWidth())
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TerminalNumberField(
-              label = "Risk / Trade (%)",
-              value = riskPerTradePct,
-              onValueChange = { riskPerTradePct = it },
-              modifier = Modifier.weight(1f)
-            )
-            TerminalNumberField(
-              label = "Liquidity Usage Cap (%)",
-              value = liquidityUsageCapPct,
-              onValueChange = { liquidityUsageCapPct = it },
-              modifier = Modifier.weight(1f)
-            )
-          }
+          TerminalNumberField(
+            label = "Risk / Trade (%)",
+            value = riskPerTradePct,
+            onValueChange = { riskPerTradePct = it },
+            modifier = Modifier.fillMaxWidth()
+          )
           TerminalSwitchRow(label = "AUTO MAX POSITIONS • Balance-aware", checked = fullAutoMode || autoMaxPositions, onCheckedChange = { autoMaxPositions = it })
           Text(if (autoMaxPositions) "Active position capacity is recalculated from available balance, wallet reserve and estimated round-trip fees. Max Positions below is the hard ceiling." else "Uses the fixed global position limit below.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -301,7 +291,7 @@ fun SettingsScreen(
           }
           Text("Max Entries / Coin limits the full sequential profit-entry chain. A Stop Loss permanently halts further entries for that mint.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Max Estimated Price Impact (%)", value = maxPriceImpact, onValueChange = { maxPriceImpact = it }, modifier = Modifier.fillMaxWidth())
-          Text("After sizing, Sniper applies both the max-impact limit and liquidity-usage cap, then estimates whether a similarly-sized exit is feasible. This is a pool model estimate, not a live execution quote.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Dynamic sizing derives the maximum usable pool liquidity from this Max Price Impact setting. Sniper searches for the largest entry whose estimated buy and exit impact stay within the limit. This uses a pool-depth estimate, not a live execution quote.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(
             label = "Max Exposure / Coin (SOL)",
             value = maxExposurePerMintSol,
@@ -433,7 +423,6 @@ fun SettingsScreen(
                 walletReserveSol = walletReserveSol.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: config.walletReserveSol,
                 maxTradeSizeSol = maxTradeSizeSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxTradeSizeSol,
                 riskPerTradePct = riskPerTradePct.toDoubleOrNull()?.coerceIn(0.1, 10.0) ?: config.riskPerTradePct,
-                liquidityUsageCapPct = liquidityUsageCapPct.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: config.liquidityUsageCapPct,
                 maxConcurrentPositions = maxPositions.toIntOrNull()?.coerceIn(1, 20) ?: config.maxConcurrentPositions,
                 autoMaxPositionsEnabled = fullAutoMode || autoMaxPositions,
                 maxPriceImpactPct = maxPriceImpact.toDoubleOrNull()?.coerceIn(0.5, 20.0) ?: config.maxPriceImpactPct,
