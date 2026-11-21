@@ -96,7 +96,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       tradeSizeSol = prefs[Keys.TRADE_SIZE_SOL] ?: 0.5,
       autoSizingEnabled = prefs[Keys.AUTO_SIZING_ENABLED] ?: true,
       walletReserveSol = prefs[Keys.WALLET_RESERVE_SOL] ?: 0.05,
-      maxTradeSizeSol = prefs[Keys.MAX_TRADE_SIZE_SOL] ?: 0.5,
+      maxTradeSizeSol = prefs[Keys.MAX_TRADE_SIZE_SOL] ?: 100.0,
       riskPerTradePct = prefs[Keys.RISK_PER_TRADE_PCT] ?: 1.0,
       liquidityUsageCapPct = prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] ?: 1.0,
       maxConcurrentPositions = prefs[Keys.MAX_CONCURRENT_POSITIONS] ?: 3,
