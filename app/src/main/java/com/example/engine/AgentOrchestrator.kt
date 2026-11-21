@@ -657,7 +657,7 @@ class AgentOrchestrator(
     if (initialReport.predictionId != null &&
       (report.expectedNetReturnPct ?: 0.0) < 0.0) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "RE-ENTRY BUY CANCELLED • fresh Jupiter market produced negative Net EV ${String.format(Locale.US, "%.2f", report.expectedNetReturnPct)}%",
+        "RE-ENTRY SKIPPED • Net EV is negative ${String.format(Locale.US, "%.2f", report.expectedNetReturnPct)}%",
         report.mint)
       return
     }
@@ -737,7 +737,7 @@ class AgentOrchestrator(
       if (initialReport.predictionId != null &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
+          "RE-ENTRY SKIPPED • refreshed Net EV is negative", report.mint)
         return
       }
       var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
