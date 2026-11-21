@@ -24,6 +24,11 @@ class LightningWalletStore(context: Context) {
     prefs.edit().putString("address", address.trim()).putString("api_key", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
   }
   fun publicAddress(): String? = prefs.getString("address", null)
+  fun recipientAddress(): String? = prefs.getString("recipient_address", null)
+  @Synchronized fun saveRecipientAddress(address: String) {
+    require(address.isNotBlank())
+    prefs.edit().putString("recipient_address", address.trim()).apply()
+  }
   @Synchronized fun apiKey(): String? {
     val stored = prefs.getString("api_key", null) ?: return null
     return runCatching {
@@ -34,7 +39,7 @@ class LightningWalletStore(context: Context) {
     }.getOrNull()
   }
   fun clear() {
-    prefs.edit().clear().apply()
+    prefs.edit().remove("address").remove("api_key").apply()
     runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(ALIAS) } }
   }
   private fun secretKey(): SecretKey {
