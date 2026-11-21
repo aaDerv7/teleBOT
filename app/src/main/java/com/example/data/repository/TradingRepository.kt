@@ -293,7 +293,9 @@ class TradingRepository(private val database: AppDatabase) {
         peakMarketCapUsd = newPeak,
         currentValueSol = newValueSol,
         pnlPct = newPnlPct,
-        pnlSol = newPnlSol
+        pnlSol = newPnlSol,
+        maxFavorableExcursionPct = maxOf(pos.maxFavorableExcursionPct, newPnlPct),
+        maxAdverseExcursionPct = minOf(pos.maxAdverseExcursionPct, newPnlPct)
       )
       positionDao.update(next)
       next
