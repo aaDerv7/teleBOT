@@ -639,11 +639,10 @@ class AgentOrchestrator(
     pool: String,
     config: AgentConfig,
     marketRefresh: Deferred<JupiterMarketData?>? = null,
-    rejectNegativeFreshEv: Boolean = false
   ) {
     val mintMutex = mintEntryMutexes.computeIfAbsent(report.mint) { Mutex() }
     mintMutex.withLock {
-      triggerSniperLocked(report, pool, config, marketRefresh, rejectNegativeFreshEv)
+      triggerSniperLocked(report, pool, config, marketRefresh)
     }
   }
 
@@ -652,11 +651,10 @@ class AgentOrchestrator(
     pool: String,
     inputConfig: AgentConfig,
     marketRefresh: Deferred<JupiterMarketData?>? = null,
-    rejectNegativeFreshEv: Boolean = false
   ) {
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     var report = refreshReentryMarketIfReady(initialReport, marketRefresh, mode)
-    if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
+    if (initialReport.predictionId != null &&
       (report.expectedNetReturnPct ?: 0.0) < 0.0) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "RE-ENTRY BUY CANCELLED • fresh Jupiter market produced negative Net EV ${String.format(Locale.US, "%.2f", report.expectedNetReturnPct)}%",
@@ -736,7 +734,7 @@ class AgentOrchestrator(
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
       }
-      if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
+      if (initialReport.predictionId != null &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -745,7 +743,7 @@ class AgentOrchestrator(
       var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
-        if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
+        if (initialReport.predictionId != null &&
           (report.expectedNetReturnPct ?: 0.0) < 0.0) {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
             "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -847,7 +845,7 @@ class AgentOrchestrator(
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
       }
-      if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
+      if (initialReport.predictionId != null &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -856,7 +854,7 @@ class AgentOrchestrator(
       var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
-        if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
+        if (initialReport.predictionId != null &&
           (report.expectedNetReturnPct ?: 0.0) < 0.0) {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
             "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -1613,7 +1611,7 @@ class AgentOrchestrator(
       quantConfidence = probability.confidence,
       orderFlowAvailable = features.buyPressurePct != null
     )
-    triggerSniper(report, report.pool, config, marketRefresh, rejectNegativeFreshEv = true)
+    triggerSniper(report, report.pool, config, marketRefresh)
   }
 
   private suspend fun refreshReentryMarketIfReady(
