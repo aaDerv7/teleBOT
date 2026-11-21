@@ -317,7 +317,7 @@ fun DashboardScreen(
           )
           AgentRowCard(
             title = stringResource(R.string.agent_analyst_title),
-            summary = if (cfg.analystAutoEnabled) "AUTO • RugCheck + DexScreener audit" else "MANUAL • " + buildAnalystSummary(cfg.maxTop10HoldersPct, cfg.requireMintDisabled, cfg.requireFreezeDisabled),
+            summary = if (cfg.analystAutoEnabled) "AUTO • RugCheck + Jupiter market audit" else "MANUAL • " + buildAnalystSummary(cfg.maxTop10HoldersPct, cfg.requireMintDisabled, cfg.requireFreezeDisabled),
             status = orch.analystStatus,
             icon = Icons.Rounded.Security,
             iconTint = AnalystTint,
