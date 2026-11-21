@@ -1537,15 +1537,15 @@ class AgentOrchestrator(
       resolved = priorPredictions,
       mint = position.contractAddress,
       regime = features.regime,
-      momentumPct = anchoredMomentum,
-      volatilityPct = features.volatilityPct,
-      liquidityChangePct = features.liquidityChangePct
+      momentumPct = momentumInput,
+      volatilityPct = volatilityInput,
+      liquidityChangePct = liquidityChangeInput
     )
     val predictionId = java.util.UUID.randomUUID().toString()
     repository.recordPrediction(TradePredictionEntity(
       predictionId = predictionId, mint = position.contractAddress, mode = mode,
-      marketRegime = features.regime.name, momentumPct = anchoredMomentum,
-      volatilityPct = features.volatilityPct, liquidityChangePct = features.liquidityChangePct,
+      marketRegime = features.regime.name, momentumPct = momentumInput,
+      volatilityPct = volatilityInput, liquidityChangePct = liquidityChangeInput,
       probabilityProfit = probability.probabilityProfit,
       probabilityLoss = probability.probabilityLoss,
       probabilityOther = probability.probabilityOther,
@@ -1562,11 +1562,11 @@ class AgentOrchestrator(
       riskLevel = "Prior verification snapshot", riskScore = null,
       top10HoldersPct = null, devHoldingPct = null, insiderPct = null,
       liquidityUsd = currentLiquidityUsd, marketCapUsd = currentMarketCapUsd,
-      reasons = listOf("Re-entry uses SELL lifecycle snapshot and latest fresh ledger market tick; no Jupiter request"),
+      reasons = listOf("Re-entry uses SELL lifecycle snapshot and last SELL snapshot immediately; no Jupiter request"),
       tokenName = position.tokenName,
       imageUrl = position.tokenImageUrl,
-      predictionId = predictionId, momentumPct = anchoredMomentum,
-      volatilityPct = features.volatilityPct, liquidityChangePct = features.liquidityChangePct,
+      predictionId = predictionId, momentumPct = momentumInput,
+      volatilityPct = volatilityInput, liquidityChangePct = liquidityChangeInput,
       marketRegime = features.regime.name, probabilityProfit = probability.probabilityProfit,
       probabilityLoss = probability.probabilityLoss,
       expectedNetReturnPct = probability.expectedNetReturnPct,
