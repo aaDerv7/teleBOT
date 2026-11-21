@@ -19,6 +19,8 @@ data class PositionEntity(
   val currentValueSol: Double,
   val pnlPct: Double = 0.0,
   val pnlSol: Double = 0.0,
+  val maxFavorableExcursionPct: Double = 0.0,
+  val maxAdverseExcursionPct: Double = 0.0,
   val isPaper: Boolean,
   val status: String, // OPEN, PENDING_SELL, CLOSED
   val openedAtMillis: Long = System.currentTimeMillis(),
