@@ -987,7 +987,7 @@ class AgentOrchestrator(
     return (spendable / slotBudget).toInt().coerceIn(0, ceiling)
   }
 
-  private suspend fun capEntryByEstimatedPriceImpact(
+  private suspend fun capEntryByMaxPriceImpact(
     report: AnalystAuditRecord,
     requestedSizeSol: Double,
     config: AgentConfig
@@ -995,23 +995,22 @@ class AgentOrchestrator(
     val liquidityUsd = report.liquidityUsd ?: return 0.0
     if (liquidityUsd <= 0.0 || config.solPriceUsd <= 0.0 || requestedSizeSol <= 0.0) return 0.0
 
-    // Jupiter liquidity is a TVL estimate, not a direct pool-reserve quote.
-    // Approximate a balanced constant-product pool conservatively: each side ~= TVL / 2.
+    // Jupiter liquidity is a TVL estimate, not a direct executable-reserve quote.
+    // Use it only to estimate pool depth; the user's Max Price Impact is the single
+    // editable execution constraint. Liquidity capacity is derived dynamically from it.
     val oneSideReserveUsd = liquidityUsd / 2.0
     val maxImpactPct = config.maxPriceImpactPct.coerceIn(0.5, 20.0)
-    val usageCapUsd = liquidityUsd * (config.liquidityUsageCapPct.coerceIn(0.1, 20.0) / 100.0)
-    val upperBoundSol = minOf(requestedSizeSol, usageCapUsd / config.solPriceUsd)
 
     fun estimatedImpactPct(sizeSol: Double): Double {
       val notionalUsd = sizeSol * config.solPriceUsd
       return notionalUsd / (oneSideReserveUsd + notionalUsd) * 100.0
     }
 
-    // Search the largest candidate entry that stays inside the user's editable Max Impact.
-    // Both entry and similarly-sized exit are checked; under this balanced-pool estimate they match.
+    // Find the largest requested size whose estimated entry and exit impacts both
+    // remain under Max Price Impact. No separate fixed liquidity-usage percentage.
     var low = 0.0
-    var high = upperBoundSol
-    repeat(32) {
+    var high = requestedSizeSol
+    repeat(40) {
       val mid = (low + high) / 2.0
       val entryImpact = estimatedImpactPct(mid)
       val exitImpact = estimatedImpactPct(mid)
@@ -1032,7 +1031,7 @@ class AgentOrchestrator(
     if (capped >= 0.001) {
       repository.addLog(
         AgentType.SNIPER, LogLevel.INFO,
-        "ADAPTIVE LIQUIDITY PASS • entry est. ${String.format(Locale.US, "%.2f", entryImpactPct)}% • exit est. ${String.format(Locale.US, "%.2f", exitImpactPct)}% • Max Impact ${String.format(Locale.US, "%.2f", maxImpactPct)}% • pool TVL est. ${formatCompact(liquidityUsd)}",
+        "DYNAMIC IMPACT SIZING PASS • entry est. ${String.format(Locale.US, "%.2f", entryImpactPct)}% • exit est. ${String.format(Locale.US, "%.2f", exitImpactPct)}% • Max Impact ${String.format(Locale.US, "%.2f", maxImpactPct)}% • dynamic liquidity bound from pool depth • TVL est. ${formatCompact(liquidityUsd)}",
         report.mint
       )
     }
