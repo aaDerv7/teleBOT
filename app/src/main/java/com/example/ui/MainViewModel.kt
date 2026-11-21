@@ -79,6 +79,9 @@ class MainViewModel(
 
   val analystAudits = orchestrator.analystAudits
 
+  private val _jupiterApiKeySaved = MutableStateFlow(lightningWalletStore.hasJupiterApiKey())
+  val jupiterApiKeySaved: StateFlow<Boolean> = _jupiterApiKeySaved.asStateFlow()
+
   private val _walletUiState = MutableStateFlow(WalletUiState(
     publicAddress = lightningWalletStore.publicAddress().orEmpty(),
     apiKeySaved = lightningWalletStore.apiKey() != null,
@@ -90,6 +93,12 @@ class MainViewModel(
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   init { refreshLightningBalance() }
+
+  fun saveJupiterApiKey(apiKey: String) {
+    runCatching { lightningWalletStore.saveJupiterApiKey(apiKey) }.onSuccess {
+      _jupiterApiKeySaved.value = true
+    }
+  }
 
   fun saveLightningWallet(publicAddress: String, apiKey: String) {
     runCatching { lightningWalletStore.save(publicAddress, apiKey) }.onSuccess {
