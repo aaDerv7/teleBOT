@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import java.math.BigDecimal
 import com.example.R
@@ -69,6 +70,8 @@ fun SettingsScreen(
   onSaveSettings: (AgentConfig) -> Unit,
   onResetPaperAccount: () -> Unit,
   onShowFeedback: (String) -> Unit,
+  jupiterApiKeySaved: Boolean,
+  onSaveJupiterApiKey: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
   // Local form states synchronized when DataStore updates
@@ -112,6 +115,7 @@ fun SettingsScreen(
   var sellPct by remember { mutableStateOf(formatNumberInput(config.sellPercentagePerSignal)) }
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
+  var jupiterApiKeyInput by remember { mutableStateOf("") }
 
   LaunchedEffect(config) {
     fullAutoMode = config.fullAutoModeEnabled
@@ -492,6 +496,47 @@ fun SettingsScreen(
               style = MaterialTheme.typography.labelLarge
             )
           }
+        }
+      }
+
+      item {
+        AgentConfigSection(title = "JUPITER API • MARKET DATA", accentColor = AnalystTint) {
+          Text(
+            text = if (jupiterApiKeySaved) "API key saved securely on this device • Free tier target: 1 request/second" else "No Jupiter API key saved • using keyless access",
+            color = if (jupiterApiKeySaved) ProfitGreen else TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
+          OutlinedTextField(
+            value = jupiterApiKeyInput,
+            onValueChange = { jupiterApiKeyInput = it },
+            label = { Text("Jupiter Server API Key") },
+            placeholder = { Text(if (jupiterApiKeySaved) "Enter a new key to replace saved key" else "Paste Jupiter API key") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
+            colors = terminalTextFieldColors(),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+          )
+          Button(
+            onClick = {
+              val key = jupiterApiKeyInput.trim()
+              if (key.isNotBlank()) {
+                onSaveJupiterApiKey(key)
+                jupiterApiKeyInput = ""
+                onShowFeedback("Jupiter API key saved securely")
+              }
+            },
+            enabled = jupiterApiKeyInput.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
+          ) { Text("Save Jupiter API Key") }
+          Text(
+            text = "The key is encrypted with Android Keystore and sent only in the x-api-key request header. Do not share it or commit it to GitHub.",
+            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
         }
       }
 
