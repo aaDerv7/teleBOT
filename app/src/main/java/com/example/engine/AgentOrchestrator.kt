@@ -1129,11 +1129,12 @@ class AgentOrchestrator(
           riskPerTradePct = config.riskPerTradePct,
           stopLossPct = config.stopLossPct,
           maxTradeSizeSol = config.maxTradeSizeSol,
-          spendableSol = spendableSol
+          spendableSol = spendableSol,
+          fraction = config.kellyMode.fraction
         )
         sized = minOf(sized, kelly.recommendedSizeSol)
         repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-          "QUARTER-KELLY • n=${resolvedReturns.size} • full ${String.format(Locale.US, "%.2f", kelly.fullKellyFraction * 100)}% • applied ${String.format(Locale.US, "%.2f", kelly.fractionalKellyFraction * 100)}% • size cap ${String.format(Locale.US, "%.4f", kelly.recommendedSizeSol)} SOL",
+          "QUARTER-KELLY • n=${resolvedReturns.size} • full ${String.format(Locale.US, "%.2f", kelly.fullKellyFraction * 100)}% • applied ${String.format(Locale.US, "%.2f", kelly.fractionalKellyFraction * 100)}% • ${config.kellyMode.name} • size cap ${String.format(Locale.US, "%.4f", kelly.recommendedSizeSol)} SOL",
           report.mint)
       } else {
         repository.addLog(AgentType.SNIPER, LogLevel.INFO,
