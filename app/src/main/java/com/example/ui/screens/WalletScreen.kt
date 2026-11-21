@@ -1,59 +1,282 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
 import java.util.Locale
 
 @Composable
-fun WalletScreen(address: String, apiKeySaved: Boolean, balanceSol: Double?, refreshing: Boolean,
-  onSave: (String, String) -> Unit, onRefresh: () -> Unit, onDisconnect: () -> Unit, feedback: (String) -> Unit) {
+fun WalletScreen(
+  address: String,
+  apiKeySaved: Boolean,
+  balanceSol: Double?,
+  refreshing: Boolean,
+  recipientAddress: String,
+  canChangeWallet: Boolean,
+  onSave: (String, String) -> Unit,
+  onSaveRecipient: (String) -> Unit,
+  onRefresh: () -> Unit,
+  onDisconnect: () -> Unit,
+  feedback: (String) -> Unit
+) {
   var addressInput by remember(address) { mutableStateOf(address) }
   var keyInput by remember { mutableStateOf("") }
+  var recipientInput by remember(recipientAddress) { mutableStateOf(recipientAddress) }
+  var showChangeDialog by remember { mutableStateOf(false) }
   val clipboard = LocalClipboardManager.current
   val uri = LocalUriHandler.current
-  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-    Text("LIGHTNING WALLET", style = MaterialTheme.typography.titleLarge)
-    Text("Wallet trading khusus teleBOT. Deposit SOL ke alamat ini untuk mendanai Sniper.")
-    Card { Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text("WALLET BALANCE", style = MaterialTheme.typography.labelMedium)
-      Text(balanceSol?.let { String.format(Locale.US, "%.6f SOL", it) } ?: "Belum tersambung", style = MaterialTheme.typography.headlineMedium)
-      OutlinedButton(onClick = onRefresh, enabled = address.isNotBlank() && !refreshing) {
-        if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.Refresh, null)
-        Spacer(Modifier.width(6.dp)); Text("Refresh")
+  val walletConnected = apiKeySaved && address.isNotBlank()
+  val colors = MaterialTheme.colorScheme
+
+  Column(
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 18.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp)
+  ) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text("WALLET CENTER", style = MaterialTheme.typography.labelMedium, color = colors.primary, fontWeight = FontWeight.Bold)
+      Text("Funds & destinations", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+      Text("Kelola wallet trading dan alamat tujuan profit dalam satu tempat.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+    }
+
+    Card(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(22.dp),
+      colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant.copy(alpha = 0.55f)),
+      border = BorderStroke(1.dp, colors.outlineVariant)
+    ) {
+      Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("TRADING WALLET BALANCE", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, fontWeight = FontWeight.Bold)
+            Text(balanceSol?.let { String.format(Locale.US, "%.6f SOL", it) } ?: "— SOL", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text(if (walletConnected) "PumpPortal Lightning" else "Wallet belum terhubung", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+          }
+          Surface(shape = RoundedCornerShape(14.dp), color = colors.primaryContainer) {
+            Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null, modifier = Modifier.padding(12.dp), tint = colors.onPrimaryContainer)
+          }
+        }
+        OutlinedButton(
+          onClick = onRefresh,
+          enabled = walletConnected && !refreshing,
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(12.dp)
+        ) {
+          if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+          else Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text(if (refreshing) "Refreshing..." else "Refresh balance")
+        }
       }
-    } }
-    Card { Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text("DEPOSIT ADDRESS", style = MaterialTheme.typography.labelMedium)
-      Text(address.ifBlank { "Belum ada alamat wallet" })
-      if (address.isNotBlank()) OutlinedButton(onClick = { clipboard.setText(AnnotatedString(address)); feedback("Alamat wallet disalin") }) {
-        Icon(Icons.Outlined.ContentCopy, null); Spacer(Modifier.width(6.dp)); Text("Copy Address")
+    }
+
+    WalletSection(title = "DEPOSIT", subtitle = "Top up saldo trading menggunakan jaringan Solana.") {
+      Text("Trading wallet address", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+      Text(
+        address.ifBlank { "Connect Lightning wallet untuk melihat alamat deposit." },
+        style = MaterialTheme.typography.bodyMedium,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+      )
+      if (address.isNotBlank()) {
+        OutlinedButton(
+          onClick = { clipboard.setText(AnnotatedString(address)); feedback("Deposit address disalin") },
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(12.dp)
+        ) {
+          Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+          Spacer(Modifier.width(8.dp))
+          Text("Copy deposit address")
+        }
       }
-      Text("Hanya kirim SOL melalui jaringan Solana. Jangan kirim aset dari jaringan lain.", style = MaterialTheme.typography.bodySmall)
-    } }
-    Card { Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text("PUMPORTAL LIGHTNING", style = MaterialTheme.typography.titleMedium)
-      Text(if (apiKeySaved) "API key tersimpan terenkripsi di Android Keystore." else "Buat Lightning wallet dan API key di PumpPortal.")
-      OutlinedButton(onClick = { uri.openUri("https://pumpportal.fun/trading-api/setup/") }) { Text("Create Lightning Wallet") }
-      OutlinedTextField(addressInput, { addressInput = it }, Modifier.fillMaxWidth(), label = { Text("Wallet public address") }, singleLine = true)
-      OutlinedTextField(keyInput, { keyInput = it }, Modifier.fillMaxWidth(), label = { Text("PumpPortal API key") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
-      Button(onClick = {
-        if (addressInput.isBlank() || keyInput.isBlank()) feedback("Masukkan public address dan API key")
-        else { onSave(addressInput.trim(), keyInput.trim()); keyInput = ""; feedback("Lightning wallet tersimpan") }
-      }, modifier = Modifier.fillMaxWidth()) { Text("Save Wallet Connection") }
-      if (apiKeySaved) OutlinedButton(onClick = onDisconnect, modifier = Modifier.fillMaxWidth()) { Text("Disconnect Wallet") }
-    } }
-    Text("Gunakan hot wallet khusus trading dan isi seperlunya. Siapa pun yang memperoleh API key dapat mengirim trade; jangan bagikan API key atau private key.", style = MaterialTheme.typography.bodySmall)
+      Text("Kirim SOL saja melalui Solana network. Periksa alamat sebelum transfer.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    }
+
+    WalletSection(
+      title = "TRADING CONNECTION",
+      subtitle = "Kredensial PumpPortal dipakai Sniper untuk eksekusi trade."
+    ) {
+      if (walletConnected) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Icon(Icons.Outlined.Lock, contentDescription = null, tint = colors.primary)
+          Text("Connection locked", color = colors.primary, fontWeight = FontWeight.SemiBold)
+        }
+        Text("Public address", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        Text(address, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text("API key tersimpan terenkripsi di Android Keystore dan tidak ditampilkan kembali.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        OutlinedButton(
+          onClick = { showChangeDialog = true },
+          enabled = canChangeWallet,
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(12.dp)
+        ) { Text("Change trading wallet") }
+        if (!canChangeWallet) {
+          Text("Matikan Engine dan tutup semua posisi aktif sebelum mengganti wallet.", style = MaterialTheme.typography.bodySmall, color = colors.error)
+        }
+      } else {
+        Text("Belum ada wallet yang tersimpan. Buat Lightning wallet, lalu masukkan pasangan address dan API key.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        OutlinedButton(
+          onClick = { uri.openUri("https://pumpportal.fun/trading-api/setup/") },
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(12.dp)
+        ) { Text("Create PumpPortal Lightning wallet") }
+        OutlinedTextField(
+          value = addressInput,
+          onValueChange = { addressInput = it },
+          modifier = Modifier.fillMaxWidth(),
+          label = { Text("Wallet public address") },
+          singleLine = true,
+          shape = RoundedCornerShape(12.dp)
+        )
+        OutlinedTextField(
+          value = keyInput,
+          onValueChange = { keyInput = it },
+          modifier = Modifier.fillMaxWidth(),
+          label = { Text("PumpPortal API key") },
+          singleLine = true,
+          visualTransformation = PasswordVisualTransformation(),
+          shape = RoundedCornerShape(12.dp)
+        )
+        Button(
+          onClick = {
+            val cleanAddress = addressInput.trim()
+            val cleanKey = keyInput.trim()
+            when {
+              !isSolanaAddress(cleanAddress) -> feedback("Format public address Solana tidak valid")
+              cleanKey.isBlank() -> feedback("Masukkan PumpPortal API key")
+              else -> {
+                onSave(cleanAddress, cleanKey)
+                keyInput = ""
+                feedback("Trading wallet tersimpan dan dikunci")
+              }
+            }
+          },
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(12.dp)
+        ) { Text("Save & lock wallet") }
+      }
+    }
+
+    WalletSection(
+      title = "PHANTOM DESTINATION",
+      subtitle = "Simpan public address Phantom sebagai tujuan profit."
+    ) {
+      Text("Recipient address", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+      OutlinedTextField(
+        value = recipientInput,
+        onValueChange = { recipientInput = it },
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("Paste Phantom public address") },
+        singleLine = false,
+        minLines = 2,
+        maxLines = 3,
+        shape = RoundedCornerShape(12.dp)
+      )
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+          onClick = {
+            if (recipientAddress.isNotBlank()) {
+              clipboard.setText(AnnotatedString(recipientAddress))
+              feedback("Phantom address disalin")
+            } else feedback("Belum ada alamat Phantom tersimpan")
+          },
+          modifier = Modifier.weight(1f),
+          shape = RoundedCornerShape(12.dp)
+        ) {
+          Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp)); Text("Copy saved")
+        }
+        Button(
+          onClick = {
+            val clean = recipientInput.trim()
+            if (!isSolanaAddress(clean)) feedback("Format alamat Phantom Solana tidak valid")
+            else {
+              onSaveRecipient(clean)
+              feedback("Alamat tujuan Phantom tersimpan")
+            }
+          },
+          modifier = Modifier.weight(1f),
+          shape = RoundedCornerShape(12.dp)
+        ) { Text("Save address") }
+      }
+      Surface(
+        color = colors.tertiaryContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(12.dp)
+      ) {
+        Text(
+          "Alamat ini hanya disimpan sebagai tujuan. Transfer belum diaktifkan: aplikasi belum memiliki signer/otorisasi transfer SOL dari Lightning wallet.",
+          modifier = Modifier.padding(12.dp),
+          style = MaterialTheme.typography.bodySmall,
+          color = colors.onTertiaryContainer
+        )
+      }
+    }
+
+    Text(
+      "Keamanan: jangan pernah memasukkan seed phrase atau private key Phantom ke teleBOT. API key PumpPortal juga jangan dibagikan.",
+      style = MaterialTheme.typography.bodySmall,
+      color = colors.onSurfaceVariant
+    )
+  }
+
+  if (showChangeDialog) {
+    AlertDialog(
+      onDismissRequest = { showChangeDialog = false },
+      title = { Text("Change trading wallet?") },
+      text = { Text("Kredensial trading saat ini akan dilepas dari aplikasi. Pastikan Engine OFF dan tidak ada posisi aktif. Alamat Phantom tujuan tetap tersimpan.") },
+      confirmButton = {
+        TextButton(onClick = {
+          showChangeDialog = false
+          onDisconnect()
+          addressInput = ""
+          keyInput = ""
+          feedback("Trading wallet dilepas. Masukkan koneksi baru.")
+        }) { Text("Continue") }
+      },
+      dismissButton = { TextButton(onClick = { showChangeDialog = false }) { Text("Cancel") } }
+    )
   }
 }
+
+@Composable
+private fun WalletSection(
+  title: String,
+  subtitle: String,
+  content: @Composable ColumnScope.() -> Unit
+) {
+  Card(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+  ) {
+    Column(
+      Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      content()
+    }
+  }
+}
+
+private fun isSolanaAddress(value: String): Boolean =
+  value.matches(Regex("^[1-9A-HJ-NP-Za-km-z]{32,44}$"))
