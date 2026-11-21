@@ -102,7 +102,7 @@ private class JupiterPriorityScheduler {
     try {
       waiter.ready.await()
       acquired = true
-      val waitMs = (1_000L - (System.currentTimeMillis() - lastRequestAtMs)).coerceAtLeast(0L)
+      val waitMs = (1_050L - (System.currentTimeMillis() - lastRequestAtMs)).coerceAtLeast(0L)
       if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
       lastRequestAtMs = System.currentTimeMillis()
       return block()
