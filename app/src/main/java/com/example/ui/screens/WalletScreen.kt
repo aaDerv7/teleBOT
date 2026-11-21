@@ -244,10 +244,14 @@ fun WalletScreen(
       confirmButton = {
         TextButton(onClick = {
           showChangeDialog = false
-          onDisconnect()
-          addressInput = ""
-          keyInput = ""
-          feedback("Trading wallet dilepas. Masukkan koneksi baru.")
+          if (canChangeWallet) {
+            onDisconnect()
+            addressInput = ""
+            keyInput = ""
+            feedback("Trading wallet dilepas. Masukkan koneksi baru.")
+          } else {
+            feedback("Perubahan dibatalkan: matikan Engine dan tutup posisi live terlebih dahulu.")
+          }
         }) { Text("Continue") }
       },
       dismissButton = { TextButton(onClick = { showChangeDialog = false }) { Text("Cancel") } }
