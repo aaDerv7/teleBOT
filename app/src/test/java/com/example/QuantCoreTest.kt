@@ -61,4 +61,47 @@ class QuantCoreTest {
     assertTrue(ranking.first().eligibleForPromotion)
     assertFalse(ranking.last().eligibleForPromotion)
   }
+
+  @Test fun fractionalKellyIsQuarterSizedAndBoundedByRiskAndWallet() {
+    val result = FractionalKellyEngine.calculate(
+      probabilityProfit = 0.65,
+      averageWinPct = 20.0,
+      averageLossPct = 10.0,
+      walletBalanceSol = 10.0,
+      riskPerTradePct = 1.0,
+      stopLossPct = 20.0,
+      maxTradeSizeSol = 5.0,
+      spendableSol = 8.0
+    )
+    assertTrue(result.fullKellyFraction > 0.0)
+    assertTrue(result.fractionalKellyFraction <= 0.25)
+    assertTrue(result.recommendedSizeSol <= 0.5)
+    assertTrue(result.recommendedSizeSol <= 5.0)
+  }
+
+  @Test fun fractionalKellyReturnsZeroWhenThereIsNoPositiveEdge() {
+    val result = FractionalKellyEngine.calculate(
+      probabilityProfit = 0.20,
+      averageWinPct = 10.0,
+      averageLossPct = 20.0,
+      walletBalanceSol = 10.0,
+      riskPerTradePct = 1.0,
+      stopLossPct = 20.0,
+      maxTradeSizeSol = 5.0,
+      spendableSol = 8.0
+    )
+    assertEquals(0.0, result.fractionalKellyFraction, 0.0)
+    assertEquals(0.0, result.recommendedSizeSol, 0.0)
+  }
+
+  @Test fun exitQualityMeasuresProfitCaptureAndGiveback() {
+    val result = ExitQualityEngine.summarize(listOf(
+      Triple(20.0, 40.0, -5.0),
+      Triple(10.0, 20.0, -8.0)
+    ))
+    assertEquals(2, result.sampleCount)
+    assertEquals(50.0, result.averageCapturePct, 0.001)
+    assertEquals(15.0, result.averageGivebackPct, 0.001)
+    assertEquals(-6.5, result.averageAdverseExcursionPct, 0.001)
+  }
 }
