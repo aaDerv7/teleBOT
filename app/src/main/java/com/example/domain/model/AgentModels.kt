@@ -1,5 +1,11 @@
 package com.example.domain.model
 
+enum class KellyMode(val label: String, val fraction: Double) {
+  QUARTER("Quarter · 25%", 0.25),
+  HALF("Half · 50%", 0.50),
+  FULL("Full · 100%", 1.0)
+}
+
 enum class TargetPool(val label: String) {
   RAYDIUM("Raydium"),
   PUMPSWAP("PumpSwap"),
@@ -77,6 +83,7 @@ data class AgentConfig(
   val walletReserveSol: Double = 0.05,
   val maxTradeSizeSol: Double = 100.0,
   val riskPerTradePct: Double = 1.0,
+  val kellyMode: KellyMode = KellyMode.QUARTER,
   val liquidityUsageCapPct: Double = 1.0,
   val maxConcurrentPositions: Int = 3,
   val autoMaxPositionsEnabled: Boolean = true,
