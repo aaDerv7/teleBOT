@@ -275,7 +275,10 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             apiKeySaved = walletState.apiKeySaved,
             balanceSol = walletState.balanceSol,
             refreshing = walletState.isRefreshing,
+            recipientAddress = walletState.recipientAddress,
+            canChangeWallet = !dashboardState.isServiceRunning && dashboardState.activePositions.isEmpty(),
             onSave = viewModel::saveLightningWallet,
+            onSaveRecipient = viewModel::saveRecipientAddress,
             onRefresh = viewModel::refreshLightningBalance,
             onDisconnect = viewModel::disconnectLightningWallet,
             feedback = showFeedback
