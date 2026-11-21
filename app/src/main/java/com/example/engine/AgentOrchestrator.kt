@@ -916,8 +916,10 @@ class AgentOrchestrator(
           report.mint)
         return@withLock null
       }
-      report = refreshReentryMarketIfReady(report, marketRefresh)
-      if (rejectNegativeFreshEv && marketRefresh?.isCompleted == true &&
+      if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
+        report = refreshReentryMarketIfReady(report, marketRefresh, mode)
+      }
+      if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
