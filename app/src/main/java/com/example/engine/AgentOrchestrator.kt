@@ -74,7 +74,7 @@ class AgentOrchestrator(
     private const val RISK_POLL_INTERVAL_MS = 15_000L
     private const val PENDING_MARKET_TTL_MS = 15 * 60_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
-    private const val JUPITER_RETRY_INTERVAL_MS = 2_100L
+    private const val JUPITER_RETRY_INTERVAL_MS = 1_000L
     private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
   }
