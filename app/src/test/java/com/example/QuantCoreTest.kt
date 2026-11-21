@@ -79,6 +79,21 @@ class QuantCoreTest {
     assertTrue(result.recommendedSizeSol <= 5.0)
   }
 
+  @Test fun halfAndFullKellyScaleFractionWithoutBypassingRiskCaps() {
+    fun allocation(fraction: Double) = FractionalKellyEngine.calculate(
+      probabilityProfit = 0.65, averageWinPct = 20.0, averageLossPct = 10.0,
+      walletBalanceSol = 10.0, riskPerTradePct = 10.0, stopLossPct = 20.0,
+      maxTradeSizeSol = 5.0, spendableSol = 8.0, fraction = fraction
+    )
+    val quarter = allocation(0.25)
+    val half = allocation(0.50)
+    val full = allocation(1.0)
+    assertEquals(quarter.fractionalKellyFraction * 2.0, half.fractionalKellyFraction, 1e-9)
+    assertEquals(quarter.fractionalKellyFraction * 4.0, full.fractionalKellyFraction, 1e-9)
+    assertTrue(full.recommendedSizeSol <= 5.0)
+    assertTrue(full.recommendedSizeSol <= 8.0)
+  }
+
   @Test fun fractionalKellyReturnsZeroWhenThereIsNoPositiveEdge() {
     val result = FractionalKellyEngine.calculate(
       probabilityProfit = 0.20,
