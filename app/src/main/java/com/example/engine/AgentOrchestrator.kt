@@ -1553,7 +1553,7 @@ class AgentOrchestrator(
       expectedNetReturnPct = probability.expectedNetReturnPct
     ))
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-      "RE-ENTRY QUANT ${position.symbol} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • ledger MC ${formatCompact(currentMarketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", anchoredMomentum)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • tick age ${tickAgeMs / 1000}s",
+      "RE-ENTRY QUANT ${position.symbol} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • ledger MC ${formatCompact(currentMarketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", momentumInput)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • source ${if (hasFreshLedgerTick) "fresh ledger tick" else "last SELL snapshot"}",
       position.contractAddress)
 
     val report = AnalystAuditRecord(
