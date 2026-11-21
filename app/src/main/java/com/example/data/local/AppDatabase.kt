@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     TradePredictionEntity::class,
     TradeLifecycleSnapshotEntity::class,
   ],
-  version = 10,
+  version = 11,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -166,6 +166,12 @@ abstract class AppDatabase : RoomDatabase() {
         db.execSQL("CREATE INDEX IF NOT EXISTS index_trade_lifecycle_snapshots_mint_mode_eventType_timestampMillis ON trade_lifecycle_snapshots(mint, mode, eventType, timestampMillis)")
       }
     }
+    private val MIGRATION_10_11 = object : Migration(10, 11) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE positions ADD COLUMN maxFavorableExcursionPct REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE positions ADD COLUMN maxAdverseExcursionPct REAL NOT NULL DEFAULT 0")
+      }
+    }
     @Volatile private var INSTANCE: AppDatabase? = null
 
     fun getInstance(context: Context): AppDatabase {
@@ -174,7 +180,7 @@ abstract class AppDatabase : RoomDatabase() {
           context.applicationContext,
           AppDatabase::class.java,
           "solbot_terminal.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build().also { INSTANCE = it }
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11).build().also { INSTANCE = it }
       }
     }
   }
