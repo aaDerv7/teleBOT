@@ -726,7 +726,8 @@ class AgentOrchestrator(
     marketRefresh: Deferred<JupiterMarketData?>? = null,
     rejectNegativeFreshEv: Boolean = false
   ) {
-    var report = refreshReentryMarketIfReady(initialReport, marketRefresh)
+    val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
+    var report = refreshReentryMarketIfReady(initialReport, marketRefresh, mode)
     if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
       (report.expectedNetReturnPct ?: 0.0) < 0.0) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -805,7 +806,7 @@ class AgentOrchestrator(
       val spendableAfterReserve = (walletBalanceSol - config.walletReserveSol.coerceAtLeast(0.0)).coerceAtLeast(0.0)
       // Preserve the wallet reserve in Paper just as in Live mode.
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
-        report = refreshReentryMarketIfReady(report, marketRefresh)
+        report = refreshReentryMarketIfReady(report, marketRefresh, mode)
       }
       if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
@@ -813,7 +814,19 @@ class AgentOrchestrator(
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
         return
       }
-      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
+      var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
+      if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
+        report = refreshReentryMarketIfReady(report, marketRefresh, mode)
+        if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
+          (report.expectedNetReturnPct ?: 0.0) < 0.0) {
+          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+            "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
+          return
+        }
+        if (report.predictionId != initialReport.predictionId) {
+          calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
+        }
+      }
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) return
       val executionQuote = AdaptiveExecutionPolicy.quote(
@@ -910,7 +923,19 @@ class AgentOrchestrator(
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
         return@withLock null
       }
-      val calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
+      var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
+      if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
+        report = refreshReentryMarketIfReady(report, marketRefresh, mode)
+        if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
+          (report.expectedNetReturnPct ?: 0.0) < 0.0) {
+          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+            "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
+          return@withLock null
+        }
+        if (report.predictionId != initialReport.predictionId) {
+          calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
+        }
+      }
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -1663,7 +1688,8 @@ class AgentOrchestrator(
 
   private suspend fun refreshReentryMarketIfReady(
     report: AnalystAuditRecord,
-    marketRefresh: Deferred<JupiterMarketData?>?
+    marketRefresh: Deferred<JupiterMarketData?>?,
+    mode: String
   ): AnalystAuditRecord {
     if (marketRefresh?.isCompleted != true) return report
     val market = runCatching { marketRefresh.await() }.getOrNull() ?: return report
@@ -1684,7 +1710,6 @@ class AgentOrchestrator(
         sellVolumeUsd = it.sellVolumeUsd, buyCount = it.buyCount, sellCount = it.sellCount
       )
     })
-    val mode = if (_currentConfig.value.isLiveMode) "LIVE" else "PAPER"
     val closed = repository.getClosedPositionsOnce(isPaper = mode == "PAPER")
     val returns = closed.map { it.pnlPct }.filter { it.isFinite() }
     val wins = returns.filter { it > 0.0 }
