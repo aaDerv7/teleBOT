@@ -1471,21 +1471,27 @@ class AgentOrchestrator(
       return
     }
 
-    // Re-entry is ledger-only: RISK already records market ticks while the position
-    // is open. Never spend a new Jupiter request just to authorize a re-entry.
+    // Re-entry is anchored to the immediately preceding confirmed SELL snapshot.
+    // A fresh ledger tick is optional; never block a profitable re-entry waiting for Jupiter
+    // or for another RISK polling cycle.
     val history = repository.getMarketTicks(position.contractAddress, 120)
     val latestTick = history.lastOrNull()
     val tickAgeMs = latestTick?.let { System.currentTimeMillis() - it.timestampMillis }
-    if (latestTick == null || tickAgeMs == null || tickAgeMs !in 0..(3L * RISK_POLL_INTERVAL_MS) ||
-      latestTick.marketCapUsd <= 0.0 || latestTick.liquidityUsd <= 0.0) {
+    val hasFreshLedgerTick = latestTick != null && tickAgeMs != null &&
+      tickAgeMs in 0..REENTRY_MARKET_SNAPSHOT_TTL_MS &&
+      latestTick.marketCapUsd > 0.0 && latestTick.liquidityUsd > 0.0
+
+    val currentMarketCapUsd = sellAnchor.marketCapUsd?.takeIf { it > 0.0 }
+      ?: latestTick?.marketCapUsd?.takeIf { it > 0.0 }
+    val currentLiquidityUsd = sellAnchor.liquidityUsd?.takeIf { it > 0.0 }
+      ?: latestTick?.liquidityUsd?.takeIf { it > 0.0 }
+    if (currentMarketCapUsd == null || currentLiquidityUsd == null) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "RE-ENTRY WAIT • ${position.symbol} • ledger market tick missing/stale; Jupiter request skipped",
+        "RE-ENTRY BLOCKED • ${position.symbol} • SELL snapshot lacks market cap/liquidity reference",
         position.contractAddress)
       return
     }
 
-    val currentMarketCapUsd = latestTick.marketCapUsd
-    val currentLiquidityUsd = latestTick.liquidityUsd
     val features = MarketIntelligenceEngine.analyze(history.map {
       MarketTick(
         timestampMillis = it.timestampMillis,
@@ -1495,10 +1501,20 @@ class AgentOrchestrator(
       )
     })
     val anchorMarketCap = sellAnchor.marketCapUsd?.takeIf { it > 0.0 }
-    val moveSinceLastSellPct = anchorMarketCap?.let { (currentMarketCapUsd / it - 1.0) * 100.0 } ?: 0.0
-    // Blend short-term ledger momentum with the move since the previous confirmed SELL.
-    val anchoredMomentum = (features.momentumPct * 0.5 + moveSinceLastSellPct * 0.5)
-
+    val moveSinceLastSellPct = if (hasFreshLedgerTick && anchorMarketCap != null) {
+      (currentMarketCapUsd / anchorMarketCap - 1.0) * 100.0
+    } else 0.0
+    // If a fresh post-SELL tick exists, blend it with the SELL anchor. Otherwise
+    // use the SELL snapshot's own market features immediately for the next entry.
+    val momentumInput = if (hasFreshLedgerTick) {
+      features.momentumPct * 0.5 + moveSinceLastSellPct * 0.5
+    } else {
+      sellAnchor.momentumPct ?: features.momentumPct
+    }
+    val volatilityInput = if (hasFreshLedgerTick) features.volatilityPct
+      else sellAnchor.volatilityPct ?: features.volatilityPct
+    val liquidityChangeInput = if (hasFreshLedgerTick) features.liquidityChangePct
+      else sellAnchor.liquidityChangePct ?: features.liquidityChangePct
     val closedHistory = repository.getClosedPositionsOnce(position.isPaper)
     val returns = closedHistory.map { it.pnlPct }.filter { it.isFinite() }
     val wins = returns.filter { it > 0.0 }
