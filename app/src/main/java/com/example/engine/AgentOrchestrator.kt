@@ -1115,7 +1115,31 @@ class AgentOrchestrator(
       val stopFraction = (config.stopLossPct / 100.0).coerceIn(0.01, 1.0)
       // Risk budget controls price-movement exposure. Fees are checked after sizing.
       val riskLimited = riskBudgetSol / stopFraction
-      val sized = minOf(config.maxTradeSizeSol, riskLimited, spendableSol)
+      var sized = minOf(config.maxTradeSizeSol, riskLimited, spendableSol)
+      val closedForKelly = repository.getClosedPositionsOnce(isPaper)
+      val resolvedReturns = closedForKelly.map { it.pnlPct }.filter { it.isFinite() }
+      val winsForKelly = resolvedReturns.filter { it > 0.0 }
+      val lossesForKelly = resolvedReturns.filter { it < 0.0 }
+      if (resolvedReturns.size >= 12 && winsForKelly.isNotEmpty() && lossesForKelly.isNotEmpty()) {
+        val kelly = FractionalKellyEngine.calculate(
+          probabilityProfit = report.probabilityProfit ?: 0.5,
+          averageWinPct = winsForKelly.average(),
+          averageLossPct = lossesForKelly.map { kotlin.math.abs(it) }.average(),
+          walletBalanceSol = walletBalanceSol,
+          riskPerTradePct = config.riskPerTradePct,
+          stopLossPct = config.stopLossPct,
+          maxTradeSizeSol = config.maxTradeSizeSol,
+          spendableSol = spendableSol
+        )
+        sized = minOf(sized, kelly.recommendedSizeSol)
+        repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+          "QUARTER-KELLY • n=${resolvedReturns.size} • full ${String.format(Locale.US, "%.2f", kelly.fullKellyFraction * 100)}% • applied ${String.format(Locale.US, "%.2f", kelly.fractionalKellyFraction * 100)}% • size cap ${String.format(Locale.US, "%.4f", kelly.recommendedSizeSol)} SOL",
+          report.mint)
+      } else {
+        repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+          "KELLY SHADOW • waiting for 12 resolved trades with wins and losses; legacy risk sizing remains active",
+          report.mint)
+      }
       if (!sized.isFinite() || sized < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "AUTO SIZE BLOCKED • risk/wallet limits produce entry below 0.001 SOL", report.mint)
@@ -1402,6 +1426,15 @@ class AgentOrchestrator(
 
     if (closed.status == "CLOSED") {
       repository.resolvePrediction(position.predictionId, closed.pnlPct)
+      val exitHistory = repository.getClosedPositionsOnce(position.isPaper)
+      val exitQuality = ExitQualityEngine.summarize(exitHistory.map {
+        Triple(it.pnlPct, it.maxFavorableExcursionPct, it.maxAdverseExcursionPct)
+      })
+      if (exitQuality.sampleCount >= 5) {
+        repository.addLog(AgentType.RISK, LogLevel.INFO,
+          "EXIT QUALITY • n=${exitQuality.sampleCount} • avg capture ${String.format(Locale.US, "%.1f", exitQuality.averageCapturePct)}% of MFE • giveback ${String.format(Locale.US, "%.1f", exitQuality.averageGivebackPct)}% • avg MAE ${String.format(Locale.US, "%.1f", exitQuality.averageAdverseExcursionPct)}%",
+          closed.contractAddress)
+      }
     }
 
     paperSettlement?.let { settlement ->
