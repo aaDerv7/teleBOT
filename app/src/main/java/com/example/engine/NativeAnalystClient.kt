@@ -76,7 +76,7 @@ class NativeAnalystClient {
 
   /** Returns a recent Jupiter snapshot without consuming an API request slot. */
   fun cachedJupiterMarket(mint: String, maxAgeMs: Long): JupiterMarketData? {
-    val cached = marketSnapshots[mint.lowercase(Locale.US)] ?: return null
+    val cached = marketSnapshots[mint] ?: return null
     val ageMs = System.currentTimeMillis() - cached.fetchedAtMs
     return cached.data.takeIf { ageMs in 0..maxAgeMs }
   }
@@ -212,7 +212,7 @@ class NativeAnalystClient {
     // so fresh migrations can take priority and pending tokens use idle capacity.
     val market = requestOnce()
     if (market != null) {
-      marketSnapshots[mint.lowercase(Locale.US)] = CachedMarket(market, System.currentTimeMillis())
+      marketSnapshots[mint] = CachedMarket(market, System.currentTimeMillis())
     }
     market
   }
