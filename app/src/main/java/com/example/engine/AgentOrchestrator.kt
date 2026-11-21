@@ -84,7 +84,7 @@ class AgentOrchestrator(
 
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
-  private val scoutQueue = Channel<NewPairSignal>(capacity = 256)
+  private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
   // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
   private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
   private val nativeAnalyst = NativeAnalystClient()
@@ -169,7 +169,7 @@ class AgentOrchestrator(
     // pending tokens consume otherwise-idle request slots without retry bursts.
     val analystDispatcherJob = scope.launch {
       while (isActive) {
-        val newCandidate = scoutQueue.tryReceive().getOrNull()
+        val newCandidate = analystIntakeQueue.tryReceive().getOrNull()
         if (newCandidate != null) {
           beginJupiterCandidate(newCandidate, _currentConfig.value)
           continue
@@ -189,7 +189,7 @@ class AgentOrchestrator(
 
         val waitMs = nextPending?.let { (it.nextRetryAtMs - now).coerceAtLeast(1L) }
         if (waitMs == null) {
-          val candidate = scoutQueue.receiveCatching().getOrNull() ?: break
+          val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
           beginJupiterCandidate(candidate, _currentConfig.value)
         } else {
           // Re-check the priority queue frequently while waiting so a fresh migration
@@ -282,7 +282,7 @@ class AgentOrchestrator(
       _analystAudits.value = (listOf(placeholder) + _analystAudits.value.filterNot { it.mint == signal.contractAddress }).take(50)
     }
 
-    val queued = scoutQueue.trySend(signal)
+    val queued = analystIntakeQueue.trySend(signal)
     if (queued.isSuccess) {
       repository.addLog(AgentType.SCOUT, LogLevel.PASS,
         "MIGRATION DETECTED • ${signal.symbol} • sent to Analyst", signal.contractAddress)
@@ -466,10 +466,10 @@ class AgentOrchestrator(
     }
   }
 
-  private suspend fun dispatchScoutToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
-    // Profitable re-entry sequences use the same priority scheduler as fresh migrations.
+  private suspend fun dispatchReentryToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
+    // Re-entry goes directly into Analyst intake; Scout only detects fresh migrations.
     reentryCandidateMints.add(candidate.contractAddress)
-    val queued = scoutQueue.trySend(candidate)
+    val queued = analystIntakeQueue.trySend(candidate)
     if (queued.isFailure) {
       reentryCandidateMints.remove(candidate.contractAddress)
       repository.addLog(AgentType.ANALYST, LogLevel.WARN,
@@ -1395,7 +1395,7 @@ class AgentOrchestrator(
           "NEXT ENTRY UNLOCKED • ${closed.symbol} • previous entry closed in profit; refreshing Analyst",
           closed.contractAddress
         )
-        dispatchScoutToAnalyst(
+        dispatchReentryToAnalyst(
           NewPairSignal(
             contractAddress = closed.contractAddress,
             symbol = closed.symbol,
