@@ -507,13 +507,22 @@ class AgentOrchestrator(
     val wins = learningReturns.filter { it > 0.0 }
     val losses = learningReturns.filter { it < 0.0 }
     val breakeven = learningReturns.size - wins.size - losses.size
-    val probability = ProbabilityEngine.estimate(
+    val baseProbability = ProbabilityEngine.estimate(
       wins = wins.size,
       losses = losses.size,
       other = breakeven,
       averageWinPct = wins.average().takeIf { it.isFinite() } ?: 0.0,
       averageLossPct = losses.map { kotlin.math.abs(it) }.average().takeIf { it.isFinite() } ?: 0.0,
       roundTripCostPct = 0.0
+    )
+    val probability = ProbabilityEngine.estimateConditioned(
+      base = baseProbability,
+      resolved = priorPredictions,
+      mint = candidate.contractAddress,
+      regime = features.regime,
+      momentumPct = features.momentumPct,
+      volatilityPct = features.volatilityPct,
+      liquidityChangePct = features.liquidityChangePct
     )
     val baselineBacktest = StrategyTournament.rank(listOf(
       StrategyResult("BASELINE_CURRENT", closedHistory.map { it.pnlPct })
@@ -1496,12 +1505,25 @@ class AgentOrchestrator(
     val losses = returns.filter { it < 0.0 }
     val breakeven = returns.size - wins.size - losses.size
     val tradeSize = config.tradeSizeSol.coerceAtLeast(0.001)
-    val roundTripCostPct = estimatedSideFeeSol(config, tradeSize) * 2.0 / tradeSize * 100.0
-    val probability = ProbabilityEngine.estimate(
+    // Closed-position returns are already net of recorded/estimated execution costs.
+    // Do not subtract round-trip fees a second time when deriving expected return.
+    val baseProbability = ProbabilityEngine.estimate(
       wins = wins.size, losses = losses.size, other = breakeven,
       averageWinPct = wins.map { it }.average().takeIf { it.isFinite() } ?: 0.0,
       averageLossPct = losses.map { kotlin.math.abs(it) }.average().takeIf { it.isFinite() } ?: 0.0,
-      roundTripCostPct = roundTripCostPct
+      roundTripCostPct = 0.0
+    )
+    val priorPredictions = repository.getRecentPredictions(500).filter {
+      it.outcomeNetReturnPct != null && it.mode == mode
+    }
+    val probability = ProbabilityEngine.estimateConditioned(
+      base = baseProbability,
+      resolved = priorPredictions,
+      mint = position.contractAddress,
+      regime = features.regime,
+      momentumPct = anchoredMomentum,
+      volatilityPct = features.volatilityPct,
+      liquidityChangePct = features.liquidityChangePct
     )
     val predictionId = java.util.UUID.randomUUID().toString()
     repository.recordPrediction(TradePredictionEntity(
