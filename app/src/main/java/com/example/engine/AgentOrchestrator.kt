@@ -808,16 +808,17 @@ class AgentOrchestrator(
           liquiditySnapshotUsd = report.liquidityUsd,
           notes = "Paper execution; token quantity and realized market slippage are not simulated."
         ))
+        val buyMarket = repository.getMarketTicks(report.mint, 1).lastOrNull()
         recordLifecycleSnapshot(
           positionId = opened.id, mint = report.mint, symbol = report.symbol, pool = pool,
           mode = "PAPER", eventType = "BUY", executionPriceSolPerToken = null,
           tokenAmountDelta = null, walletDeltaSol = -entryCostSol, networkFeeSol = buyFeeEstimateSol,
-          netPnlSol = null, marketPriceUsd = null, marketCapUsd = entryMc,
+          netPnlSol = null, marketPriceUsd = buyMarket?.priceUsd, marketCapUsd = entryMc,
           liquidityUsd = report.liquidityUsd, momentumPct = report.momentumPct,
           volatilityPct = report.volatilityPct, liquidityChangePct = report.liquidityChangePct,
           probabilityProfit = report.probabilityProfit, expectedNetReturnPct = report.expectedNetReturnPct,
           predictionId = report.predictionId, transactionSignature = null,
-          marketTimestampMillis = report.checkedAtMillis
+          marketTimestampMillis = buyMarket?.timestampMillis ?: report.checkedAtMillis
         )
         repository.addLog(
         AgentType.SNIPER, LogLevel.EXEC,
@@ -945,6 +946,7 @@ class AgentOrchestrator(
           parseStatus = settlement?.parseStatus,
           notes = if (settlement == null) "Settlement unavailable; recorded cost uses estimate." else "Confirmed wallet settlement."
         ))
+        val buyMarket = repository.getMarketTicks(report.mint, 1).lastOrNull()
         recordLifecycleSnapshot(
           positionId = opened.id, mint = report.mint, symbol = report.symbol, pool = pool,
           mode = "LIVE", eventType = "BUY",
@@ -952,12 +954,12 @@ class AgentOrchestrator(
           tokenAmountDelta = settlement?.tokenAmountDelta,
           walletDeltaSol = settlement?.walletDeltaSol,
           networkFeeSol = settlement?.networkFeeSol, netPnlSol = null,
-          marketPriceUsd = null, marketCapUsd = entryMc, liquidityUsd = report.liquidityUsd,
+          marketPriceUsd = buyMarket?.priceUsd, marketCapUsd = entryMc, liquidityUsd = report.liquidityUsd,
           momentumPct = report.momentumPct, volatilityPct = report.volatilityPct,
           liquidityChangePct = report.liquidityChangePct,
           probabilityProfit = report.probabilityProfit, expectedNetReturnPct = report.expectedNetReturnPct,
           predictionId = report.predictionId, transactionSignature = signature,
-          marketTimestampMillis = report.checkedAtMillis
+          marketTimestampMillis = buyMarket?.timestampMillis ?: report.checkedAtMillis
         )
         // openPosition already deducts the confirmed entry from the shared Wallet balance.
         repository.addLog(AgentType.SNIPER, LogLevel.PASS,
