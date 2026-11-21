@@ -392,7 +392,7 @@ class AgentOrchestrator(
     }
 
     val market = runCatching {
-      nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
+      nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool, JupiterRequestPriority.BACKGROUND)
     }.getOrNull()
     if (market != null) {
       val verificationAgeMs = pending.verificationSnapshotCheckedAtMs?.let {
@@ -725,7 +725,7 @@ class AgentOrchestrator(
     rejectNegativeFreshEv: Boolean = false
   ) {
     var report = refreshReentryMarketIfReady(initialReport, marketRefresh)
-    if (rejectNegativeFreshEv && marketRefresh?.isCompleted == true &&
+    if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
       (report.expectedNetReturnPct ?: 0.0) < 0.0) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "RE-ENTRY BUY CANCELLED • fresh Jupiter market produced negative Net EV ${String.format(Locale.US, "%.2f", report.expectedNetReturnPct)}%",
@@ -802,8 +802,10 @@ class AgentOrchestrator(
       val walletBalanceSol = repository.getWalletOnce(isPaper = true).solBalance.coerceAtLeast(0.0)
       val spendableAfterReserve = (walletBalanceSol - config.walletReserveSol.coerceAtLeast(0.0)).coerceAtLeast(0.0)
       // Preserve the wallet reserve in Paper just as in Live mode.
-      report = refreshReentryMarketIfReady(report, marketRefresh)
-      if (rejectNegativeFreshEv && marketRefresh?.isCompleted == true &&
+      if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
+        report = refreshReentryMarketIfReady(report, marketRefresh)
+      }
+      if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -1338,7 +1340,7 @@ class AgentOrchestrator(
     val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
     if (activePositions.isEmpty()) return
     for (position in activePositions) {
-      val market = nativeAnalyst.fetchJupiterMarket(position.contractAddress, position.pool) ?: continue
+      val market = nativeAnalyst.fetchJupiterMarket(position.contractAddress, position.pool, JupiterRequestPriority.BACKGROUND) ?: continue
       if (market.marketCapUsd > 0.0) {
         repository.recordMarketTick(com.example.data.local.MarketTickEntity(
           mint = position.contractAddress,
