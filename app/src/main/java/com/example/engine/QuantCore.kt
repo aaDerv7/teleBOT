@@ -3,6 +3,7 @@ package com.example.engine
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.sqrt
+import com.example.data.local.TradePredictionEntity
 
 /** Lightweight on-device quant primitives. No network calls and no model-training dependency. */
 data class MarketTick(
@@ -86,6 +87,98 @@ data class ProbabilityCalibration(
 )
 
 object ProbabilityEngine {
+  /**
+   * Feature-conditioned probability using only resolved forecasts available before this prediction.
+   * A regularized logistic model is trained on normalized market features. Mint-specific evidence
+   * is blended with the global model only after a minimum sample count, preventing tiny samples
+   * from overpowering the global baseline.
+   */
+  fun estimateConditioned(
+    base: ProbabilityEstimate,
+    resolved: List<TradePredictionEntity>,
+    mint: String,
+    regime: MarketRegime,
+    momentumPct: Double,
+    volatilityPct: Double,
+    liquidityChangePct: Double
+  ): ProbabilityEstimate {
+    val valid = resolved.filter {
+      it.outcomeNetReturnPct != null && it.outcomeNetReturnPct!!.isFinite() &&
+        it.probabilityProfit.isFinite() && it.momentumPct.isFinite() &&
+        it.volatilityPct.isFinite() && it.liquidityChangePct.isFinite()
+    }
+    val global = fitProbability(valid, regime, momentumPct, volatilityPct, liquidityChangePct)
+    val ownRows = valid.filter { it.mint == mint }
+    val own = if (ownRows.size >= 8) fitProbability(ownRows, regime, momentumPct, volatilityPct, liquidityChangePct) else null
+    val globalWeight = if (global == null) 0.0 else (valid.size.toDouble() / (valid.size + 12.0)).coerceIn(0.0, 0.85)
+    val mintWeight = if (own == null) 0.0 else (ownRows.size.toDouble() / (ownRows.size + 12.0)).coerceIn(0.0, 0.65)
+    val conditioned = when {
+      own != null && global != null -> (global * (1.0 - mintWeight) + own * mintWeight)
+      own != null -> own
+      global != null -> global
+      else -> base.probabilityProfit
+    }
+    val blended = (base.probabilityProfit * (1.0 - globalWeight) + conditioned * globalWeight)
+      .coerceIn(0.01, 0.99)
+    val remaining = (1.0 - blended).coerceAtLeast(0.0)
+    val lossShare = if (base.probabilityLoss + base.probabilityOther > 0.0)
+      base.probabilityLoss / (base.probabilityLoss + base.probabilityOther) else 1.0
+    return base.copy(
+      probabilityProfit = blended,
+      probabilityLoss = remaining * lossShare,
+      probabilityOther = remaining * (1.0 - lossShare),
+      confidence = maxOf(base.confidence, (valid.size.toDouble() / (valid.size + 30.0)).coerceIn(0.0, 1.0))
+    )
+  }
+
+  private fun fitProbability(
+    rows: List<TradePredictionEntity>,
+    regime: MarketRegime,
+    momentumPct: Double,
+    volatilityPct: Double,
+    liquidityChangePct: Double
+  ): Double? {
+    if (rows.size < 12) return null
+    fun vector(r: TradePredictionEntity): DoubleArray = doubleArrayOf(
+      1.0,
+      (r.momentumPct / 20.0).coerceIn(-5.0, 5.0),
+      (r.volatilityPct / 10.0).coerceIn(0.0, 10.0),
+      (r.liquidityChangePct / 20.0).coerceIn(-5.0, 5.0),
+      if (r.marketRegime == MarketRegime.BULLISH_MOMENTUM.name) 1.0 else 0.0,
+      if (r.marketRegime == MarketRegime.BEARISH_MOMENTUM.name) 1.0 else 0.0,
+      if (r.marketRegime == MarketRegime.HIGH_VOLATILITY.name) 1.0 else 0.0,
+      if (r.marketRegime == MarketRegime.SIDEWAYS.name) 1.0 else 0.0
+    )
+    val weights = DoubleArray(8)
+    val rate = 0.04
+    repeat(300) {
+      val gradient = DoubleArray(weights.size)
+      rows.forEach { row ->
+        val x = vector(row)
+        val z = weights.indices.sumOf { weights[it] * x[it] }.coerceIn(-20.0, 20.0)
+        val prediction = 1.0 / (1.0 + kotlin.math.exp(-z))
+        val label = if ((row.outcomeNetReturnPct ?: 0.0) > 0.0) 1.0 else 0.0
+        for (i in weights.indices) gradient[i] += (prediction - label) * x[i]
+      }
+      for (i in weights.indices) {
+        val regularization = if (i == 0) 0.0 else 0.02 * weights[i]
+        weights[i] -= rate * (gradient[i] / rows.size + regularization)
+      }
+    }
+    val x = doubleArrayOf(
+      1.0,
+      (momentumPct / 20.0).coerceIn(-5.0, 5.0),
+      (volatilityPct / 10.0).coerceIn(0.0, 10.0),
+      (liquidityChangePct / 20.0).coerceIn(-5.0, 5.0),
+      if (regime == MarketRegime.BULLISH_MOMENTUM) 1.0 else 0.0,
+      if (regime == MarketRegime.BEARISH_MOMENTUM) 1.0 else 0.0,
+      if (regime == MarketRegime.HIGH_VOLATILITY) 1.0 else 0.0,
+      if (regime == MarketRegime.SIDEWAYS) 1.0 else 0.0
+    )
+    val z = weights.indices.sumOf { weights[it] * x[it] }.coerceIn(-20.0, 20.0)
+    return (1.0 / (1.0 + kotlin.math.exp(-z))).takeIf { it.isFinite() }
+  }
+
   fun calibrate(outcomes: List<Pair<Double, Boolean>>): ProbabilityCalibration {
     val valid = outcomes.filter { it.first.isFinite() && it.first in 0.0..1.0 }
     if (valid.isEmpty()) return ProbabilityCalibration(0, 0.0, 0.0)
