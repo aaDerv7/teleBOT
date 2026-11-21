@@ -50,7 +50,8 @@ data class WalletUiState(
   val publicAddress: String = "",
   val apiKeySaved: Boolean = false,
   val balanceSol: Double? = null,
-  val isRefreshing: Boolean = false
+  val isRefreshing: Boolean = false,
+  val recipientAddress: String = ""
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -80,7 +81,8 @@ class MainViewModel(
 
   private val _walletUiState = MutableStateFlow(WalletUiState(
     publicAddress = lightningWalletStore.publicAddress().orEmpty(),
-    apiKeySaved = lightningWalletStore.apiKey() != null
+    apiKeySaved = lightningWalletStore.apiKey() != null,
+    recipientAddress = lightningWalletStore.recipientAddress().orEmpty()
   ))
   val walletUiState: StateFlow<WalletUiState> = _walletUiState.asStateFlow()
 
@@ -90,6 +92,12 @@ class MainViewModel(
     runCatching { lightningWalletStore.save(publicAddress, apiKey) }.onSuccess {
       _walletUiState.value = WalletUiState(publicAddress = publicAddress.trim(), apiKeySaved = true)
       refreshLightningBalance()
+    }
+  }
+
+  fun saveRecipientAddress(address: String) {
+    runCatching { lightningWalletStore.saveRecipientAddress(address) }.onSuccess {
+      _walletUiState.value = _walletUiState.value.copy(recipientAddress = address.trim())
     }
   }
 
@@ -105,7 +113,7 @@ class MainViewModel(
 
   fun disconnectLightningWallet() {
     lightningWalletStore.clear()
-    _walletUiState.value = WalletUiState()
+    _walletUiState.value = _walletUiState.value.copy(publicAddress = "", apiKeySaved = false, balanceSol = null, isRefreshing = false)
   }
 
 
