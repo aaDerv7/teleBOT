@@ -1116,7 +1116,7 @@ class AgentOrchestrator(
       // Risk budget controls price-movement exposure. Fees are checked after sizing.
       val riskLimited = riskBudgetSol / stopFraction
       var sized = minOf(config.maxTradeSizeSol, riskLimited, spendableSol)
-      val closedForKelly = repository.getClosedPositionsOnce(isPaper)
+      val closedForKelly = repository.getClosedPositionsOnce(isPaper = !isLive)
       val resolvedReturns = closedForKelly.map { it.pnlPct }.filter { it.isFinite() }
       val winsForKelly = resolvedReturns.filter { it > 0.0 }
       val lossesForKelly = resolvedReturns.filter { it < 0.0 }
