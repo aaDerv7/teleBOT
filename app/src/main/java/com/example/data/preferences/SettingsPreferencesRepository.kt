@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AgentConfig
+import com.example.domain.model.KellyMode
 import com.example.domain.model.TargetPool
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -49,6 +50,7 @@ class SettingsPreferencesRepository(private val context: Context) {
     val WALLET_RESERVE_SOL = doublePreferencesKey("sniper_wallet_reserve_sol")
     val MAX_TRADE_SIZE_SOL = doublePreferencesKey("sniper_max_trade_size_sol")
     val RISK_PER_TRADE_PCT = doublePreferencesKey("sniper_risk_per_trade_pct")
+    val KELLY_MODE = stringPreferencesKey("sniper_kelly_mode")
     val LIQUIDITY_USAGE_CAP_PCT = doublePreferencesKey("sniper_liquidity_usage_cap_pct")
     val MAX_CONCURRENT_POSITIONS = intPreferencesKey("sniper_max_concurrent_positions")
     val AUTO_MAX_POSITIONS_ENABLED = booleanPreferencesKey("sniper_auto_max_positions_enabled")
@@ -98,6 +100,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       walletReserveSol = prefs[Keys.WALLET_RESERVE_SOL] ?: 0.05,
       maxTradeSizeSol = prefs[Keys.MAX_TRADE_SIZE_SOL] ?: 100.0,
       riskPerTradePct = prefs[Keys.RISK_PER_TRADE_PCT] ?: 1.0,
+      kellyMode = runCatching { KellyMode.valueOf(prefs[Keys.KELLY_MODE] ?: KellyMode.QUARTER.name) }.getOrDefault(KellyMode.QUARTER),
       liquidityUsageCapPct = prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] ?: 1.0,
       maxConcurrentPositions = prefs[Keys.MAX_CONCURRENT_POSITIONS] ?: 3,
       autoMaxPositionsEnabled = prefs[Keys.AUTO_MAX_POSITIONS_ENABLED] ?: true,
@@ -162,6 +165,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.WALLET_RESERVE_SOL] = config.walletReserveSol
       prefs[Keys.MAX_TRADE_SIZE_SOL] = config.maxTradeSizeSol
       prefs[Keys.RISK_PER_TRADE_PCT] = config.riskPerTradePct
+      prefs[Keys.KELLY_MODE] = config.kellyMode.name
       prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] = config.liquidityUsageCapPct
       prefs[Keys.MAX_CONCURRENT_POSITIONS] = config.maxConcurrentPositions
       prefs[Keys.AUTO_MAX_POSITIONS_ENABLED] = config.autoMaxPositionsEnabled
