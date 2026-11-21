@@ -134,3 +134,16 @@ interface TradePredictionDao {
   @Query("SELECT * FROM prediction_records ORDER BY createdAtMillis DESC LIMIT :limit")
   suspend fun recent(limit: Int): List<TradePredictionEntity>
 }
+
+
+@Dao
+interface TradeLifecycleSnapshotDao {
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(snapshot: TradeLifecycleSnapshotEntity): Long
+
+  @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode AND eventType = :eventType ORDER BY timestampMillis DESC, id DESC LIMIT 1")
+  suspend fun latest(mint: String, mode: String, eventType: String): TradeLifecycleSnapshotEntity?
+
+  @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode ORDER BY timestampMillis ASC, id ASC LIMIT :limit")
+  suspend fun history(mint: String, mode: String, limit: Int): List<TradeLifecycleSnapshotEntity>
+}
