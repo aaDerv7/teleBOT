@@ -98,16 +98,22 @@ private class JupiterPriorityScheduler {
         queue.poll()?.ready?.complete(Unit)
       }
     }
-    waiter.ready.await()
+    var acquired = false
     try {
+      waiter.ready.await()
+      acquired = true
       val waitMs = (1_050L - (System.currentTimeMillis() - lastRequestAtMs)).coerceAtLeast(0L)
       if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
       lastRequestAtMs = System.currentTimeMillis()
       return block()
     } finally {
       synchronized(lock) {
-        val next = queue.poll()
-        if (next == null) running = false else next.ready.complete(Unit)
+        if (!acquired && !waiter.ready.isCompleted) {
+          queue.remove(waiter)
+        } else {
+          val next = queue.poll()
+          if (next == null) running = false else next.ready.complete(Unit)
+        }
       }
     }
   }
