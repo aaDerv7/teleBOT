@@ -67,7 +67,7 @@ data class JupiterMarketData(
 )
 
 /** Native market/security data client. Missing fields remain unknown; they are never treated as safe. */
-class NativeAnalystClient {
+class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { null }) {
   private data class CachedMarket(val data: JupiterMarketData, val fetchedAtMs: Long)
 
   private val jupiterRateLimitMutex = Mutex()
@@ -167,16 +167,16 @@ class NativeAnalystClient {
 
   suspend fun fetchJupiterMarket(mint: String, fallbackPool: String): JupiterMarketData? = withContext(Dispatchers.IO) {
     suspend fun requestOnce(): JupiterMarketData? = jupiterRateLimitMutex.withLock {
-      // Keyless Jupiter access is limited to 0.5 RPS. Keep a small safety margin
-      // and share this limiter between Analyst lookups and Risk position refreshes.
+      // Jupiter Free API key allows 1 RPS. This shared limiter covers Analyst, Sniper and Risk calls.
       val elapsed = System.currentTimeMillis() - lastJupiterRequestAtMs
-      val waitMs = 2_100L - elapsed
+      val waitMs = 1_050L - elapsed
       if (waitMs > 0L) delay(waitMs)
       lastJupiterRequestAtMs = System.currentTimeMillis()
 
       val request = Request.Builder()
         .url("https://api.jup.ag/tokens/v2/search?query=$mint")
         .header("Accept", "application/json")
+        .apply { jupiterApiKeyProvider()?.takeIf { it.isNotBlank() }?.let { header("x-api-key", it) } }
         .build()
       runCatching {
         http.newCall(request).execute().use { response ->
