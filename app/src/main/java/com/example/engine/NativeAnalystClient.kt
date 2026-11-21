@@ -10,6 +10,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 enum class AnalystDecision { PASS, REJECTED, PENDING, SKIPPED }
@@ -67,8 +68,18 @@ data class JupiterMarketData(
 
 /** Native market/security data client. Missing fields remain unknown; they are never treated as safe. */
 class NativeAnalystClient {
+  private data class CachedMarket(val data: JupiterMarketData, val fetchedAtMs: Long)
+
   private val jupiterRateLimitMutex = Mutex()
   private var lastJupiterRequestAtMs = 0L
+  private val marketSnapshots = ConcurrentHashMap<String, CachedMarket>()
+
+  /** Returns a recent Jupiter snapshot without consuming an API request slot. */
+  fun cachedJupiterMarket(mint: String, maxAgeMs: Long): JupiterMarketData? {
+    val cached = marketSnapshots[mint.lowercase(Locale.US)] ?: return null
+    val ageMs = System.currentTimeMillis() - cached.fetchedAtMs
+    return cached.data.takeIf { ageMs in 0..maxAgeMs }
+  }
 
   private val http = OkHttpClient.Builder()
     .connectTimeout(7, TimeUnit.SECONDS)
@@ -199,6 +210,10 @@ class NativeAnalystClient {
 
     // Exactly one request per scheduler turn. The orchestrator owns pending retries
     // so fresh migrations can take priority and pending tokens use idle capacity.
-    requestOnce()
+    val market = requestOnce()
+    if (market != null) {
+      marketSnapshots[mint.lowercase(Locale.US)] = CachedMarket(market, System.currentTimeMillis())
+    }
+    market
   }
 }
