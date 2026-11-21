@@ -251,15 +251,15 @@ object FractionalKellyEngine {
     val loss = averageLossPct.coerceAtLeast(0.0)
     val b = if (loss > 0.0) win / loss else 0.0
     val full = if (b > 0.0) (p - (1.0 - p) / b).coerceAtLeast(0.0) else 0.0
-    val quarter = (full * fraction.coerceIn(0.0, 0.5)).coerceIn(0.0, 0.25)
+    val fractional = (full * fraction.coerceIn(0.0, 1.0)).coerceIn(0.0, 1.0)
     val riskBudget = walletBalanceSol.coerceAtLeast(0.0) *
       (riskPerTradePct.coerceIn(0.0, 100.0) / 100.0)
     val stopFraction = (stopLossPct / 100.0).coerceIn(0.01, 1.0)
     val riskCap = riskBudget / stopFraction
-    val kellyCap = walletBalanceSol.coerceAtLeast(0.0) * quarter
+    val kellyCap = walletBalanceSol.coerceAtLeast(0.0) * fractional
     val recommended = minOf(kellyCap, riskCap, maxTradeSizeSol.coerceAtLeast(0.0),
       spendableSol.coerceAtLeast(0.0))
-    return KellyAllocation(full, quarter, recommended, full > 0.0 && recommended >= 0.001)
+    return KellyAllocation(full, fractional, recommended, full > 0.0 && recommended >= 0.001)
   }
 }
 
