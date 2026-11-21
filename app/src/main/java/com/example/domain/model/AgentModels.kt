@@ -75,7 +75,7 @@ data class AgentConfig(
   val tradeSizeSol: Double = 0.5,
   val autoSizingEnabled: Boolean = true,
   val walletReserveSol: Double = 0.05,
-  val maxTradeSizeSol: Double = 0.5,
+  val maxTradeSizeSol: Double = 100.0,
   val riskPerTradePct: Double = 1.0,
   val liquidityUsageCapPct: Double = 1.0,
   val maxConcurrentPositions: Int = 3,
