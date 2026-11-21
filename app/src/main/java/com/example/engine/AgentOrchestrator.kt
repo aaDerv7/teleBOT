@@ -2,6 +2,7 @@ package com.example.engine
 
 import com.example.data.local.PositionEntity
 import com.example.data.local.TradeExecutionEntity
+import com.example.data.local.TradeLifecycleSnapshotEntity
 import com.example.data.local.TradePredictionEntity
 import com.example.data.preferences.SettingsPreferencesRepository
 import com.example.data.repository.TradingRepository
@@ -30,6 +31,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
 
 private data class PendingJupiterCandidate(
   val candidate: NewPairSignal,
@@ -466,17 +468,6 @@ class AgentOrchestrator(
     }
   }
 
-  private suspend fun dispatchReentryToAnalyst(candidate: NewPairSignal, config: AgentConfig) {
-    // Re-entry goes directly into Analyst intake; Scout only detects fresh migrations.
-    reentryCandidateMints.add(candidate.contractAddress)
-    val queued = analystIntakeQueue.trySend(candidate)
-    if (queued.isFailure) {
-      reentryCandidateMints.remove(candidate.contractAddress)
-      repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-        "Re-entry refresh queue full; retry not submitted", candidate.contractAddress)
-    }
-  }
-
   private suspend fun evaluateAnalystCandidate(
     candidate: NewPairSignal,
     config: AgentConfig,
@@ -817,6 +808,17 @@ class AgentOrchestrator(
           liquiditySnapshotUsd = report.liquidityUsd,
           notes = "Paper execution; token quantity and realized market slippage are not simulated."
         ))
+        recordLifecycleSnapshot(
+          positionId = opened.id, mint = report.mint, symbol = report.symbol, pool = pool,
+          mode = "PAPER", eventType = "BUY", executionPriceSolPerToken = null,
+          tokenAmountDelta = null, walletDeltaSol = -entryCostSol, networkFeeSol = buyFeeEstimateSol,
+          netPnlSol = null, marketPriceUsd = null, marketCapUsd = entryMc,
+          liquidityUsd = report.liquidityUsd, momentumPct = report.momentumPct,
+          volatilityPct = report.volatilityPct, liquidityChangePct = report.liquidityChangePct,
+          probabilityProfit = report.probabilityProfit, expectedNetReturnPct = report.expectedNetReturnPct,
+          predictionId = report.predictionId, transactionSignature = null,
+          marketTimestampMillis = report.checkedAtMillis
+        )
         repository.addLog(
         AgentType.SNIPER, LogLevel.EXEC,
         "PAPER BUY ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL + est. fee ${String.format(Locale.US, "%.4f", buyFeeEstimateSol)} SOL @ MC ${formatCompact(entryMc)}",
@@ -936,8 +938,27 @@ class AgentOrchestrator(
           estimatedPriceImpactPct = estimatePriceImpactPct(report.liquidityUsd, allocation.entrySizeSol, config),
           liquiditySnapshotUsd = report.liquidityUsd,
           transactionSignature = signature,
+          tokenAmountDelta = settlement?.tokenAmountDelta,
+          effectivePriceSolPerToken = settlement?.effectivePriceSolPerToken,
+          parsedSlot = settlement?.slot,
+          parsedBlockTime = settlement?.blockTime,
+          parseStatus = settlement?.parseStatus,
           notes = if (settlement == null) "Settlement unavailable; recorded cost uses estimate." else "Confirmed wallet settlement."
         ))
+        recordLifecycleSnapshot(
+          positionId = opened.id, mint = report.mint, symbol = report.symbol, pool = pool,
+          mode = "LIVE", eventType = "BUY",
+          executionPriceSolPerToken = settlement?.effectivePriceSolPerToken,
+          tokenAmountDelta = settlement?.tokenAmountDelta,
+          walletDeltaSol = settlement?.walletDeltaSol,
+          networkFeeSol = settlement?.networkFeeSol, netPnlSol = null,
+          marketPriceUsd = null, marketCapUsd = entryMc, liquidityUsd = report.liquidityUsd,
+          momentumPct = report.momentumPct, volatilityPct = report.volatilityPct,
+          liquidityChangePct = report.liquidityChangePct,
+          probabilityProfit = report.probabilityProfit, expectedNetReturnPct = report.expectedNetReturnPct,
+          predictionId = report.predictionId, transactionSignature = signature,
+          marketTimestampMillis = report.checkedAtMillis
+        )
         // openPosition already deducts the confirmed entry from the shared Wallet balance.
         repository.addLog(AgentType.SNIPER, LogLevel.PASS,
           "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", allocation.entrySizeSol)} SOL • ${signature.take(10)}…",
@@ -1165,8 +1186,28 @@ class AgentOrchestrator(
         requestedPriorityFeeSol = executionQuote.priorityFeeSol,
         estimatedPriceImpactPct = estimatePriceImpactPct(sellLiquidityUsd, position.principalSol * fraction, config),
         transactionSignature = signature,
-        notes = "Wallet delta is net of transaction costs; actual token quantity/price impact require swap-level parsing."
+        tokenAmountDelta = settlement.tokenAmountDelta,
+        effectivePriceSolPerToken = settlement.effectivePriceSolPerToken,
+        parsedSlot = settlement.slot,
+        parsedBlockTime = settlement.blockTime,
+        parseStatus = settlement.parseStatus,
+        notes = "Confirmed SELL settlement; swap-level token delta and effective price are recorded when available."
       ))
+      val sellMarket = repository.getMarketTicks(position.contractAddress, 1).lastOrNull()
+      recordLifecycleSnapshot(
+        positionId = position.id, mint = position.contractAddress, symbol = position.symbol,
+        pool = position.pool, mode = "LIVE", eventType = "SELL",
+        executionPriceSolPerToken = settlement.effectivePriceSolPerToken,
+        tokenAmountDelta = settlement.tokenAmountDelta,
+        walletDeltaSol = settlement.walletDeltaSol, networkFeeSol = settlement.networkFeeSol,
+        netPnlSol = realizedNetPnlSol, marketPriceUsd = sellMarket?.priceUsd,
+        marketCapUsd = sellMarket?.marketCapUsd, liquidityUsd = sellMarket?.liquidityUsd,
+        momentumPct = sellFeatures.momentumPct, volatilityPct = sellFeatures.volatilityPct,
+        liquidityChangePct = sellFeatures.liquidityChangePct,
+        probabilityProfit = null, expectedNetReturnPct = null,
+        predictionId = position.predictionId, transactionSignature = signature,
+        marketTimestampMillis = sellMarket?.timestampMillis
+      )
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
         position.contractAddress)
@@ -1365,6 +1406,21 @@ class AgentOrchestrator(
         liquiditySnapshotUsd = sellLiquidityUsd,
         notes = "Paper exit estimate; no on-chain transaction or actual slippage."
       ))
+      val sellMarket = repository.getMarketTicks(position.contractAddress, 1).lastOrNull()
+      recordLifecycleSnapshot(
+        positionId = position.id, mint = position.contractAddress, symbol = position.symbol,
+        pool = position.pool, mode = "PAPER", eventType = "SELL",
+        executionPriceSolPerToken = null, tokenAmountDelta = null,
+        walletDeltaSol = paperSettlement.netProceedsSol,
+        networkFeeSol = paperSettlement.estimatedFeeSol, netPnlSol = finalPnlSol,
+        marketPriceUsd = sellMarket?.priceUsd, marketCapUsd = sellMarket?.marketCapUsd,
+        liquidityUsd = sellMarket?.liquidityUsd,
+        momentumPct = sellFeatures.momentumPct, volatilityPct = sellFeatures.volatilityPct,
+        liquidityChangePct = sellFeatures.liquidityChangePct,
+        probabilityProfit = null, expectedNetReturnPct = null,
+        predictionId = position.predictionId, transactionSignature = null,
+        marketTimestampMillis = sellMarket?.timestampMillis
+      )
     }
     repository.addLog(
       AgentType.BANK,
@@ -1385,29 +1441,160 @@ class AgentOrchestrator(
       )
     }
 
-    // A new sequence entry is allowed only after a full close with realized net profit.
-    // Re-run Analyst on fresh market/security data; never reuse the old PASS blindly.
+    // Re-entry stays inside Sniper: use the last confirmed SELL snapshot as the
+    // historical anchor, then refresh only current market conditions. No Analyst rerun.
     if (closed.status == "CLOSED" && closed.realizedPnlSol > 0.0 && reason != "SL") {
       val latestConfig = _currentConfig.value
       if (latestConfig.engineEnabled) {
-        repository.addLog(
-          AgentType.SNIPER, LogLevel.INFO,
-          "NEXT ENTRY UNLOCKED • ${closed.symbol} • previous entry closed in profit; refreshing Analyst",
-          closed.contractAddress
-        )
-        dispatchReentryToAnalyst(
-          NewPairSignal(
-            contractAddress = closed.contractAddress,
-            symbol = closed.symbol,
-            liquidityUsd = 0.0,
-            marketCapUsd = 0.0,
-            pool = closed.pool,
-            firstSeenAtMs = System.currentTimeMillis()
-          ),
-          latestConfig
-        )
+        dispatchReentryToSniper(closed, latestConfig)
       }
     }
+  }
+
+  private suspend fun dispatchReentryToSniper(position: PositionEntity, config: AgentConfig) {
+    val mode = if (position.isPaper) "PAPER" else "LIVE"
+    val sellAnchor = repository.getLatestLifecycleSnapshot(position.contractAddress, mode, "SELL")
+    if (sellAnchor == null) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "RE-ENTRY BLOCKED • ${position.symbol} • last SELL snapshot unavailable", position.contractAddress)
+      return
+    }
+
+    // Reuse a very recent Jupiter cache; otherwise fetch only current market data.
+    val market = nativeAnalyst.cachedJupiterMarket(position.contractAddress, REENTRY_MARKET_SNAPSHOT_TTL_MS)
+      ?: nativeAnalyst.fetchJupiterMarket(position.contractAddress, position.pool)
+    if (market == null || market.marketCapUsd <= 0.0 || market.liquidityUsd <= 0.0) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "RE-ENTRY WAIT • ${position.symbol} • fresh Jupiter market data unavailable", position.contractAddress)
+      return
+    }
+
+    repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+      mint = position.contractAddress, priceUsd = market.priceUsd,
+      marketCapUsd = market.marketCapUsd, liquidityUsd = market.liquidityUsd
+    ))
+    val history = repository.getMarketTicks(position.contractAddress)
+    val features = MarketIntelligenceEngine.analyze(history.map {
+      MarketTick(
+        timestampMillis = it.timestampMillis,
+        price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+        liquidityUsd = it.liquidityUsd, buyVolumeUsd = it.buyVolumeUsd,
+        sellVolumeUsd = it.sellVolumeUsd, buyCount = it.buyCount, sellCount = it.sellCount
+      )
+    })
+    val anchorMarketCap = sellAnchor.marketCapUsd?.takeIf { it > 0.0 }
+    val moveSinceLastSellPct = anchorMarketCap?.let { (market.marketCapUsd / it - 1.0) * 100.0 } ?: 0.0
+    // Blend short-term market momentum with the move since the previous confirmed SELL.
+    val anchoredMomentum = (features.momentumPct * 0.5 + moveSinceLastSellPct * 0.5)
+
+    val closedHistory = repository.getClosedPositionsOnce(position.isPaper)
+    val returns = closedHistory.map { it.pnlPct }.filter { it.isFinite() }
+    val wins = returns.filter { it > 0.0 }
+    val losses = returns.filter { it < 0.0 }
+    val breakeven = returns.size - wins.size - losses.size
+    val tradeSize = config.tradeSizeSol.coerceAtLeast(0.001)
+    val roundTripCostPct = estimatedSideFeeSol(config, tradeSize) * 2.0 / tradeSize * 100.0
+    val probability = ProbabilityEngine.estimate(
+      wins = wins.size, losses = losses.size, other = breakeven,
+      averageWinPct = wins.map { it }.average().takeIf { it.isFinite() } ?: 0.0,
+      averageLossPct = losses.map { kotlin.math.abs(it) }.average().takeIf { it.isFinite() } ?: 0.0,
+      roundTripCostPct = roundTripCostPct
+    )
+    val predictionId = java.util.UUID.randomUUID().toString()
+    repository.recordPrediction(TradePredictionEntity(
+      predictionId = predictionId, mint = position.contractAddress, mode = mode,
+      marketRegime = features.regime.name, momentumPct = anchoredMomentum,
+      volatilityPct = features.volatilityPct, liquidityChangePct = features.liquidityChangePct,
+      probabilityProfit = probability.probabilityProfit,
+      probabilityLoss = probability.probabilityLoss,
+      probabilityOther = probability.probabilityOther,
+      confidence = probability.confidence,
+      expectedNetReturnPct = probability.expectedNetReturnPct
+    ))
+    repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+      "RE-ENTRY QUANT ${position.symbol} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • current MC ${formatCompact(market.marketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", anchoredMomentum)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}%",
+      position.contractAddress)
+
+    val report = AnalystAuditRecord(
+      mint = position.contractAddress, symbol = market.symbol.ifBlank { position.symbol },
+      pool = market.pool.ifBlank { position.pool }, decision = AnalystDecision.PASS,
+      riskLevel = "Prior verification snapshot", riskScore = null,
+      top10HoldersPct = null, devHoldingPct = null, insiderPct = null,
+      liquidityUsd = market.liquidityUsd, marketCapUsd = market.marketCapUsd,
+      reasons = listOf("Re-entry uses prior SELL lifecycle snapshot; current Jupiter market refreshed"),
+      tokenName = market.tokenName ?: position.tokenName,
+      imageUrl = market.imageUrl ?: position.tokenImageUrl,
+      predictionId = predictionId, momentumPct = anchoredMomentum,
+      volatilityPct = features.volatilityPct, liquidityChangePct = features.liquidityChangePct,
+      marketRegime = features.regime.name, probabilityProfit = probability.probabilityProfit,
+      probabilityLoss = probability.probabilityLoss,
+      expectedNetReturnPct = probability.expectedNetReturnPct,
+      quantConfidence = probability.confidence,
+      orderFlowAvailable = features.buyPressurePct != null
+    )
+    triggerSniper(report, report.pool, config)
+  }
+
+  private suspend fun recordLifecycleSnapshot(
+    positionId: Long?,
+    mint: String,
+    symbol: String,
+    pool: String,
+    mode: String,
+    eventType: String,
+    executionPriceSolPerToken: Double?,
+    tokenAmountDelta: Double?,
+    walletDeltaSol: Double?,
+    networkFeeSol: Double?,
+    netPnlSol: Double?,
+    marketPriceUsd: Double?,
+    marketCapUsd: Double?,
+    liquidityUsd: Double?,
+    momentumPct: Double?,
+    volatilityPct: Double?,
+    liquidityChangePct: Double?,
+    probabilityProfit: Double?,
+    expectedNetReturnPct: Double?,
+    predictionId: String?,
+    transactionSignature: String?,
+    marketTimestampMillis: Long?
+  ) {
+    val capturedAt = System.currentTimeMillis()
+    val payload = JSONObject()
+      .put("mint", mint).put("symbol", symbol).put("pool", pool)
+      .put("mode", mode).put("eventType", eventType)
+      .put("capturedAtMillis", capturedAt)
+      .put("marketTimestampMillis", marketTimestampMillis ?: JSONObject.NULL)
+      .put("executionPriceSolPerToken", executionPriceSolPerToken ?: JSONObject.NULL)
+      .put("tokenAmountDelta", tokenAmountDelta ?: JSONObject.NULL)
+      .put("walletDeltaSol", walletDeltaSol ?: JSONObject.NULL)
+      .put("networkFeeSol", networkFeeSol ?: JSONObject.NULL)
+      .put("netPnlSol", netPnlSol ?: JSONObject.NULL)
+      .put("marketPriceUsd", marketPriceUsd ?: JSONObject.NULL)
+      .put("marketCapUsd", marketCapUsd ?: JSONObject.NULL)
+      .put("liquidityUsd", liquidityUsd ?: JSONObject.NULL)
+      .put("momentumPct", momentumPct ?: JSONObject.NULL)
+      .put("volatilityPct", volatilityPct ?: JSONObject.NULL)
+      .put("liquidityChangePct", liquidityChangePct ?: JSONObject.NULL)
+      .put("probabilityProfit", probabilityProfit ?: JSONObject.NULL)
+      .put("expectedNetReturnPct", expectedNetReturnPct ?: JSONObject.NULL)
+      .put("predictionId", predictionId ?: JSONObject.NULL)
+      .put("transactionSignature", transactionSignature ?: JSONObject.NULL)
+      .put("marketContextSource", "Jupiter/last persisted market tick")
+      .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")
+    repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
+      positionId = positionId, mint = mint, symbol = symbol, mode = mode,
+      eventType = eventType, timestampMillis = capturedAt,
+      executionPriceSolPerToken = executionPriceSolPerToken,
+      tokenAmountDelta = tokenAmountDelta, walletDeltaSol = walletDeltaSol,
+      networkFeeSol = networkFeeSol, netPnlSol = netPnlSol,
+      marketPriceUsd = marketPriceUsd, marketCapUsd = marketCapUsd,
+      liquidityUsd = liquidityUsd, momentumPct = momentumPct,
+      volatilityPct = volatilityPct, liquidityChangePct = liquidityChangePct,
+      probabilityProfit = probabilityProfit, expectedNetReturnPct = expectedNetReturnPct,
+      predictionId = predictionId, transactionSignature = transactionSignature,
+      snapshotJson = payload.toString()
+    ))
   }
 
   private fun formatCompact(value: Double): String {
