@@ -33,9 +33,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 private data class PendingJupiterCandidate(
   val candidate: NewPairSignal,
-  val rugCheck: Deferred<RugCheckData?>,
+  var rugCheck: Deferred<RugCheckData?>,
   val firstSeenAtMs: Long,
-  val reuseVerificationSnapshot: Boolean = false,
+  var reuseVerificationSnapshot: Boolean = false,
+  var verificationSnapshotCheckedAtMs: Long? = null,
   var retryCount: Int = 0,
   var nextRetryAtMs: Long = System.currentTimeMillis()
 )
@@ -293,12 +294,12 @@ class AgentOrchestrator(
 
 
   private suspend fun beginJupiterCandidate(candidate: NewPairSignal, config: AgentConfig) {
+    val isReentry = reentryCandidateMints.remove(candidate.contractAddress)
     val alreadyPending = synchronized(pendingJupiterCandidates) {
       pendingJupiterCandidates.containsKey(candidate.contractAddress)
     }
     if (alreadyPending) return
 
-    val isReentry = reentryCandidateMints.remove(candidate.contractAddress)
     val cachedVerification = if (isReentry) {
       verificationSnapshots[candidate.contractAddress.lowercase(Locale.US)]?.takeIf { snapshot ->
         val ageMs = System.currentTimeMillis() - snapshot.checkedAtMs
@@ -351,6 +352,7 @@ class AgentOrchestrator(
       rugCheck = rugDeferred,
       firstSeenAtMs = candidate.firstSeenAtMs,
       reuseVerificationSnapshot = reuseVerification,
+      verificationSnapshotCheckedAtMs = cachedVerification?.checkedAtMs,
       retryCount = 0,
       nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
     ))
@@ -391,6 +393,21 @@ class AgentOrchestrator(
       nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
     }.getOrNull()
     if (market != null) {
+      val verificationAgeMs = pending.verificationSnapshotCheckedAtMs?.let {
+        System.currentTimeMillis() - it
+      }
+      if (pending.reuseVerificationSnapshot &&
+        (verificationAgeMs == null || verificationAgeMs !in 0..VERIFICATION_SNAPSHOT_TTL_MS)) {
+        pending.rugCheck.cancel()
+        pending.rugCheck = scope.async {
+          runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull()
+        }
+        pending.reuseVerificationSnapshot = false
+        pending.verificationSnapshotCheckedAtMs = null
+        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+          "VERIFICATION SNAPSHOT EXPIRED • ${candidate.symbol} • refreshing RugCheck before re-entry",
+          candidate.contractAddress)
+      }
       evaluateAnalystCandidate(
         candidate, config, pending.rugCheck.await(), market,
         refreshVerificationSnapshot = !pending.reuseVerificationSnapshot
