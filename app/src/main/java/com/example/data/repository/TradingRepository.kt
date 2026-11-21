@@ -9,6 +9,7 @@ import com.example.data.local.WalletBalanceEntity
 import com.example.data.local.TradeExecutionEntity
 import com.example.data.local.MarketTickEntity
 import com.example.data.local.TradePredictionEntity
+import com.example.data.local.TradeLifecycleSnapshotEntity
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.PositionStatus
@@ -24,6 +25,7 @@ class TradingRepository(private val database: AppDatabase) {
   private val executionDao = database.tradeExecutionDao()
   private val marketTickDao = database.marketTickDao()
   private val predictionDao = database.tradePredictionDao()
+  private val lifecycleSnapshotDao = database.tradeLifecycleSnapshotDao()
 
   fun observeActivePositions(isPaper: Boolean): Flow<List<PositionEntity>> =
     positionDao.observeActivePositions(isPaper)
@@ -96,6 +98,15 @@ class TradingRepository(private val database: AppDatabase) {
 
   suspend fun getRecentPredictions(limit: Int = 200): List<TradePredictionEntity> =
     predictionDao.recent(limit.coerceIn(1, 1000))
+
+  suspend fun recordLifecycleSnapshot(snapshot: TradeLifecycleSnapshotEntity): Long =
+    lifecycleSnapshotDao.insert(snapshot)
+
+  suspend fun getLatestLifecycleSnapshot(mint: String, mode: String, eventType: String): TradeLifecycleSnapshotEntity? =
+    lifecycleSnapshotDao.latest(mint, mode, eventType)
+
+  suspend fun getLifecycleHistory(mint: String, mode: String, limit: Int = 100): List<TradeLifecycleSnapshotEntity> =
+    lifecycleSnapshotDao.history(mint, mode, limit.coerceIn(1, 1000))
 
   suspend fun recordMarketTick(tick: MarketTickEntity) {
     if (tick.marketCapUsd <= 0.0 || tick.liquidityUsd < 0.0) return
