@@ -1462,20 +1462,21 @@ class AgentOrchestrator(
       return
     }
 
-    // Reuse a very recent Jupiter cache; otherwise fetch only current market data.
-    val market = nativeAnalyst.cachedJupiterMarket(position.contractAddress, REENTRY_MARKET_SNAPSHOT_TTL_MS)
-      ?: nativeAnalyst.fetchJupiterMarket(position.contractAddress, position.pool)
-    if (market == null || market.marketCapUsd <= 0.0 || market.liquidityUsd <= 0.0) {
+    // Re-entry is ledger-only: RISK already records market ticks while the position
+    // is open. Never spend a new Jupiter request just to authorize a re-entry.
+    val history = repository.getMarketTicks(position.contractAddress, 120)
+    val latestTick = history.lastOrNull()
+    val tickAgeMs = latestTick?.let { System.currentTimeMillis() - it.timestampMillis }
+    if (latestTick == null || tickAgeMs == null || tickAgeMs !in 0..(3L * RISK_POLL_INTERVAL_MS) ||
+      latestTick.marketCapUsd <= 0.0 || latestTick.liquidityUsd <= 0.0) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "RE-ENTRY WAIT • ${position.symbol} • fresh Jupiter market data unavailable", position.contractAddress)
+        "RE-ENTRY WAIT • ${position.symbol} • ledger market tick missing/stale; Jupiter request skipped",
+        position.contractAddress)
       return
     }
 
-    repository.recordMarketTick(com.example.data.local.MarketTickEntity(
-      mint = position.contractAddress, priceUsd = market.priceUsd,
-      marketCapUsd = market.marketCapUsd, liquidityUsd = market.liquidityUsd
-    ))
-    val history = repository.getMarketTicks(position.contractAddress)
+    val currentMarketCapUsd = latestTick.marketCapUsd
+    val currentLiquidityUsd = latestTick.liquidityUsd
     val features = MarketIntelligenceEngine.analyze(history.map {
       MarketTick(
         timestampMillis = it.timestampMillis,
@@ -1485,8 +1486,8 @@ class AgentOrchestrator(
       )
     })
     val anchorMarketCap = sellAnchor.marketCapUsd?.takeIf { it > 0.0 }
-    val moveSinceLastSellPct = anchorMarketCap?.let { (market.marketCapUsd / it - 1.0) * 100.0 } ?: 0.0
-    // Blend short-term market momentum with the move since the previous confirmed SELL.
+    val moveSinceLastSellPct = anchorMarketCap?.let { (currentMarketCapUsd / it - 1.0) * 100.0 } ?: 0.0
+    // Blend short-term ledger momentum with the move since the previous confirmed SELL.
     val anchoredMomentum = (features.momentumPct * 0.5 + moveSinceLastSellPct * 0.5)
 
     val closedHistory = repository.getClosedPositionsOnce(position.isPaper)
@@ -1514,18 +1515,18 @@ class AgentOrchestrator(
       expectedNetReturnPct = probability.expectedNetReturnPct
     ))
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-      "RE-ENTRY QUANT ${position.symbol} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • current MC ${formatCompact(market.marketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", anchoredMomentum)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}%",
+      "RE-ENTRY QUANT ${position.symbol} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • ledger MC ${formatCompact(currentMarketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", anchoredMomentum)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • tick age ${tickAgeMs / 1000}s",
       position.contractAddress)
 
     val report = AnalystAuditRecord(
-      mint = position.contractAddress, symbol = market.symbol.ifBlank { position.symbol },
-      pool = market.pool.ifBlank { position.pool }, decision = AnalystDecision.PASS,
+      mint = position.contractAddress, symbol = position.symbol,
+      pool = position.pool, decision = AnalystDecision.PASS,
       riskLevel = "Prior verification snapshot", riskScore = null,
       top10HoldersPct = null, devHoldingPct = null, insiderPct = null,
-      liquidityUsd = market.liquidityUsd, marketCapUsd = market.marketCapUsd,
-      reasons = listOf("Re-entry uses prior SELL lifecycle snapshot; current Jupiter market refreshed"),
-      tokenName = market.tokenName ?: position.tokenName,
-      imageUrl = market.imageUrl ?: position.tokenImageUrl,
+      liquidityUsd = currentLiquidityUsd, marketCapUsd = currentMarketCapUsd,
+      reasons = listOf("Re-entry uses SELL lifecycle snapshot and latest fresh ledger market tick; no Jupiter request"),
+      tokenName = position.tokenName,
+      imageUrl = position.tokenImageUrl,
       predictionId = predictionId, momentumPct = anchoredMomentum,
       volatilityPct = features.volatilityPct, liquidityChangePct = features.liquidityChangePct,
       marketRegime = features.regime.name, probabilityProfit = probability.probabilityProfit,
