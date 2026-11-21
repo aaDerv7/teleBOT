@@ -1,16 +1,17 @@
 package com.example.engine
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.PriorityQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 
 enum class AnalystDecision { PASS, REJECTED, PENDING, SKIPPED }
@@ -66,12 +67,57 @@ data class JupiterMarketData(
   val pool: String
 )
 
+enum class JupiterRequestPriority(val rank: Int) {
+  NEW_MIGRATION(0),
+  REENTRY(1),
+  BACKGROUND(2)
+}
+
+/** One global 1-RPS lane. Waiting migrations outrank re-entry and background refreshes. */
+private class JupiterPriorityScheduler {
+  private data class Waiter(
+    val priority: JupiterRequestPriority,
+    val sequence: Long,
+    val ready: CompletableDeferred<Unit>
+  )
+
+  private val lock = Any()
+  private val sequence = AtomicLong(0L)
+  private val queue = PriorityQueue<Waiter>(
+    compareBy<Waiter> { it.priority.rank }.thenBy { it.sequence }
+  )
+  private var running = false
+  private var lastRequestAtMs = 0L
+
+  suspend fun <T> execute(priority: JupiterRequestPriority, block: suspend () -> T): T {
+    val waiter = Waiter(priority, sequence.incrementAndGet(), CompletableDeferred())
+    synchronized(lock) {
+      queue.add(waiter)
+      if (!running) {
+        running = true
+        queue.poll()?.ready?.complete(Unit)
+      }
+    }
+    waiter.ready.await()
+    try {
+      val waitMs = (1_050L - (System.currentTimeMillis() - lastRequestAtMs)).coerceAtLeast(0L)
+      if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
+      lastRequestAtMs = System.currentTimeMillis()
+      return block()
+    } finally {
+      synchronized(lock) {
+        val next = queue.poll()
+        if (next == null) running = false else next.ready.complete(Unit)
+      }
+    }
+  }
+}
+
 /** Native market/security data client. Missing fields remain unknown; they are never treated as safe. */
 class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { null }) {
   private data class CachedMarket(val data: JupiterMarketData, val fetchedAtMs: Long)
 
-  private val jupiterRateLimitMutex = Mutex()
-  private var lastJupiterRequestAtMs = 0L
+  private val jupiterScheduler = JupiterPriorityScheduler()
   private val marketSnapshots = ConcurrentHashMap<String, CachedMarket>()
 
   /** Returns a recent Jupiter snapshot without consuming an API request slot. */
@@ -165,14 +211,12 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
     }.getOrNull()
   }
 
-  suspend fun fetchJupiterMarket(mint: String, fallbackPool: String): JupiterMarketData? = withContext(Dispatchers.IO) {
-    suspend fun requestOnce(): JupiterMarketData? = jupiterRateLimitMutex.withLock {
-      // Jupiter Free API key allows 1 RPS. This shared limiter covers Analyst, Sniper and Risk calls.
-      val elapsed = System.currentTimeMillis() - lastJupiterRequestAtMs
-      val waitMs = 1_050L - elapsed
-      if (waitMs > 0L) delay(waitMs)
-      lastJupiterRequestAtMs = System.currentTimeMillis()
-
+  suspend fun fetchJupiterMarket(
+    mint: String,
+    fallbackPool: String,
+    priority: JupiterRequestPriority = JupiterRequestPriority.NEW_MIGRATION
+  ): JupiterMarketData? = withContext(Dispatchers.IO) {
+    val market = jupiterScheduler.execute(priority) {
       val request = Request.Builder()
         .url("https://api.jup.ag/tokens/v2/search?query=$mint")
         .header("Accept", "application/json")
@@ -193,7 +237,6 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
           val data = token ?: return@use null
           val liquidity = data.optDouble("liquidity", 0.0).coerceAtLeast(0.0)
           val marketCap = data.optDouble("mcap", data.optDouble("fdv", 0.0)).coerceAtLeast(0.0)
-          // A metadata-only result is not a usable market snapshot for auto-entry.
           if (liquidity <= 0.0 || marketCap <= 0.0) return@use null
           JupiterMarketData(
             symbol = data.optString("symbol"),
@@ -207,13 +250,7 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
         }
       }.getOrNull()
     }
-
-    // Exactly one request per scheduler turn. The orchestrator owns pending retries
-    // so fresh migrations can take priority and pending tokens use idle capacity.
-    val market = requestOnce()
-    if (market != null) {
-      marketSnapshots[mint] = CachedMarket(market, System.currentTimeMillis())
-    }
+    if (market != null) marketSnapshots[mint] = CachedMarket(market, System.currentTimeMillis())
     market
   }
 }
