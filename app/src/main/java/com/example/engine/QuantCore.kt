@@ -109,7 +109,7 @@ object ProbabilityEngine {
     }
     val global = fitProbability(valid, regime, momentumPct, volatilityPct, liquidityChangePct)
     val ownRows = valid.filter { it.mint == mint }
-    val own = if (ownRows.size >= 8) fitProbability(ownRows, regime, momentumPct, volatilityPct, liquidityChangePct) else null
+    val own = if (ownRows.size >= 12) fitProbability(ownRows, regime, momentumPct, volatilityPct, liquidityChangePct) else null
     val globalWeight = if (global == null) 0.0 else (valid.size.toDouble() / (valid.size + 12.0)).coerceIn(0.0, 0.85)
     val mintWeight = if (own == null) 0.0 else (ownRows.size.toDouble() / (ownRows.size + 12.0)).coerceIn(0.0, 0.65)
     val conditioned = when {
@@ -118,7 +118,8 @@ object ProbabilityEngine {
       global != null -> global
       else -> base.probabilityProfit
     }
-    val blended = (base.probabilityProfit * (1.0 - globalWeight) + conditioned * globalWeight)
+    val conditionedWeight = maxOf(globalWeight, mintWeight)
+    val blended = (base.probabilityProfit * (1.0 - conditionedWeight) + conditioned * conditionedWeight)
       .coerceIn(0.01, 0.99)
     val remaining = (1.0 - blended).coerceAtLeast(0.0)
     val lossShare = if (base.probabilityLoss + base.probabilityOther > 0.0)
