@@ -16,8 +16,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     TradeExecutionEntity::class,
     MarketTickEntity::class,
     TradePredictionEntity::class,
+    TradeLifecycleSnapshotEntity::class,
   ],
-  version = 9,
+  version = 10,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,6 +29,7 @@ abstract class AppDatabase : RoomDatabase() {
   abstract fun tradeExecutionDao(): TradeExecutionDao
   abstract fun marketTickDao(): MarketTickDao
   abstract fun tradePredictionDao(): TradePredictionDao
+  abstract fun tradeLifecycleSnapshotDao(): TradeLifecycleSnapshotDao
 
   companion object {
     private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -132,6 +134,38 @@ abstract class AppDatabase : RoomDatabase() {
         """.trimIndent())
       }
     }
+    private val MIGRATION_9_10 = object : Migration(9, 10) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+          CREATE TABLE IF NOT EXISTS trade_lifecycle_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            positionId INTEGER,
+            mint TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            eventType TEXT NOT NULL,
+            timestampMillis INTEGER NOT NULL,
+            executionPriceSolPerToken REAL,
+            tokenAmountDelta REAL,
+            walletDeltaSol REAL,
+            networkFeeSol REAL,
+            netPnlSol REAL,
+            marketPriceUsd REAL,
+            marketCapUsd REAL,
+            liquidityUsd REAL,
+            momentumPct REAL,
+            volatilityPct REAL,
+            liquidityChangePct REAL,
+            probabilityProfit REAL,
+            expectedNetReturnPct REAL,
+            predictionId TEXT,
+            transactionSignature TEXT,
+            snapshotJson TEXT NOT NULL
+          )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_trade_lifecycle_snapshots_mint_mode_eventType_timestampMillis ON trade_lifecycle_snapshots(mint, mode, eventType, timestampMillis)")
+      }
+    }
     @Volatile private var INSTANCE: AppDatabase? = null
 
     fun getInstance(context: Context): AppDatabase {
@@ -140,7 +174,7 @@ abstract class AppDatabase : RoomDatabase() {
           context.applicationContext,
           AppDatabase::class.java,
           "solbot_terminal.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build().also { INSTANCE = it }
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build().also { INSTANCE = it }
       }
     }
   }
