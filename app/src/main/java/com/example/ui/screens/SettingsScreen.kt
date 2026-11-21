@@ -307,12 +307,12 @@ fun SettingsScreen(
           TerminalNumberField(label = "Max Estimated Price Impact (%)", value = maxPriceImpact, onValueChange = { maxPriceImpact = it }, modifier = Modifier.fillMaxWidth())
           Text("Dynamic sizing derives the maximum usable pool liquidity from this Max Price Impact setting. Sniper searches for the largest entry whose estimated buy and exit impact stay within the limit. This uses a pool-depth estimate, not a live execution quote.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(
-            label = "Max Exposure / Coin (SOL)",
+            label = "Maximum Exposure Ceiling / Coin (SOL)",
             value = maxExposurePerMintSol,
             onValueChange = { maxExposurePerMintSol = it },
             modifier = Modifier.fillMaxWidth()
           )
-          Text("Sniper reduces each entry to the remaining allowance or blocks it if less than 0.001 SOL remains. RISK calculates combined exposure and PnL across entries.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("This is the hard ceiling, not a fixed target. Effective exposure is dynamically capped by pool depth and Max Price Impact; Sniper subtracts existing exposure and blocks entries below 0.001 SOL. RISK continues tracking combined exposure and PnL.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Slippage (%)",
