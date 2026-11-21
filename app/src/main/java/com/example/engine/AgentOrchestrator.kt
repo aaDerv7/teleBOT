@@ -498,80 +498,8 @@ class AgentOrchestrator(
         sellCount = it.sellCount
       )
     })
-    val closedHistory = repository.getClosedPositionsOnce(isPaper = !config.isLiveMode)
-    val priorPredictions = repository.getRecentPredictions(500).filter {
-      it.outcomeNetReturnPct != null && it.mode == if (config.isLiveMode) "LIVE" else "PAPER"
-    }
-    val regimeOutcomes = priorPredictions.filter { it.marketRegime == features.regime.name }
-      .mapNotNull { it.outcomeNetReturnPct }
-    // Prefer same-regime resolved forecasts when support exists; otherwise fall back to the full mode history.
-    val learningReturns = if (regimeOutcomes.size >= 5) regimeOutcomes else closedHistory.map { it.pnlPct }
-    val wins = learningReturns.filter { it > 0.0 }
-    val losses = learningReturns.filter { it < 0.0 }
-    val breakeven = learningReturns.size - wins.size - losses.size
-    val baseProbability = ProbabilityEngine.estimate(
-      wins = wins.size,
-      losses = losses.size,
-      other = breakeven,
-      averageWinPct = wins.average().takeIf { it.isFinite() } ?: 0.0,
-      averageLossPct = losses.map { kotlin.math.abs(it) }.average().takeIf { it.isFinite() } ?: 0.0,
-      roundTripCostPct = 0.0
-    )
-    val probability = ProbabilityEngine.estimateConditioned(
-      base = baseProbability,
-      resolved = priorPredictions,
-      mint = candidate.contractAddress,
-      regime = features.regime,
-      momentumPct = features.momentumPct,
-      volatilityPct = features.volatilityPct,
-      liquidityChangePct = features.liquidityChangePct
-    )
-    val baselineBacktest = StrategyTournament.rank(listOf(
-      StrategyResult("BASELINE_CURRENT", closedHistory.map { it.pnlPct })
-    )).firstOrNull()
-    val marketHistoryByMint = repository.getRecentMarketHistory(2_000).groupBy { it.mint }.mapValues { (_, rows) ->
-      rows.map { row ->
-        MarketTick(
-          timestampMillis = row.timestampMillis,
-          price = row.priceUsd?.takeIf { it > 0.0 } ?: row.marketCapUsd,
-          liquidityUsd = row.liquidityUsd,
-          buyVolumeUsd = row.buyVolumeUsd,
-          sellVolumeUsd = row.sellVolumeUsd,
-          buyCount = row.buyCount,
-          sellCount = row.sellCount
-        )
-      }
-    }
-    val tradeSizeForCost = config.tradeSizeSol.coerceAtLeast(0.001)
-    val estimatedRoundTripCostPct =
-      (estimatedSideFeeSol(config, tradeSizeForCost) * 2.0 / tradeSizeForCost * 100.0).coerceAtLeast(0.0)
-    val tournamentRanking = StrategyTournament.rank(
-      BacktestEngine.run(marketHistoryByMint, estimatedRoundTripCostPct)
-    )
-    val tournamentShadowLeader = tournamentRanking.firstOrNull()
-    val tournamentChampion = tournamentRanking.firstOrNull { it.eligibleForPromotion }
-    val tournamentChallenger = tournamentRanking.filter { it.eligibleForPromotion }.getOrNull(1)
-    val predictionId = java.util.UUID.randomUUID().toString()
-    repository.recordPrediction(TradePredictionEntity(
-      predictionId = predictionId,
-      mint = candidate.contractAddress,
-      mode = if (config.isLiveMode) "LIVE" else "PAPER",
-      marketRegime = features.regime.name,
-      momentumPct = features.momentumPct,
-      volatilityPct = features.volatilityPct,
-      liquidityChangePct = features.liquidityChangePct,
-      probabilityProfit = probability.probabilityProfit,
-      probabilityLoss = probability.probabilityLoss,
-      probabilityOther = probability.probabilityOther,
-      confidence = probability.confidence,
-      expectedNetReturnPct = probability.expectedNetReturnPct
-    ))
-    val calibration = ProbabilityEngine.calibrate(priorPredictions.map {
-      it.probabilityProfit to (it.outcomeNetReturnPct!! > 0.0)
-    })
-    repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "QUANT ${candidate.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • support ${String.format(Locale.US, "%.0f", probability.confidence * 100)}% • net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • calibration n=${calibration.sampleCount} Brier=${String.format(Locale.US, "%.3f", calibration.brierScore)} • backtest n=${baselineBacktest?.trades ?: 0} PF=${baselineBacktest?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "n/a"} • champion ${tournamentChampion?.strategyId ?: "not promoted"} • challenger ${tournamentChallenger?.strategyId ?: "collecting"} • shadow leader ${tournamentShadowLeader?.strategyId ?: "collecting"} n=${tournamentShadowLeader?.trades ?: 0}",
-      candidate.contractAddress)
+    // First entry is intentionally not EV-gated. Quant/EV starts only after
+    // a completed trade provides Ledger + lifecycle evidence for re-entry.
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: "Unavailable"
     val symbol = jupiter.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
@@ -648,15 +576,15 @@ class AgentOrchestrator(
       reasons = reasons.ifEmpty { listOf("RugCheck Good • configured security and market checks passed") },
       tokenName = jupiter.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
       imageUrl = jupiter.imageUrl,
-      predictionId = predictionId,
+      predictionId = null,
       momentumPct = features.momentumPct,
       volatilityPct = features.volatilityPct,
       liquidityChangePct = features.liquidityChangePct,
       marketRegime = features.regime.name,
-      probabilityProfit = probability.probabilityProfit,
-      probabilityLoss = probability.probabilityLoss,
-      expectedNetReturnPct = probability.expectedNetReturnPct,
-      quantConfidence = probability.confidence,
+      probabilityProfit = null,
+      probabilityLoss = null,
+      expectedNetReturnPct = null,
+      quantConfidence = null,
       orderFlowAvailable = features.buyPressurePct != null
     )
     synchronized(analystAuditsLock) {
@@ -728,7 +656,7 @@ class AgentOrchestrator(
   ) {
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     var report = refreshReentryMarketIfReady(initialReport, marketRefresh, mode)
-    if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
+    if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
       (report.expectedNetReturnPct ?: 0.0) < 0.0) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "RE-ENTRY BUY CANCELLED • fresh Jupiter market produced negative Net EV ${String.format(Locale.US, "%.2f", report.expectedNetReturnPct)}%",
@@ -808,7 +736,7 @@ class AgentOrchestrator(
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
       }
-      if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
+      if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -817,7 +745,7 @@ class AgentOrchestrator(
       var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
-        if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
+        if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
           (report.expectedNetReturnPct ?: 0.0) < 0.0) {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
             "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -919,7 +847,7 @@ class AgentOrchestrator(
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
       }
-      if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
+      if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -928,7 +856,7 @@ class AgentOrchestrator(
       var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
-        if (rejectNegativeFreshEv && report.predictionId != initialReport.predictionId &&
+        if (initialReport.predictionId != null && report.predictionId != initialReport.predictionId &&
           (report.expectedNetReturnPct ?: 0.0) < 0.0) {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
             "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -1190,7 +1118,7 @@ class AgentOrchestrator(
       val resolvedReturns = closedForKelly.map { it.pnlPct }.filter { it.isFinite() }
       val winsForKelly = resolvedReturns.filter { it > 0.0 }
       val lossesForKelly = resolvedReturns.filter { it < 0.0 }
-      if (resolvedReturns.size >= 12 && winsForKelly.isNotEmpty() && lossesForKelly.isNotEmpty()) {
+      if (report.predictionId != null && resolvedReturns.size >= 12 && winsForKelly.isNotEmpty() && lossesForKelly.isNotEmpty()) {
         val kelly = FractionalKellyEngine.calculate(
           probabilityProfit = report.probabilityProfit ?: 0.5,
           averageWinPct = winsForKelly.average(),
@@ -1208,7 +1136,7 @@ class AgentOrchestrator(
           report.mint)
       } else {
         repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-          "KELLY SHADOW • waiting for 12 resolved trades with wins and losses; legacy risk sizing remains active",
+          "KELLY SHADOW • first entry or insufficient resolved re-entry history; legacy risk sizing remains active",
           report.mint)
       }
       if (!sized.isFinite() || sized < 0.001) {
