@@ -301,7 +301,7 @@ class AgentOrchestrator(
     if (alreadyPending) return
 
     val cachedVerification = if (isReentry) {
-      verificationSnapshots[candidate.contractAddress.lowercase(Locale.US)]?.takeIf { snapshot ->
+      verificationSnapshots[candidate.contractAddress]?.takeIf { snapshot ->
         val ageMs = System.currentTimeMillis() - snapshot.checkedAtMs
         ageMs in 0..VERIFICATION_SNAPSHOT_TTL_MS &&
           snapshot.pool.equals(candidate.pool, ignoreCase = true)
@@ -631,7 +631,7 @@ class AgentOrchestrator(
     }
 
     if (refreshVerificationSnapshot && rug != null && decision != AnalystDecision.REJECTED) {
-      verificationSnapshots[candidate.contractAddress.lowercase(Locale.US)] = VerificationSnapshot(
+      verificationSnapshots[candidate.contractAddress] = VerificationSnapshot(
         rugCheck = rug,
         pool = jupiter.pool,
         checkedAtMs = System.currentTimeMillis()
