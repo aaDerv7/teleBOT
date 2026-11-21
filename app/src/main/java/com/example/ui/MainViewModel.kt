@@ -86,11 +86,14 @@ class MainViewModel(
   ))
   val walletUiState: StateFlow<WalletUiState> = _walletUiState.asStateFlow()
 
+  val liveActivePositionsState: StateFlow<List<PositionEntity>> = repository.observeActivePositions(isPaper = false)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
   init { refreshLightningBalance() }
 
   fun saveLightningWallet(publicAddress: String, apiKey: String) {
     runCatching { lightningWalletStore.save(publicAddress, apiKey) }.onSuccess {
-      _walletUiState.value = WalletUiState(publicAddress = publicAddress.trim(), apiKeySaved = true)
+      _walletUiState.value = _walletUiState.value.copy(publicAddress = publicAddress.trim(), apiKeySaved = true, balanceSol = null, isRefreshing = false)
       refreshLightningBalance()
     }
   }
