@@ -110,6 +110,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
   val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
   val configState by viewModel.configState.collectAsStateWithLifecycle()
   val walletState by viewModel.walletUiState.collectAsStateWithLifecycle()
+  val liveActivePositions by viewModel.liveActivePositionsState.collectAsStateWithLifecycle()
   val logsState by viewModel.logsState.collectAsStateWithLifecycle()
   val executionsState by viewModel.executionsState.collectAsStateWithLifecycle()
   val analystAudits by viewModel.analystAudits.collectAsStateWithLifecycle()
@@ -276,7 +277,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             balanceSol = walletState.balanceSol,
             refreshing = walletState.isRefreshing,
             recipientAddress = walletState.recipientAddress,
-            canChangeWallet = !dashboardState.isServiceRunning && dashboardState.activePositions.isEmpty(),
+            canChangeWallet = !dashboardState.isServiceRunning && liveActivePositions.isEmpty(),
             onSave = viewModel::saveLightningWallet,
             onSaveRecipient = viewModel::saveRecipientAddress,
             onRefresh = viewModel::refreshLightningBalance,
