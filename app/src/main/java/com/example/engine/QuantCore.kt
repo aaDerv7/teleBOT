@@ -77,7 +77,10 @@ data class ProbabilityEstimate(
   val probabilityLoss: Double,
   val probabilityOther: Double,
   val confidence: Double,
-  val expectedNetReturnPct: Double
+  val expectedNetReturnPct: Double,
+  val averageWinPct: Double = 0.0,
+  val averageLossPct: Double = 0.0,
+  val roundTripCostPct: Double = 0.0
 )
 
 data class ProbabilityCalibration(
@@ -128,7 +131,9 @@ object ProbabilityEngine {
       probabilityProfit = blended,
       probabilityLoss = remaining * lossShare,
       probabilityOther = remaining * (1.0 - lossShare),
-      confidence = maxOf(base.confidence, (valid.size.toDouble() / (valid.size + 30.0)).coerceIn(0.0, 1.0))
+      confidence = maxOf(base.confidence, (valid.size.toDouble() / (valid.size + 30.0)).coerceIn(0.0, 1.0)),
+      expectedNetReturnPct = blended * base.averageWinPct -
+        (remaining * lossShare) * base.averageLossPct - base.roundTripCostPct
     )
   }
 
@@ -215,7 +220,71 @@ object ProbabilityEngine {
     val expected = pWin * averageWinPct - pLoss * averageLossPct - roundTripCostPct
     return ProbabilityEstimate(
       pWin.coerceIn(0.0, 1.0), pLoss.coerceIn(0.0, 1.0),
-      pOther.coerceIn(0.0, 1.0), (n.toDouble() / (n + 30.0)).coerceIn(0.0, 1.0), expected
+      pOther.coerceIn(0.0, 1.0), (n.toDouble() / (n + 30.0)).coerceIn(0.0, 1.0), expected,
+      averageWinPct, averageLossPct, roundTripCostPct
+    )
+  }
+}
+
+data class KellyAllocation(
+  val fullKellyFraction: Double,
+  val fractionalKellyFraction: Double,
+  val recommendedSizeSol: Double,
+  val edgeAvailable: Boolean
+)
+
+/** Conservative quarter-Kelly sizing. This is a ceiling, never an instruction to exceed configured limits. */
+object FractionalKellyEngine {
+  fun calculate(
+    probabilityProfit: Double,
+    averageWinPct: Double,
+    averageLossPct: Double,
+    walletBalanceSol: Double,
+    riskPerTradePct: Double,
+    stopLossPct: Double,
+    maxTradeSizeSol: Double,
+    spendableSol: Double,
+    fraction: Double = 0.25
+  ): KellyAllocation {
+    val p = probabilityProfit.coerceIn(0.0, 1.0)
+    val win = averageWinPct.coerceAtLeast(0.0)
+    val loss = averageLossPct.coerceAtLeast(0.0)
+    val b = if (loss > 0.0) win / loss else 0.0
+    val full = if (b > 0.0) (p - (1.0 - p) / b).coerceAtLeast(0.0) else 0.0
+    val quarter = (full * fraction.coerceIn(0.0, 0.5)).coerceIn(0.0, 0.25)
+    val riskBudget = walletBalanceSol.coerceAtLeast(0.0) *
+      (riskPerTradePct.coerceIn(0.0, 100.0) / 100.0)
+    val stopFraction = (stopLossPct / 100.0).coerceIn(0.01, 1.0)
+    val riskCap = riskBudget / stopFraction
+    val kellyCap = walletBalanceSol.coerceAtLeast(0.0) * quarter
+    val recommended = minOf(kellyCap, riskCap, maxTradeSizeSol.coerceAtLeast(0.0),
+      spendableSol.coerceAtLeast(0.0))
+    return KellyAllocation(full, quarter, recommended, full > 0.0 && recommended >= 0.001)
+  }
+}
+
+data class ExitQualitySummary(
+  val sampleCount: Int,
+  val averageCapturePct: Double,
+  val averageGivebackPct: Double,
+  val averageAdverseExcursionPct: Double
+)
+
+object ExitQualityEngine {
+  fun summarize(samples: List<Triple<Double, Double, Double>>): ExitQualitySummary {
+    val valid = samples.filter { (realized, mfe, mae) ->
+      realized.isFinite() && mfe.isFinite() && mae.isFinite() && mfe > 0.0
+    }
+    if (valid.isEmpty()) return ExitQualitySummary(0, 0.0, 0.0, 0.0)
+    return ExitQualitySummary(
+      sampleCount = valid.size,
+      averageCapturePct = valid.map { (realized, mfe, _) ->
+        (realized / mfe * 100.0).coerceIn(-100.0, 150.0)
+      }.average(),
+      averageGivebackPct = valid.map { (realized, mfe, _) ->
+        (mfe - realized).coerceAtLeast(0.0)
+      }.average(),
+      averageAdverseExcursionPct = valid.map { it.third }.average()
     )
   }
 }
