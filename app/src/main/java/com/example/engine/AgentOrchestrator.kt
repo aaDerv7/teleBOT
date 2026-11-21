@@ -912,35 +912,44 @@ class AgentOrchestrator(
     val liquidityUsd = report.liquidityUsd ?: return 0.0
     if (liquidityUsd <= 0.0 || config.solPriceUsd <= 0.0 || requestedSizeSol <= 0.0) return 0.0
 
-    // Run only after Sniper has calculated a wallet/risk-based order size.
-    // For a balanced constant-product pool, each side's reserve is approximated as TVL / 2.
+    // Jupiter liquidity is a TVL estimate, not a direct pool-reserve quote.
+    // Approximate a balanced constant-product pool conservatively: each side ~= TVL / 2.
     val oneSideReserveUsd = liquidityUsd / 2.0
-    val maxImpact = config.maxPriceImpactPct.coerceIn(0.5, 20.0) / 100.0
-    val impactLimitedUsd = oneSideReserveUsd * maxImpact / (1.0 - maxImpact)
-    // Apply the liquidity-usage cap to the calculated order, not the wallet balance.
-    val usageLimitedUsd = liquidityUsd * (config.liquidityUsageCapPct.coerceIn(0.1, 20.0) / 100.0)
-    val allowedOrderUsd = minOf(impactLimitedUsd, usageLimitedUsd)
-    val allowedOrderSol = allowedOrderUsd / config.solPriceUsd
-    val capped = minOf(requestedSizeSol, allowedOrderSol)
+    val maxImpactPct = config.maxPriceImpactPct.coerceIn(0.5, 20.0)
+    val usageCapUsd = liquidityUsd * (config.liquidityUsageCapPct.coerceIn(0.1, 20.0) / 100.0)
+    val upperBoundSol = minOf(requestedSizeSol, usageCapUsd / config.solPriceUsd)
 
-    // Approximate both entry and similarly-sized exit legs. A live pool quote remains the final authority.
-    val cappedNotionalUsd = capped * config.solPriceUsd
-    val entryImpactPct = (cappedNotionalUsd / (oneSideReserveUsd + cappedNotionalUsd)) * 100.0
+    fun estimatedImpactPct(sizeSol: Double): Double {
+      val notionalUsd = sizeSol * config.solPriceUsd
+      return notionalUsd / (oneSideReserveUsd + notionalUsd) * 100.0
+    }
+
+    // Search the largest candidate entry that stays inside the user's editable Max Impact.
+    // Both entry and similarly-sized exit are checked; under this balanced-pool estimate they match.
+    var low = 0.0
+    var high = upperBoundSol
+    repeat(32) {
+      val mid = (low + high) / 2.0
+      val entryImpact = estimatedImpactPct(mid)
+      val exitImpact = estimatedImpactPct(mid)
+      if (entryImpact <= maxImpactPct && exitImpact <= maxImpactPct) low = mid else high = mid
+    }
+    val capped = low
+    val requestedImpactPct = estimatedImpactPct(requestedSizeSol)
+    val entryImpactPct = estimatedImpactPct(capped)
     val exitImpactPct = entryImpactPct
-    val requestedImpactPct = ((requestedSizeSol * config.solPriceUsd) /
-      (oneSideReserveUsd + requestedSizeSol * config.solPriceUsd)) * 100.0
 
     if (capped + 1e-9 < requestedSizeSol) {
       repository.addLog(
         AgentType.SNIPER, LogLevel.WARN,
-        "LIQUIDITY SIZE REDUCED • requested ${String.format(Locale.US, "%.4f", requestedSizeSol)} SOL • estimated impact ${String.format(Locale.US, "%.2f", requestedImpactPct)}% • allowed ${String.format(Locale.US, "%.4f", capped)} SOL",
+        "ADAPTIVE SIZE REDUCED • requested ${String.format(Locale.US, "%.4f", requestedSizeSol)} SOL • estimated impact ${String.format(Locale.US, "%.2f", requestedImpactPct)}% • allowed ${String.format(Locale.US, "%.4f", capped)} SOL • Max Impact ${String.format(Locale.US, "%.2f", maxImpactPct)}%",
         report.mint
       )
     }
     if (capped >= 0.001) {
       repository.addLog(
         AgentType.SNIPER, LogLevel.INFO,
-        "LIQUIDITY VALIDATION PASS • entry est. ${String.format(Locale.US, "%.2f", entryImpactPct)}% • exit est. ${String.format(Locale.US, "%.2f", exitImpactPct)}% • pool ${formatCompact(liquidityUsd)}",
+        "ADAPTIVE LIQUIDITY PASS • entry est. ${String.format(Locale.US, "%.2f", entryImpactPct)}% • exit est. ${String.format(Locale.US, "%.2f", exitImpactPct)}% • Max Impact ${String.format(Locale.US, "%.2f", maxImpactPct)}% • pool TVL est. ${formatCompact(liquidityUsd)}",
         report.mint
       )
     }
