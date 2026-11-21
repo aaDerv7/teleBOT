@@ -1134,7 +1134,7 @@ class AgentOrchestrator(
         )
         sized = minOf(sized, kelly.recommendedSizeSol)
         repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-          "QUARTER-KELLY • n=${resolvedReturns.size} • full ${String.format(Locale.US, "%.2f", kelly.fullKellyFraction * 100)}% • applied ${String.format(Locale.US, "%.2f", kelly.fractionalKellyFraction * 100)}% • ${config.kellyMode.name} • size cap ${String.format(Locale.US, "%.4f", kelly.recommendedSizeSol)} SOL",
+          "KELLY • n=${resolvedReturns.size} • full ${String.format(Locale.US, "%.2f", kelly.fullKellyFraction * 100)}% • applied ${String.format(Locale.US, "%.2f", kelly.fractionalKellyFraction * 100)}% • ${config.kellyMode.name} • size cap ${String.format(Locale.US, "%.4f", kelly.recommendedSizeSol)} SOL",
           report.mint)
       } else {
         repository.addLog(AgentType.SNIPER, LogLevel.INFO,
