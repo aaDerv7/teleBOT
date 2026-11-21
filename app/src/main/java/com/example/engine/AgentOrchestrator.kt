@@ -765,8 +765,19 @@ class AgentOrchestrator(
     val currentMintExposure = active
       .filter { it.contractAddress.equals(report.mint, ignoreCase = true) }
       .sumOf { it.principalSol }
-    val exposureLimit = config.maxExposurePerMintSol.coerceIn(0.01, 100.0)
+    // The configured value is a hard ceiling. The effective per-mint exposure
+    // is dynamically reduced to the largest pool-supported amount under Max Price Impact.
+    val exposureCeiling = config.maxExposurePerMintSol.coerceIn(0.01, 100.0)
+    val exposureLimit = minOf(
+      exposureCeiling,
+      capEntryByMaxPriceImpact(report, exposureCeiling, config)
+    )
     val remainingMintExposure = (exposureLimit - currentMintExposure).coerceAtLeast(0.0)
+    repository.addLog(
+      AgentType.SNIPER, LogLevel.INFO,
+      "DYNAMIC EXPOSURE • ceiling ${String.format(Locale.US, "%.3f", exposureCeiling)} SOL • pool capacity ${String.format(Locale.US, "%.3f", exposureLimit)} SOL • used ${String.format(Locale.US, "%.3f", currentMintExposure)} SOL • available ${String.format(Locale.US, "%.3f", remainingMintExposure)} SOL",
+      report.mint
+    )
     if (remainingMintExposure < 0.001) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "BUY BLOCKED • " + report.symbol + " max exposure reached (" + String.format(Locale.US, "%.3f", currentMintExposure) + "/" + String.format(Locale.US, "%.3f", exposureLimit) + " SOL)", report.mint)
