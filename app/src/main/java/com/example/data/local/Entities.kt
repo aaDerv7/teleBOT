@@ -122,3 +122,34 @@ data class TradePredictionEntity(
   val outcomeNetReturnPct: Double? = null,
   val resolvedAtMillis: Long? = null
 )
+
+
+@Entity(
+  tableName = "trade_lifecycle_snapshots",
+  indices = [Index(value = ["mint", "mode", "eventType", "timestampMillis"])]
+)
+data class TradeLifecycleSnapshotEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val positionId: Long? = null,
+  val mint: String,
+  val symbol: String,
+  val mode: String,
+  val eventType: String,
+  val timestampMillis: Long = System.currentTimeMillis(),
+  val executionPriceSolPerToken: Double? = null,
+  val tokenAmountDelta: Double? = null,
+  val walletDeltaSol: Double? = null,
+  val networkFeeSol: Double? = null,
+  val netPnlSol: Double? = null,
+  val marketPriceUsd: Double? = null,
+  val marketCapUsd: Double? = null,
+  val liquidityUsd: Double? = null,
+  val momentumPct: Double? = null,
+  val volatilityPct: Double? = null,
+  val liquidityChangePct: Double? = null,
+  val probabilityProfit: Double? = null,
+  val expectedNetReturnPct: Double? = null,
+  val predictionId: String? = null,
+  val transactionSignature: String? = null,
+  val snapshotJson: String
+)
