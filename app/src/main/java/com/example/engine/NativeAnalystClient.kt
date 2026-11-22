@@ -74,7 +74,7 @@ enum class JupiterRequestPriority(val rank: Int) {
 }
 
 /** One global 1-RPS lane. Waiting migrations outrank re-entry and background refreshes. */
-private class JupiterPriorityScheduler {
+private class JupiterPriorityScheduler(private val minIntervalMs: Long = 1_050L) {
   private data class Waiter(
     val priority: JupiterRequestPriority,
     val sequence: Long,
@@ -102,7 +102,7 @@ private class JupiterPriorityScheduler {
     try {
       waiter.ready.await()
       acquired = true
-      val waitMs = (1_050L - (System.currentTimeMillis() - lastRequestAtMs)).coerceAtLeast(0L)
+      val waitMs = (minIntervalMs - (System.currentTimeMillis() - lastRequestAtMs)).coerceAtLeast(0L)
       if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
       lastRequestAtMs = System.currentTimeMillis()
       return block()
@@ -123,7 +123,9 @@ private class JupiterPriorityScheduler {
 class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { null }) {
   private data class CachedMarket(val data: JupiterMarketData, val fetchedAtMs: Long)
 
-  private val jupiterScheduler = JupiterPriorityScheduler()
+  private val jupiterScheduler = JupiterPriorityScheduler(1_050L)
+  // Keyless public lane is isolated from the API-key lane and paced below its 0.5-RPS limit.
+  private val publicJupiterScheduler = JupiterPriorityScheduler(2_050L)
   private val marketSnapshots = ConcurrentHashMap<String, CachedMarket>()
 
   /** Returns a recent Jupiter snapshot without consuming an API request slot. */
@@ -259,4 +261,47 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
     if (market != null) marketSnapshots[mint] = CachedMarket(market, System.currentTimeMillis())
     market
   }
+  /** Keyless Jupiter lane reserved for retrying tokens that are still pending indexing. */
+  suspend fun fetchJupiterMarketPublic(
+    mint: String,
+    fallbackPool: String
+  ): JupiterMarketData? = withContext(Dispatchers.IO) {
+    val market = publicJupiterScheduler.execute(JupiterRequestPriority.BACKGROUND) {
+      val request = Request.Builder()
+        .url("https://api.jup.ag/tokens/v2/search?query=$mint")
+        .header("Accept", "application/json")
+        .build()
+      runCatching {
+        http.newCall(request).execute().use { response ->
+          if (!response.isSuccessful) return@use null
+          val tokens = JSONArray(response.body?.string().orEmpty())
+          var token: JSONObject? = null
+          for (i in 0 until tokens.length()) {
+            val item = tokens.optJSONObject(i) ?: continue
+            if (item.optString("id").equals(mint, true)) {
+              token = item
+              break
+            }
+          }
+          val data = token ?: return@use null
+          val liquidity = data.optDouble("liquidity", 0.0).coerceAtLeast(0.0)
+          val marketCap = data.optDouble("mcap", data.optDouble("fdv", 0.0)).coerceAtLeast(0.0)
+          if (liquidity <= 0.0 || marketCap <= 0.0) return@use null
+          JupiterMarketData(
+            symbol = data.optString("symbol"),
+            tokenName = data.optString("name").takeIf { it.isNotBlank() },
+            imageUrl = data.optString("icon").takeIf { it.startsWith("https://") || it.startsWith("http://") },
+            liquidityUsd = liquidity,
+            marketCapUsd = marketCap,
+            priceUsd = data.optDouble("usdPrice", Double.NaN).takeIf { it.isFinite() },
+            pool = fallbackPool.ifBlank { "Unknown" }
+          )
+        }
+      }.getOrNull()
+    }
+    if (market != null) marketSnapshots[mint] = CachedMarket(market, System.currentTimeMillis())
+    market
+  }
+
+
 }
