@@ -73,7 +73,7 @@ enum class JupiterRequestPriority(val rank: Int) {
   BACKGROUND(2)
 }
 
-/** One global 1-RPS lane. Waiting migrations outrank re-entry and background refreshes. */
+/** A serialized, priority-aware Jupiter request lane with a configurable minimum interval. */
 private class JupiterPriorityScheduler(private val minIntervalMs: Long = 1_050L) {
   private data class Waiter(
     val priority: JupiterRequestPriority,
