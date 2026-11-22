@@ -1519,10 +1519,11 @@ class AgentOrchestrator(
       tickAgeMs in 0..REENTRY_MARKET_SNAPSHOT_TTL_MS &&
       latestTick.marketCapUsd > 0.0 && latestTick.liquidityUsd > 0.0
 
-    val currentMarketCapUsd = sellAnchor.marketCapUsd?.takeIf { it > 0.0 }
-      ?: latestTick?.marketCapUsd?.takeIf { it > 0.0 }
-    val currentLiquidityUsd = sellAnchor.liquidityUsd?.takeIf { it > 0.0 }
-      ?: latestTick?.liquidityUsd?.takeIf { it > 0.0 }
+    // Current market must prefer a fresh post-SELL tick; SELL snapshot is only the historical anchor.
+    val currentMarketCapUsd = if (hasFreshLedgerTick) latestTick?.marketCapUsd?.takeIf { it > 0.0 }
+      else sellAnchor.marketCapUsd?.takeIf { it > 0.0 } ?: latestTick?.marketCapUsd?.takeIf { it > 0.0 }
+    val currentLiquidityUsd = if (hasFreshLedgerTick) latestTick?.liquidityUsd?.takeIf { it > 0.0 }
+      else sellAnchor.liquidityUsd?.takeIf { it > 0.0 } ?: latestTick?.liquidityUsd?.takeIf { it > 0.0 }
     if (currentMarketCapUsd == null || currentLiquidityUsd == null) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "RE-ENTRY BLOCKED • ${position.symbol} • SELL snapshot lacks market cap/liquidity reference",
@@ -1554,6 +1555,18 @@ class AgentOrchestrator(
     val liquidityChangeInput = if (hasFreshLedgerTick) features.liquidityChangePct
       else sellAnchor.liquidityChangePct ?: features.liquidityChangePct
     val closedHistory = repository.getClosedPositionsOnce(position.isPaper)
+    val lifecycleHistory = repository.getLifecycleHistory(position.contractAddress, mode, 200)
+    val lifecycleBuys = lifecycleHistory.filter { it.eventType == "BUY" && it.positionId != null }
+      .associateBy { it.positionId }
+    val lifecyclePairs = lifecycleHistory.filter { it.eventType == "SELL" && it.positionId != null }
+      .mapNotNull { sell ->
+        val buy = lifecycleBuys[sell.positionId] ?: return@mapNotNull null
+        val pnl = sell.netPnlSol
+        if (pnl == null || !pnl.isFinite()) return@mapNotNull null
+        Triple(buy, sell, pnl)
+      }
+    val lifecycleWins = lifecyclePairs.count { it.third > 0.0 }
+    val lifecycleLosses = lifecyclePairs.count { it.third < 0.0 }
     val returns = closedHistory.map { it.pnlPct }.filter { it.isFinite() }
     val wins = returns.filter { it > 0.0 }
     val losses = returns.filter { it < 0.0 }
@@ -1590,8 +1603,18 @@ class AgentOrchestrator(
       confidence = probability.confidence,
       expectedNetReturnPct = probability.expectedNetReturnPct
     ))
+    val groupedClosed = closedHistory.groupBy { it.contractAddress }
+    val firstEntryPnl = groupedClosed.values.mapNotNull { rows ->
+      rows.minByOrNull { it.openedAtMillis }?.pnlSol
+    }
+    val reentryPnl = groupedClosed.values.flatMap { rows ->
+      rows.sortedBy { it.openedAtMillis }.drop(1).map { it.pnlSol }
+    }
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-      "RE-ENTRY QUANT ${position.symbol} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • ledger MC ${formatCompact(currentMarketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", momentumInput)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • source ${if (hasFreshLedgerTick) "fresh ledger tick" else "last SELL snapshot"}",
+      "RE-ENTRY HISTORY • lifecycle pairs ${lifecyclePairs.size} • snapshot W/L ${lifecycleWins}/${lifecycleLosses} • first-entry net ${String.format(Locale.US, "%.4f", firstEntryPnl.sum())} SOL • re-entry net ${String.format(Locale.US, "%.4f", reentryPnl.sum())} SOL",
+      position.contractAddress)
+    repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+      "RE-ENTRY QUANT ${position.symbol} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • current MC ${formatCompact(currentMarketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", momentumInput)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • snapshot pairs ${lifecyclePairs.size} • source ${if (hasFreshLedgerTick) "fresh ledger tick" else "last SELL snapshot"}",
       position.contractAddress)
 
     val report = AnalystAuditRecord(
