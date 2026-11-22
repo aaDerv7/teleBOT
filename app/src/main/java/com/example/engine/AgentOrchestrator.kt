@@ -394,7 +394,7 @@ class AgentOrchestrator(
     }
 
     val market = runCatching {
-      nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool, JupiterRequestPriority.BACKGROUND)
+      nativeAnalyst.fetchJupiterMarketPublic(candidate.contractAddress, candidate.pool)
     }.getOrNull()
     if (market != null) {
       val verificationAgeMs = pending.verificationSnapshotCheckedAtMs?.let {
