@@ -285,6 +285,7 @@ fun SettingsScreen(
             )
           }
           TerminalNumberField(label = "Wallet Reserve (SOL)", value = walletReserveSol, onValueChange = { walletReserveSol = it }, modifier = Modifier.fillMaxWidth())
+          Text("Reserve is a fixed SOL amount, not a percentage. For a 20% reserve target, enter 20% of the wallet balance converted to SOL; the engine will keep this amount unavailable for entries.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(
             label = "Risk / Trade (%)",
             value = riskPerTradePct,
