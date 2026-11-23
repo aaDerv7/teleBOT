@@ -286,7 +286,7 @@ class AgentOrchestrator(
     repository.addLog(
       AgentType.SCOUT,
       LogLevel.INFO,
-      "PumpPortal MIGRATION • ${signal.symbol} • ${signal.pool}" +
+      "SCOUT NEW MIGRATED COIN • ${signal.symbol} • ${signal.pool}" +
         if (migration.signature.isNotBlank()) " • tx ${migration.signature.take(8)}..." else "",
       signal.contractAddress
     )
