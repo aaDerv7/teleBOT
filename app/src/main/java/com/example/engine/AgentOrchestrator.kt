@@ -69,7 +69,7 @@ class AgentOrchestrator(
   private val repository: TradingRepository,
   private val preferences: SettingsPreferencesRepository,
   private val pumpPortal: PumpPortalWebSocketClient,
-  private val helius: HeliusGlobalDataClient
+  private val dexScreener: DexScreenerDiscoveryClient
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 15_000L
@@ -139,7 +139,7 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.SCOUT,
         LogLevel.INFO,
-        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal Migration"
+        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal → DexScreener fallback"
       )
     }
 
@@ -166,33 +166,33 @@ class AgentOrchestrator(
         handlePumpPortalMigration(migration, _currentConfig.value)
       }
     }
-    val heliusJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-      helius.newPairs.collect { migration ->
+    val dexScreenerJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      dexScreener.newPairs.collect { migration ->
         val primaryState = pumpPortal.connectionStatus.value.state
         if (!primaryState.startsWith("CONNECTED")) {
           handlePumpPortalMigration(migration, _currentConfig.value)
           repository.addLog(
             AgentType.SCOUT, LogLevel.WARN,
-            "HELIUS FALLBACK • PumpPortal $primaryState • on-chain migration forwarded",
+            "DEXSCREENER FALLBACK • PumpPortal $primaryState • newly indexed PumpSwap pair forwarded",
             migration.mint
           )
         }
       }
     }
-    val heliusDiagnosticsJob = scope.launch {
+    val dexScreenerDiagnosticsJob = scope.launch {
       var lastState = ""
-      helius.status.collect { state ->
+      dexScreener.status.collect { state ->
         if (state != lastState) {
           lastState = state
           repository.addLog(
             AgentType.SCOUT,
-            if (state.contains("ERROR") || state.contains("FAILED") || state.contains("MISSING")) LogLevel.WARN else LogLevel.INFO,
-            "Helius Global Data: $state"
+            if (state.contains("ERROR") || state.contains("FAILED")) LogLevel.WARN else LogLevel.INFO,
+            "DexScreener Discovery: $state"
           )
         }
       }
     }
-    helius.start(walletStore.heliusApiKey())
+    dexScreener.start()
     pumpPortal.start()
 
     // One scheduler owns token-discovery Jupiter calls. New migrations always win;
@@ -238,18 +238,14 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, heliusDiagnosticsJob, pumpPortalJob, heliusJob, riskPollJob, analystDispatcherJob)
-  }
-
-  fun refreshHeliusProvider() {
-    if (_status.value.isRunning) helius.start(walletStore.heliusApiKey())
+    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, dexScreenerDiagnosticsJob, pumpPortalJob, dexScreenerJob, riskPollJob, analystDispatcherJob)
   }
 
   fun stop() {
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
     pumpPortal.stop()
-    helius.stop()
+    dexScreener.stop()
     _status.value = OrchestratorStatus(isRunning = false)
     scope.launch {
       repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Orchestrator paused")
