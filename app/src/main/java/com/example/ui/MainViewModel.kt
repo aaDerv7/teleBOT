@@ -56,7 +56,9 @@ data class WalletUiState(
   val withdrawalKeySaved: Boolean = false,
   val withdrawalBusy: Boolean = false,
   val withdrawalSignature: String = "",
-  val withdrawalError: String = ""
+  val withdrawalError: String = "",
+  val withdrawalFeeSol: Double? = null,
+  val withdrawalMaxSendableSol: Double? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -124,7 +126,13 @@ class MainViewModel(
   fun verifyWithdrawalPrivateKey(privateKey: String) {
     viewModelScope.launch {
       val verified = withdrawalService.verifyAndStorePrivateKey(privateKey)
-      _walletUiState.value = _walletUiState.value.copy(withdrawalKeySaved = verified, withdrawalError = if (verified) "" else "Private key tidak cocok dengan public address trading wallet.")
+      val quote = if (verified) withdrawalService.quote() else null
+      _walletUiState.value = _walletUiState.value.copy(
+        withdrawalKeySaved = verified,
+        withdrawalError = if (verified) "" else "Private key tidak cocok dengan public address trading wallet.",
+        withdrawalFeeSol = quote?.networkFeeSol?.toDouble(),
+        withdrawalMaxSendableSol = quote?.maxSendableSol?.toDouble()
+      )
       repository.addLog(AgentType.SYSTEM, if (verified) LogLevel.INFO else LogLevel.WARN,
         if (verified) "Withdrawal signing key verified against trading wallet" else "Withdrawal signing key verification failed")
     }
@@ -157,7 +165,11 @@ class MainViewModel(
 
   fun disconnectLightningWallet() {
     lightningWalletStore.clear()
-    _walletUiState.value = _walletUiState.value.copy(publicAddress = "", apiKeySaved = false, balanceSol = null, isRefreshing = false)
+    _walletUiState.value = _walletUiState.value.copy(
+      publicAddress = "", apiKeySaved = false, balanceSol = null, isRefreshing = false,
+      withdrawalKeySaved = false, withdrawalBusy = false, withdrawalSignature = "",
+      withdrawalError = "", withdrawalFeeSol = null, withdrawalMaxSendableSol = null
+    )
   }
 
 
