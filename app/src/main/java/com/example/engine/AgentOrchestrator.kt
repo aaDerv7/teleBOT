@@ -1022,46 +1022,29 @@ class AgentOrchestrator(
   ): Double {
     val liquidityUsd = report.liquidityUsd ?: return 0.0
     if (liquidityUsd <= 0.0 || config.solPriceUsd <= 0.0 || requestedSizeSol <= 0.0) return 0.0
-
-    // Jupiter liquidity is a TVL estimate, not a direct executable-reserve quote.
-    // Use it only to estimate pool depth; the user's Max Price Impact is the single
-    // editable execution constraint. Liquidity capacity is derived dynamically from it.
-    val oneSideReserveUsd = liquidityUsd / 2.0
+    val capped = minOf(
+      requestedSizeSol,
+      UnifiedRiskExecutionEngine.dynamicExposureCap(
+        hardCeilingSol = requestedSizeSol,
+        liquidityUsd = liquidityUsd,
+        solPriceUsd = config.solPriceUsd,
+        maxPriceImpactPct = config.maxPriceImpactPct
+      )
+    )
     val maxImpactPct = config.maxPriceImpactPct.coerceIn(0.5, 20.0)
-
-    fun estimatedImpactPct(sizeSol: Double): Double {
+    val oneSideReserveUsd = liquidityUsd / 2.0
+    fun impact(sizeSol: Double): Double {
       val notionalUsd = sizeSol * config.solPriceUsd
       return notionalUsd / (oneSideReserveUsd + notionalUsd) * 100.0
     }
-
-    // Find the largest requested size whose estimated entry and exit impacts both
-    // remain under Max Price Impact. No separate fixed liquidity-usage percentage.
-    var low = 0.0
-    var high = requestedSizeSol
-    repeat(40) {
-      val mid = (low + high) / 2.0
-      val entryImpact = estimatedImpactPct(mid)
-      val exitImpact = estimatedImpactPct(mid)
-      if (entryImpact <= maxImpactPct && exitImpact <= maxImpactPct) low = mid else high = mid
-    }
-    val capped = low
-    val requestedImpactPct = estimatedImpactPct(requestedSizeSol)
-    val entryImpactPct = estimatedImpactPct(capped)
-    val exitImpactPct = entryImpactPct
-
     if (capped + 1e-9 < requestedSizeSol) {
-      repository.addLog(
-        AgentType.SNIPER, LogLevel.WARN,
-        "ADAPTIVE SIZE REDUCED • requested ${String.format(Locale.US, "%.4f", requestedSizeSol)} SOL • estimated impact ${String.format(Locale.US, "%.2f", requestedImpactPct)}% • allowed ${String.format(Locale.US, "%.4f", capped)} SOL • Max Impact ${String.format(Locale.US, "%.2f", maxImpactPct)}%",
-        report.mint
-      )
-    }
-    if (capped >= 0.001) {
-      repository.addLog(
-        AgentType.SNIPER, LogLevel.INFO,
-        "DYNAMIC IMPACT SIZING PASS • entry est. ${String.format(Locale.US, "%.2f", entryImpactPct)}% • exit est. ${String.format(Locale.US, "%.2f", exitImpactPct)}% • Max Impact ${String.format(Locale.US, "%.2f", maxImpactPct)}% • dynamic liquidity bound from pool depth • TVL est. ${formatCompact(liquidityUsd)}",
-        report.mint
-      )
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "DYNAMIC EXPOSURE REDUCED • requested ${String.format(Locale.US, "%.4f", requestedSizeSol)} SOL • allowed ${String.format(Locale.US, "%.4f", capped)} SOL • estimated impact ${String.format(Locale.US, "%.2f", impact(capped))}% • ceiling ${String.format(Locale.US, "%.2f", maxImpactPct)}%",
+        report.mint)
+    } else if (capped >= 0.001) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "DYNAMIC EXPOSURE PASS • ${String.format(Locale.US, "%.4f", capped)} SOL • estimated entry/exit impact ${String.format(Locale.US, "%.2f", impact(capped))}% • pool TVL estimate $ ${formatCompact(liquidityUsd)}",
+        report.mint)
     }
     return capped
   }
