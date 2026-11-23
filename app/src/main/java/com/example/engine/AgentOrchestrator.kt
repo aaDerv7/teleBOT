@@ -1107,11 +1107,28 @@ class AgentOrchestrator(
       return null
     }
     if (config.autoSizingEnabled) {
-      val riskBudgetSol = walletBalanceSol * (config.riskPerTradePct / 100.0)
-      val stopFraction = (config.stopLossPct / 100.0).coerceIn(0.01, 1.0)
-      // Risk budget controls price-movement exposure. Fees are checked after sizing.
-      val riskLimited = riskBudgetSol / stopFraction
+      val adaptiveRisk = UnifiedRiskExecutionEngine.adaptiveRisk(
+        spendableSol = spendableSol,
+        walletBalanceSol = walletBalanceSol,
+        riskPerTradePct = config.riskPerTradePct,
+        stopLossPct = config.stopLossPct,
+        volatilityPct = report.volatilityPct ?: 0.0,
+        liquidityChangePct = report.liquidityChangePct ?: 0.0,
+        probabilityProfit = report.probabilityProfit
+      )
+      // Risk budget is based on spendable funds AFTER reserve and pending reservations.
+      // Adaptive allocation only reduces the configured user risk; it never increases it.
+      val riskBudgetSol = adaptiveRisk.riskBudgetSol
+      val riskLimited = adaptiveRisk.riskSizedSol
       var sized = minOf(config.maxTradeSizeSol, riskLimited, spendableSol)
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "ADAPTIVE RISK • base ${String.format(Locale.US, "%.2f", config.riskPerTradePct)}% • multiplier ${String.format(Locale.US, "%.2f", adaptiveRisk.multiplier)} • budget ${String.format(Locale.US, "%.6f", riskBudgetSol)} SOL • size ${String.format(Locale.US, "%.4f", sized)} SOL",
+        report.mint)
+      if (!isLive) {
+        repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+          "SHADOW SIZING • legacy ${String.format(Locale.US, "%.4f", adaptiveRisk.legacyShadowSizeSol)} SOL • adaptive ${String.format(Locale.US, "%.4f", sized)} SOL • active=ADAPTIVE",
+          report.mint)
+      }
       val closedForKelly = repository.getClosedPositionsOnce(isPaper = !isLive)
       val resolvedReturns = closedForKelly.map { it.pnlPct }.filter { it.isFinite() }
       val winsForKelly = resolvedReturns.filter { it > 0.0 }
@@ -1121,7 +1138,7 @@ class AgentOrchestrator(
           probabilityProfit = report.probabilityProfit ?: 0.5,
           averageWinPct = winsForKelly.average(),
           averageLossPct = lossesForKelly.map { kotlin.math.abs(it) }.average(),
-          walletBalanceSol = walletBalanceSol,
+          walletBalanceSol = spendableSol,
           riskPerTradePct = config.riskPerTradePct,
           stopLossPct = config.stopLossPct,
           maxTradeSizeSol = config.maxTradeSizeSol,
@@ -1142,13 +1159,8 @@ class AgentOrchestrator(
           "AUTO SIZE BLOCKED • risk/wallet limits produce entry below 0.001 SOL", report.mint)
         return null
       }
-      val impactCapped = capEntryByMaxPriceImpact(report, sized, config)
-      if (impactCapped < 0.001) {
-        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "AUTO SIZE BLOCKED • price-impact limit leaves entry below 0.001 SOL", report.mint)
-        return null
-      }
-      return impactCapped
+      // Liquidity and per-coin exposure are applied once by the unified exposure ceiling.
+      return sized
     }
     if (config.tradeSizeSol > spendableSol) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -1156,13 +1168,8 @@ class AgentOrchestrator(
         report.mint)
       return null
     }
-    val impactCapped = capEntryByMaxPriceImpact(report, config.tradeSizeSol, config)
-    if (impactCapped < 0.001) {
-      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "MANUAL BUY BLOCKED • liquidity/price-impact limit leaves entry below 0.001 SOL", report.mint)
-      return null
-    }
-    return impactCapped
+    // The same dynamic liquidity/exposure cap is applied once by triggerSniperLocked.
+    return config.tradeSizeSol
   }
 
   private suspend fun executeLiveSell(position: PositionEntity, sellPercent: Int, reason: String, config: AgentConfig) {
@@ -1175,7 +1182,7 @@ class AgentOrchestrator(
         return
       }
       val percent = sellPercent.coerceIn(1, 100)
-      val urgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true)) 1.0 else 0.65
+      val urgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
       val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
       val executionQuote = AdaptiveExecutionPolicy.quote(
         config.slippagePct, config.priorityFeeSol, position.principalSol * percent / 100.0,
@@ -1320,7 +1327,7 @@ class AgentOrchestrator(
             "MARKET REGIME ${position.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • volatility ${String.format(Locale.US, "%.2f", features.volatilityPct)}% • liquidity ${String.format(Locale.US, "%.1f", features.liquidityChangePct)}%",
             position.contractAddress)
         }
-        evaluateRiskOnMarketUpdate(position, market.marketCapUsd, config)
+        evaluateRiskOnMarketUpdate(position, market.marketCapUsd, market.liquidityUsd, config)
       }
       delay(250L)
     }
@@ -1329,6 +1336,7 @@ class AgentOrchestrator(
   private suspend fun evaluateRiskOnMarketUpdate(
     position: PositionEntity,
     marketCapUsd: Double,
+    liquidityUsd: Double,
     config: AgentConfig
   ) {
     val updated = repository.updatePositionMarketCap(
@@ -1351,7 +1359,15 @@ class AgentOrchestrator(
       ((updated.peakMarketCapUsd - updated.currentMarketCapUsd) / updated.peakMarketCapUsd) * 100.0
     } else 0.0
 
+    val liquidityHistory = repository.getMarketTicks(updated.contractAddress, 8).map { it.liquidityUsd }
+    val liquidityAssessment = LiquidityAwareExitEngine.assess(liquidityHistory, liquidityUsd)
+    if (liquidityAssessment.collapsed) {
+      repository.addLog(AgentType.RISK, LogLevel.WARN,
+        "LIQUIDITY COLLAPSE • ${updated.symbol} • drop ${String.format(Locale.US, "%.1f", liquidityAssessment.dropPct)}% • liquidity ${formatCompact(liquidityUsd)} • emergency full exit requested",
+        updated.contractAddress)
+    }
     val triggerReason: String? = when {
+      liquidityAssessment.collapsed -> "LIQUIDITY_COLLAPSE"
       updated.pnlPct >= config.takeProfitPct -> "TP"
       updated.pnlPct <= -config.stopLossPct -> "SL"
       updated.peakMarketCapUsd > updated.entryMarketCapUsd &&
@@ -1367,13 +1383,14 @@ class AgentOrchestrator(
         updated.contractAddress
       )
       if (!updated.isPaper) {
-        executeLiveSell(updated, config.sellPercentagePerSignal.toInt().coerceIn(10, 100), triggerReason, config)
+        val sellPercent = if (triggerReason == "LIQUIDITY_COLLAPSE") 100 else config.sellPercentagePerSignal.toInt().coerceIn(10, 100)
+        executeLiveSell(updated, sellPercent, triggerReason, config)
       } else {
         processClosedPosition(
           position = updated,
           exitPnlPct = updated.pnlPct,
-          exitPnlSol = updated.pnlSol * (config.sellPercentagePerSignal / 100.0),
-          sellFraction = config.sellPercentagePerSignal / 100.0,
+          exitPnlSol = updated.pnlSol * (if (triggerReason == "LIQUIDITY_COLLAPSE") 1.0 else config.sellPercentagePerSignal / 100.0),
+          sellFraction = if (triggerReason == "LIQUIDITY_COLLAPSE") 1.0 else config.sellPercentagePerSignal / 100.0,
           reason = triggerReason,
           config = config
         )
@@ -1392,7 +1409,7 @@ class AgentOrchestrator(
     // Paper settlement is calculated once and reused by both the position ledger
     // and execution event, so the SELL fee cannot diverge or be deducted twice.
     val fractionForPolicy = sellFraction.coerceIn(0.05, 1.0)
-    val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true)) 1.0 else 0.65
+    val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
     val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
     val executionQuote = AdaptiveExecutionPolicy.quote(
       config.slippagePct, config.priorityFeeSol, position.principalSol * fractionForPolicy,
