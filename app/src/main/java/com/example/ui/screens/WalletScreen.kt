@@ -319,7 +319,7 @@ fun WalletScreen(
             amountValue.scale().coerceAtLeast(0) > 9 -> feedback("Maksimal 9 angka desimal SOL")
             else -> confirmWithdrawal = true
           }
-        }, enabled = !withdrawalBusy, modifier = Modifier.fillMaxWidth()) {
+        }, enabled = !withdrawalBusy && withdrawalSignature.isBlank(), modifier = Modifier.fillMaxWidth()) {
           if (withdrawalBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
           else Text("Review & withdraw SOL")
         }
