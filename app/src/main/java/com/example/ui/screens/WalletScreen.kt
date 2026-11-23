@@ -30,9 +30,16 @@ fun WalletScreen(
   balanceSol: Double?,
   refreshing: Boolean,
   recipientAddress: String,
+  solPriceUsd: Double,
+  withdrawalKeySaved: Boolean,
+  withdrawalBusy: Boolean,
+  withdrawalSignature: String,
+  withdrawalError: String,
   canChangeWallet: Boolean,
   onSave: (String, String) -> Unit,
   onSaveRecipient: (String) -> Unit,
+  onVerifyWithdrawalKey: (String) -> Unit,
+  onWithdraw: (String) -> Unit,
   onRefresh: () -> Unit,
   onDisconnect: () -> Unit,
   feedback: (String) -> Unit
@@ -42,6 +49,9 @@ fun WalletScreen(
   var recipientInput by remember(recipientAddress) { mutableStateOf(recipientAddress) }
   var editingRecipient by remember(recipientAddress) { mutableStateOf(recipientAddress.isBlank()) }
   var showChangeDialog by remember { mutableStateOf(false) }
+  var withdrawalKeyInput by remember { mutableStateOf("") }
+  var withdrawalAmount by remember { mutableStateOf("") }
+  var confirmWithdrawal by remember { mutableStateOf(false) }
   val clipboard = LocalClipboardManager.current
   val uri = LocalUriHandler.current
   val walletConnected = apiKeySaved && address.isNotBlank()
@@ -256,10 +266,88 @@ fun WalletScreen(
       }
     }
 
+
+    WalletSection(
+      title = "MANUAL SOL WITHDRAWAL",
+      subtitle = "Kirim SOL dari trading wallet ke alamat penerima yang sudah dikunci. Tidak ada penarikan otomatis."
+    ) {
+      if (!walletConnected) {
+        Text("Hubungkan trading wallet terlebih dahulu.", color = colors.onSurfaceVariant)
+      } else if (!withdrawalKeySaved) {
+        Text("Masukkan private key Lightning wallet yang public address-nya sama dengan wallet trading. Kunci diverifikasi lalu disimpan terenkripsi.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        OutlinedTextField(
+          value = withdrawalKeyInput,
+          onValueChange = { withdrawalKeyInput = it },
+          modifier = Modifier.fillMaxWidth(),
+          label = { Text("Lightning wallet private key (Base58)") },
+          singleLine = true,
+          visualTransformation = PasswordVisualTransformation(),
+          shape = RoundedCornerShape(12.dp)
+        )
+        Button(onClick = {
+          if (withdrawalKeyInput.isBlank()) feedback("Masukkan private key Lightning wallet")
+          else {
+            onVerifyWithdrawalKey(withdrawalKeyInput.trim())
+            withdrawalKeyInput = ""
+            feedback("Memverifikasi private key terhadap public address...")
+          }
+        }, modifier = Modifier.fillMaxWidth()) { Text("Verify & encrypt signing key") }
+      } else {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Icon(Icons.Outlined.Lock, contentDescription = null, tint = colors.primary)
+          Text("Signing key verified & encrypted", color = colors.primary, fontWeight = FontWeight.SemiBold)
+        }
+        OutlinedTextField(
+          value = withdrawalAmount,
+          onValueChange = { if (it.matches(Regex("^\\d{0,9}(\\.\\d{0,9})?$"))) withdrawalAmount = it },
+          modifier = Modifier.fillMaxWidth(),
+          label = { Text("Withdrawal amount (SOL)") },
+          placeholder = { Text("0.50") },
+          singleLine = true,
+          shape = RoundedCornerShape(12.dp)
+        )
+        val amountValue = withdrawalAmount.toBigDecimalOrNull()
+        val usdValue = amountValue?.multiply(solPriceUsd.toBigDecimal())
+        Text(usdValue?.let { String.format(Locale.US, "≈ $%.2f USD", it.toDouble()) } ?: "USD estimate will appear here",
+          style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        Text("Network fee diambil dari estimasi Solana RPC saat transaksi disiapkan. Fee dibayar terpisah dari nominal penerima.",
+          style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Button(onClick = {
+          when {
+            recipientAddress.isBlank() -> feedback("Simpan alamat penerima terlebih dahulu")
+            amountValue == null || amountValue <= java.math.BigDecimal.ZERO -> feedback("Masukkan nominal SOL yang valid")
+            amountValue.scale().coerceAtLeast(0) > 9 -> feedback("Maksimal 9 angka desimal SOL")
+            else -> confirmWithdrawal = true
+          }
+        }, enabled = !withdrawalBusy, modifier = Modifier.fillMaxWidth()) {
+          if (withdrawalBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+          else Text("Review & withdraw SOL")
+        }
+        if (withdrawalError.isNotBlank()) Text(withdrawalError, color = colors.error, style = MaterialTheme.typography.bodySmall)
+        if (withdrawalSignature.isNotBlank()) {
+          Text("Transaction signature", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+          Text(withdrawalSignature, style = MaterialTheme.typography.bodySmall)
+          OutlinedButton(onClick = { clipboard.setText(AnnotatedString(withdrawalSignature)); feedback("Transaction signature copied") },
+            modifier = Modifier.fillMaxWidth()) { Text("Copy transaction signature") }
+        }
+      }
+    }
+
     Text(
-      "Keamanan: jangan pernah memasukkan seed phrase atau private key Phantom ke teleBOT. API key PumpPortal juga jangan dibagikan.",
+      "Private key dimasukkan hanya langsung di aplikasi, bukan lewat chat. Pastikan alamat exchange mendukung SOL via Solana dan tidak memerlukan memo/tag tambahan.",
       style = MaterialTheme.typography.bodySmall,
       color = colors.onSurfaceVariant
+    )
+  }
+
+
+  if (confirmWithdrawal) {
+    AlertDialog(
+      onDismissRequest = { confirmWithdrawal = false },
+      title = { Text("Confirm SOL withdrawal") },
+      text = { Text("Kirim " + withdrawalAmount + " SOL (≈ $" + String.format(Locale.US, "%.2f", (withdrawalAmount.toDoubleOrNull() ?: 0.0) * solPriceUsd) + ") ke:\\n" + recipientAddress + "\\n\\nTransaksi akan ditandatangani wallet trading dan dikirim ke Solana mainnet. Pastikan alamat benar.") },
+      confirmButton = { TextButton(onClick = { confirmWithdrawal = false; onWithdraw(withdrawalAmount) }) { Text("Send SOL") } },
+      dismissButton = { TextButton(onClick = { confirmWithdrawal = false }) { Text("Cancel") } }
     )
   }
 
