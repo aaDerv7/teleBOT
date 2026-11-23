@@ -35,6 +35,8 @@ fun WalletScreen(
   withdrawalBusy: Boolean,
   withdrawalSignature: String,
   withdrawalError: String,
+  withdrawalFeeSol: Double?,
+  withdrawalMaxSendableSol: Double?,
   canChangeWallet: Boolean,
   onSave: (String, String) -> Unit,
   onSaveRecipient: (String) -> Unit,
@@ -310,8 +312,17 @@ fun WalletScreen(
         val usdValue = amountValue?.multiply(solPriceUsd.toBigDecimal())
         Text(usdValue?.let { String.format(Locale.US, "≈ $%.2f USD", it.toDouble()) } ?: "USD estimate will appear here",
           style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-        Text("Network fee diambil dari estimasi Solana RPC saat transaksi disiapkan. Fee dibayar terpisah dari nominal penerima.",
-          style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Text(
+          withdrawalFeeSol?.let { "Estimated network fee: " + String.format(Locale.US, "%.9f SOL", it) + " (≈ $" + String.format(Locale.US, "%.4f", it * solPriceUsd) + ")" }
+            ?: "Network fee akan diambil dari Solana RPC saat transaksi disiapkan.",
+          style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
+        )
+        val totalDebit = amountValue?.let { it.toDouble() + (withdrawalFeeSol ?: 0.0) }
+        if (totalDebit != null) {
+          Text("Wallet debit estimate: " + String.format(Locale.US, "%.9f SOL", totalDebit) +
+            (withdrawalMaxSendableSol?.let { " • Max sendable: " + String.format(Locale.US, "%.6f SOL", it) } ?: ""),
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
         Button(onClick = {
           when {
             recipientAddress.isBlank() -> feedback("Simpan alamat penerima terlebih dahulu")
@@ -345,7 +356,7 @@ fun WalletScreen(
     AlertDialog(
       onDismissRequest = { confirmWithdrawal = false },
       title = { Text("Confirm SOL withdrawal") },
-      text = { Text("Kirim " + withdrawalAmount + " SOL (≈ $" + String.format(Locale.US, "%.2f", (withdrawalAmount.toDoubleOrNull() ?: 0.0) * solPriceUsd) + ") ke:\\n" + recipientAddress + "\\n\\nTransaksi akan ditandatangani wallet trading dan dikirim ke Solana mainnet. Pastikan alamat benar.") },
+      text = { Text("Penerima akan mendapat " + withdrawalAmount + " SOL (≈ $" + String.format(Locale.US, "%.2f", (withdrawalAmount.toDoubleOrNull() ?: 0.0) * solPriceUsd) + "). Estimasi fee jaringan: " + (withdrawalFeeSol?.let { String.format(Locale.US, "%.9f SOL", it) } ?: "dihitung sebelum kirim") + ". Total debit wallet: " + String.format(Locale.US, "%.9f SOL", (withdrawalAmount.toDoubleOrNull() ?: 0.0) + (withdrawalFeeSol ?: 0.0)) + ".\\n\\nTujuan:\\n" + recipientAddress + "\\n\\nTransaksi dikirim ke Solana mainnet. Pastikan alamat benar.") },
       confirmButton = { TextButton(onClick = { confirmWithdrawal = false; onWithdraw(withdrawalAmount) }) { Text("Send SOL") } },
       dismissButton = { TextButton(onClick = { confirmWithdrawal = false }) { Text("Cancel") } }
     )
