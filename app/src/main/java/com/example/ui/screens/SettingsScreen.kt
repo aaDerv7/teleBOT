@@ -541,25 +541,6 @@ fun SettingsScreen(
         }
       }
 
-      item {
-        AgentConfigSection(title = "DEXSCREENER • NEW MIGRATED COIN FALLBACK", accentColor = ScoutTint) {
-          Text(
-            text = "Active automatically when PumpPortal discovery is disconnected • no API key required",
-            color = ProfitGreen,
-            style = MaterialTheme.typography.bodySmall
-          )
-          Text(
-            text = "DexScreener polling checks newly indexed Solana token profiles and boosted tokens, then verifies whether a recent PumpSwap pair exists. This is an indexed-pair fallback, not a complete real-time migration feed; some coins may appear late or be missed.",
-            color = TextSecondary,
-            style = MaterialTheme.typography.bodySmall
-          )
-          Text(
-            text = "PumpPortal remains the primary discovery source and the only trade execution provider. Every fallback candidate still passes the existing Analyst checks.",
-            color = TextSecondary,
-            style = MaterialTheme.typography.bodySmall
-          )
-        }
-      }
 
       item { Spacer(modifier = Modifier.height(8.dp)) }
     }
