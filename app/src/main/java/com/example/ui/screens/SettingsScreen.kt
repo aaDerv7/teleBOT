@@ -72,6 +72,8 @@ fun SettingsScreen(
   onShowFeedback: (String) -> Unit,
   jupiterApiKeySaved: Boolean,
   onSaveJupiterApiKey: (String) -> Unit,
+  heliusApiKeySaved: Boolean,
+  onSaveHeliusApiKey: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
   // Local form states synchronized when DataStore updates
@@ -116,6 +118,7 @@ fun SettingsScreen(
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
   var jupiterApiKeyInput by remember { mutableStateOf("") }
+  var heliusApiKeyInput by remember { mutableStateOf("") }
 
   LaunchedEffect(config) {
     fullAutoMode = config.fullAutoModeEnabled
@@ -535,6 +538,47 @@ fun SettingsScreen(
           ) { Text("Save Jupiter API Key") }
           Text(
             text = "The key is encrypted with Android Keystore and sent only in the x-api-key request header. Do not share it or commit it to GitHub.",
+            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
+        }
+      }
+
+      item {
+        AgentConfigSection(title = "HELIUS • GLOBAL ON-CHAIN DATA FALLBACK", accentColor = ScoutTint) {
+          Text(
+            text = if (heliusApiKeySaved) "Helius API key saved securely • fallback provider enabled when Engine runs" else "No Helius API key saved • PumpPortal remains the only discovery feed",
+            color = if (heliusApiKeySaved) ProfitGreen else TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
+          OutlinedTextField(
+            value = heliusApiKeyInput,
+            onValueChange = { heliusApiKeyInput = it },
+            label = { Text("Helius Mainnet API Key") },
+            placeholder = { Text(if (heliusApiKeySaved) "Enter a new key to replace saved key" else "Paste Helius API key") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
+            colors = terminalTextFieldColors(),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+          )
+          Button(
+            onClick = {
+              val key = heliusApiKeyInput.trim()
+              if (key.isNotBlank()) {
+                onSaveHeliusApiKey(key)
+                heliusApiKeyInput = ""
+                onShowFeedback("Helius API key saved securely")
+              }
+            },
+            enabled = heliusApiKeyInput.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
+          ) { Text("Save Helius API Key") }
+          Text(
+            text = "Helius monitors Pump.fun and PumpSwap program logs and supplies read-only Solana RPC data. The key is encrypted with Android Keystore; never share it or commit it to GitHub.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
