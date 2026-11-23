@@ -176,8 +176,8 @@ fun WalletScreen(
     }
 
     WalletSection(
-      title = "PHANTOM DESTINATION",
-      subtitle = "Alamat tujuan profit tersimpan dan terkunci sampai kamu memilih Change Address."
+      title = "SOLANA WITHDRAWAL DESTINATION",
+      subtitle = "Alamat penerima SOL tersimpan dan terkunci sampai kamu memilih Change Address. Bisa berupa wallet pribadi atau alamat deposit exchange yang mendukung SOL di jaringan Solana."
     ) {
       if (recipientAddress.isNotBlank() && !editingRecipient) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -190,7 +190,7 @@ fun WalletScreen(
           OutlinedButton(
             onClick = {
               clipboard.setText(AnnotatedString(recipientAddress))
-              feedback("Phantom address disalin")
+              feedback("Alamat Solana disalin")
             },
             modifier = Modifier.weight(1f),
             shape = RoundedCornerShape(12.dp)
@@ -206,7 +206,7 @@ fun WalletScreen(
         }
       } else {
         Text(
-          if (recipientAddress.isBlank()) "Tambahkan alamat Phantom tujuan." else "Masukkan alamat Phantom baru. Setelah disimpan, alamat akan terkunci kembali.",
+          if (recipientAddress.isBlank()) "Tambahkan alamat penerima SOL." else "Masukkan alamat Solana baru. Setelah disimpan, alamat akan terkunci kembali.",
           style = MaterialTheme.typography.bodySmall,
           color = colors.onSurfaceVariant
         )
@@ -214,7 +214,7 @@ fun WalletScreen(
           value = recipientInput,
           onValueChange = { recipientInput = it },
           modifier = Modifier.fillMaxWidth(),
-          placeholder = { Text("Paste Phantom public address") },
+          placeholder = { Text("Paste Solana recipient address") },
           singleLine = false,
           minLines = 2,
           maxLines = 3,
@@ -231,11 +231,11 @@ fun WalletScreen(
           Button(
             onClick = {
               val clean = recipientInput.trim()
-              if (!isSolanaAddress(clean)) feedback("Format alamat Phantom Solana tidak valid")
+              if (!isSolanaAddress(clean)) feedback("Format alamat penerima Solana tidak valid")
               else {
                 onSaveRecipient(clean)
                 editingRecipient = false
-                feedback("Alamat tujuan Phantom tersimpan dan dikunci")
+                feedback("Alamat penerima Solana tersimpan dan dikunci")
               }
             },
             modifier = Modifier.weight(1f),
@@ -248,7 +248,7 @@ fun WalletScreen(
         shape = RoundedCornerShape(12.dp)
       ) {
         Text(
-          "Alamat tujuan sudah disimpan. Pengiriman SOL belum aktif karena aplikasi belum memiliki signer transfer yang aman dari Lightning wallet.",
+          "Alamat penerima Solana tersimpan. WD akan diaktifkan setelah private key trading wallet terverifikasi dan transaksi transfer berhasil diuji.",
           modifier = Modifier.padding(12.dp),
           style = MaterialTheme.typography.bodySmall,
           color = colors.onTertiaryContainer
@@ -267,7 +267,7 @@ fun WalletScreen(
     AlertDialog(
       onDismissRequest = { showChangeDialog = false },
       title = { Text("Change trading wallet?") },
-      text = { Text("Kredensial trading saat ini akan dilepas dari aplikasi. Pastikan Engine OFF dan tidak ada posisi aktif. Alamat Phantom tujuan tetap tersimpan.") },
+      text = { Text("Kredensial trading saat ini akan dilepas dari aplikasi. Pastikan Engine OFF dan tidak ada posisi aktif. Alamat penerima Solana tetap tersimpan.") },
       confirmButton = {
         TextButton(onClick = {
           showChangeDialog = false
