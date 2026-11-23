@@ -761,7 +761,7 @@ class AgentOrchestrator(
         networkCongestion = networkCongestionEstimate()
       )
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-        "EXECUTION INTELLIGENCE • estimated failure risk ${String.format(Locale.US, "%.1f", executionQuote.estimatedFailureRiskPct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority fee ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL",
+        "EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority fee ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL",
         report.mint)
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionConfig)) return
@@ -1176,7 +1176,7 @@ class AgentOrchestrator(
         urgency = urgency, networkCongestion = networkCongestionEstimate()
       )
       repository.addLog(AgentType.RISK, LogLevel.INFO,
-        "EXIT EXECUTION INTELLIGENCE • estimated failure risk ${String.format(Locale.US, "%.1f", executionQuote.estimatedFailureRiskPct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority fee ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL",
+        "EXIT EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority fee ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL",
         position.contractAddress)
       val submissionStartedAt = System.currentTimeMillis()
       val result = lightningClient.trade(apiKey, "sell", position.contractAddress, "$percent%", false, executionQuote.slippagePct, executionQuote.priorityFeeSol, pumpPortalPool(position.pool))
@@ -1406,7 +1406,7 @@ class AgentOrchestrator(
       urgency = sellUrgency, networkCongestion = networkCongestionEstimate()
     )
     repository.addLog(AgentType.RISK, LogLevel.INFO,
-      "PAPER EXIT EXECUTION INTELLIGENCE • estimated failure risk ${String.format(Locale.US, "%.1f", executionQuote.estimatedFailureRiskPct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}%",
+      "PAPER EXIT EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}%",
       position.contractAddress)
     val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
     val paperSettlement = if (position.isPaper) {
