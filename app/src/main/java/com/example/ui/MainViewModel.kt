@@ -89,8 +89,6 @@ class MainViewModel(
   val analystAudits = orchestrator.analystAudits
 
   private val _jupiterApiKeySaved = MutableStateFlow(lightningWalletStore.hasJupiterApiKey())
-  private val _heliusApiKeySaved = MutableStateFlow(lightningWalletStore.hasHeliusApiKey())
-  val heliusApiKeySaved: StateFlow<Boolean> = _heliusApiKeySaved.asStateFlow()
   val jupiterApiKeySaved: StateFlow<Boolean> = _jupiterApiKeySaved.asStateFlow()
 
   private val _walletUiState = MutableStateFlow(WalletUiState(
@@ -109,14 +107,6 @@ class MainViewModel(
   fun saveJupiterApiKey(apiKey: String) {
     runCatching { lightningWalletStore.saveJupiterApiKey(apiKey) }.onSuccess {
       _jupiterApiKeySaved.value = true
-    }
-  }
-
-  fun saveHeliusApiKey(apiKey: String) {
-    runCatching { lightningWalletStore.saveHeliusApiKey(apiKey) }.onSuccess {
-      _heliusApiKeySaved.value = true
-      orchestrator.refreshHeliusProvider()
-      viewModelScope.launch { repository.addLog(AgentType.SYSTEM, LogLevel.INFO, "Helius Global Data API key saved securely") }
     }
   }
 
