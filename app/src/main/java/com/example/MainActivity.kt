@@ -110,6 +110,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
   val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
   val configState by viewModel.configState.collectAsStateWithLifecycle()
   val jupiterApiKeySaved by viewModel.jupiterApiKeySaved.collectAsStateWithLifecycle()
+  val heliusApiKeySaved by viewModel.heliusApiKeySaved.collectAsStateWithLifecycle()
   val walletState by viewModel.walletUiState.collectAsStateWithLifecycle()
   val liveActivePositions by viewModel.liveActivePositionsState.collectAsStateWithLifecycle()
   val logsState by viewModel.logsState.collectAsStateWithLifecycle()
@@ -259,7 +260,9 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             onResetPaperAccount = viewModel::resetPaperAccount,
             onShowFeedback = showFeedback,
             jupiterApiKeySaved = jupiterApiKeySaved,
-            onSaveJupiterApiKey = viewModel::saveJupiterApiKey
+            onSaveJupiterApiKey = viewModel::saveJupiterApiKey,
+            heliusApiKeySaved = heliusApiKeySaved,
+            onSaveHeliusApiKey = viewModel::saveHeliusApiKey
           )
         }
         composable<AppRoute.Positions> {
