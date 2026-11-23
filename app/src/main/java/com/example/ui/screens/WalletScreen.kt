@@ -40,6 +40,7 @@ fun WalletScreen(
   var addressInput by remember(address) { mutableStateOf(address) }
   var keyInput by remember { mutableStateOf("") }
   var recipientInput by remember(recipientAddress) { mutableStateOf(recipientAddress) }
+  var editingRecipient by remember(recipientAddress) { mutableStateOf(recipientAddress.isBlank()) }
   var showChangeDialog by remember { mutableStateOf(false) }
   val clipboard = LocalClipboardManager.current
   val uri = LocalUriHandler.current
@@ -176,52 +177,78 @@ fun WalletScreen(
 
     WalletSection(
       title = "PHANTOM DESTINATION",
-      subtitle = "Simpan public address Phantom sebagai tujuan profit."
+      subtitle = "Alamat tujuan profit tersimpan dan terkunci sampai kamu memilih Change Address."
     ) {
-      Text("Recipient address", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-      OutlinedTextField(
-        value = recipientInput,
-        onValueChange = { recipientInput = it },
-        modifier = Modifier.fillMaxWidth(),
-        placeholder = { Text("Paste Phantom public address") },
-        singleLine = false,
-        minLines = 2,
-        maxLines = 3,
-        shape = RoundedCornerShape(12.dp)
-      )
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(
-          onClick = {
-            if (recipientAddress.isNotBlank()) {
+      if (recipientAddress.isNotBlank() && !editingRecipient) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Icon(Icons.Outlined.Lock, contentDescription = null, tint = colors.primary)
+          Text("Destination locked", color = colors.primary, fontWeight = FontWeight.SemiBold)
+        }
+        Text("Saved recipient address", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        Text(recipientAddress, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = {
               clipboard.setText(AnnotatedString(recipientAddress))
               feedback("Phantom address disalin")
-            } else feedback("Belum ada alamat Phantom tersimpan")
-          },
-          modifier = Modifier.weight(1f),
-          shape = RoundedCornerShape(12.dp)
-        ) {
-          Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(6.dp)); Text("Copy saved")
+            },
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(12.dp)
+          ) {
+            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp)); Text("Copy address")
+          }
+          Button(
+            onClick = { recipientInput = recipientAddress; editingRecipient = true },
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(12.dp)
+          ) { Text("Change Address") }
         }
-        Button(
-          onClick = {
-            val clean = recipientInput.trim()
-            if (!isSolanaAddress(clean)) feedback("Format alamat Phantom Solana tidak valid")
-            else {
-              onSaveRecipient(clean)
-              feedback("Alamat tujuan Phantom tersimpan")
-            }
-          },
-          modifier = Modifier.weight(1f),
+      } else {
+        Text(
+          if (recipientAddress.isBlank()) "Tambahkan alamat Phantom tujuan." else "Masukkan alamat Phantom baru. Setelah disimpan, alamat akan terkunci kembali.",
+          style = MaterialTheme.typography.bodySmall,
+          color = colors.onSurfaceVariant
+        )
+        OutlinedTextField(
+          value = recipientInput,
+          onValueChange = { recipientInput = it },
+          modifier = Modifier.fillMaxWidth(),
+          placeholder = { Text("Paste Phantom public address") },
+          singleLine = false,
+          minLines = 2,
+          maxLines = 3,
           shape = RoundedCornerShape(12.dp)
-        ) { Text("Save address") }
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          if (recipientAddress.isNotBlank()) {
+            OutlinedButton(
+              onClick = { recipientInput = recipientAddress; editingRecipient = false },
+              modifier = Modifier.weight(1f),
+              shape = RoundedCornerShape(12.dp)
+            ) { Text("Cancel") }
+          }
+          Button(
+            onClick = {
+              val clean = recipientInput.trim()
+              if (!isSolanaAddress(clean)) feedback("Format alamat Phantom Solana tidak valid")
+              else {
+                onSaveRecipient(clean)
+                editingRecipient = false
+                feedback("Alamat tujuan Phantom tersimpan dan dikunci")
+              }
+            },
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(12.dp)
+          ) { Text("Save address") }
+        }
       }
       Surface(
         color = colors.tertiaryContainer.copy(alpha = 0.55f),
         shape = RoundedCornerShape(12.dp)
       ) {
         Text(
-          "Alamat ini hanya disimpan sebagai tujuan. Transfer belum diaktifkan: aplikasi belum memiliki signer/otorisasi transfer SOL dari Lightning wallet.",
+          "Alamat tujuan sudah disimpan. Pengiriman SOL belum aktif karena aplikasi belum memiliki signer transfer yang aman dari Lightning wallet.",
           modifier = Modifier.padding(12.dp),
           style = MaterialTheme.typography.bodySmall,
           color = colors.onTertiaryContainer
