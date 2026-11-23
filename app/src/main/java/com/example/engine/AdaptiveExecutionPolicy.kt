@@ -6,7 +6,8 @@ import kotlin.math.min
 data class AdaptiveExecutionQuote(
   val slippagePct: Double,
   val priorityFeeSol: Double,
-  val feeBudgetSol: Double
+  val feeBudgetSol: Double,
+  val estimatedFailureRiskPct: Double = 0.0
 )
 
 /** Independent BUY/SELL execution policy. Slippage never exceeds 25%; fee budget scales with order size. */
@@ -42,6 +43,18 @@ object AdaptiveExecutionPolicy {
       (volatilityPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0).coerceAtMost(10.0) * 0.05
     val orderCap = orderSizeSol * maxPriorityFeeSharePct.coerceIn(0.01, 1.0) / 100.0
     val priorityFee = min(basePriority * multiplier, max(0.000001, orderCap))
-    return AdaptiveExecutionQuote(slippage, priorityFee, priorityFee + 0.00001)
+    val liquidityRisk = when {
+      liquidityUsd == null || !liquidityUsd.isFinite() || liquidityUsd <= 0.0 -> 0.45
+      liquidityUsd < 1_000.0 -> 0.40
+      liquidityUsd < 10_000.0 -> 0.25
+      liquidityUsd < 50_000.0 -> 0.14
+      liquidityUsd < 250_000.0 -> 0.07
+      else -> 0.03
+    }
+    val volatilityRisk = ((volatilityPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0) / 100.0).coerceIn(0.0, 0.25)
+    val congestionRisk = congestionValue * 0.20
+    val urgencyRisk = urgencyValue * 0.08
+    val estimatedFailureRiskPct = ((liquidityRisk + volatilityRisk + congestionRisk + urgencyRisk) * 100.0).coerceIn(0.0, 95.0)
+    return AdaptiveExecutionQuote(slippage, priorityFee, priorityFee + 0.00001, estimatedFailureRiskPct)
   }
 }
