@@ -241,6 +241,10 @@ class AgentOrchestrator(
     pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, heliusDiagnosticsJob, pumpPortalJob, heliusJob, riskPollJob, analystDispatcherJob)
   }
 
+  fun refreshHeliusProvider() {
+    if (_status.value.isRunning) helius.start(walletStore.heliusApiKey())
+  }
+
   fun stop() {
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
