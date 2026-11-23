@@ -68,8 +68,7 @@ class AgentOrchestrator(
   private val walletStore: LightningWalletStore,
   private val repository: TradingRepository,
   private val preferences: SettingsPreferencesRepository,
-  private val pumpPortal: PumpPortalWebSocketClient,
-  private val dexScreener: DexScreenerDiscoveryClient
+  private val pumpPortal: PumpPortalWebSocketClient
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 15_000L
@@ -139,7 +138,7 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.SCOUT,
         LogLevel.INFO,
-        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal → DexScreener fallback"
+        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal New Migrated Coin"
       )
     }
 
@@ -166,33 +165,6 @@ class AgentOrchestrator(
         handlePumpPortalMigration(migration, _currentConfig.value)
       }
     }
-    val dexScreenerJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-      dexScreener.newPairs.collect { migration ->
-        val primaryState = pumpPortal.connectionStatus.value.state
-        if (!primaryState.startsWith("CONNECTED")) {
-          handlePumpPortalMigration(migration, _currentConfig.value)
-          repository.addLog(
-            AgentType.SCOUT, LogLevel.WARN,
-            "DEXSCREENER FALLBACK • PumpPortal $primaryState • newly indexed PumpSwap pair forwarded",
-            migration.mint
-          )
-        }
-      }
-    }
-    val dexScreenerDiagnosticsJob = scope.launch {
-      var lastState = ""
-      dexScreener.status.collect { state ->
-        if (state != lastState) {
-          lastState = state
-          repository.addLog(
-            AgentType.SCOUT,
-            if (state.contains("ERROR") || state.contains("FAILED")) LogLevel.WARN else LogLevel.INFO,
-            "DexScreener Discovery: $state"
-          )
-        }
-      }
-    }
-    dexScreener.start()
     pumpPortal.start()
 
     // One scheduler owns token-discovery Jupiter calls. New migrations always win;
@@ -238,14 +210,13 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, dexScreenerDiagnosticsJob, pumpPortalJob, dexScreenerJob, riskPollJob, analystDispatcherJob)
+    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, riskPollJob, analystDispatcherJob)
   }
 
   fun stop() {
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
     pumpPortal.stop()
-    dexScreener.stop()
     _status.value = OrchestratorStatus(isRunning = false)
     scope.launch {
       repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Orchestrator paused")
