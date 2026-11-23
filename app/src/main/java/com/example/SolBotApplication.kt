@@ -5,7 +5,6 @@ import com.example.data.local.AppDatabase
 import com.example.data.preferences.SettingsPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.engine.AgentOrchestrator
-import com.example.engine.DexScreenerDiscoveryClient
 import com.example.engine.LightningWalletStore
 import com.example.engine.PumpPortalLightningClient
 import com.example.engine.PumpPortalWebSocketClient
@@ -31,8 +30,7 @@ class SolBotApplication : Application() {
       walletStore = lightningWalletStore,
       repository = repository,
       preferences = preferences,
-      pumpPortal = pumpPortalClient,
-      dexScreener = DexScreenerDiscoveryClient()
+      pumpPortal = pumpPortalClient
     )
   }
 
