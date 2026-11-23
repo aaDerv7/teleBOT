@@ -285,6 +285,8 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             withdrawalBusy = walletState.withdrawalBusy,
             withdrawalSignature = walletState.withdrawalSignature,
             withdrawalError = walletState.withdrawalError,
+            withdrawalFeeSol = walletState.withdrawalFeeSol,
+            withdrawalMaxSendableSol = walletState.withdrawalMaxSendableSol,
             canChangeWallet = !dashboardState.isServiceRunning && liveActivePositions.isEmpty(),
             onSave = viewModel::saveLightningWallet,
             onSaveRecipient = viewModel::saveRecipientAddress,
