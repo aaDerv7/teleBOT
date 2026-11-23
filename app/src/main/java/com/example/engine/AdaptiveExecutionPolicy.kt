@@ -7,10 +7,10 @@ data class AdaptiveExecutionQuote(
   val slippagePct: Double,
   val priorityFeeSol: Double,
   val feeBudgetSol: Double,
-  val estimatedFailureRiskPct: Double = 0.0
+  val executionRiskScorePct: Double = 0.0
 )
 
-/** Independent BUY/SELL execution policy. Slippage never exceeds 25%; fee budget scales with order size. */
+/** Independent BUY/SELL execution policy. Risk score is heuristic, not a calibrated failure probability. */
 object AdaptiveExecutionPolicy {
   fun quote(
     configuredSlippagePct: Double,
@@ -54,7 +54,7 @@ object AdaptiveExecutionPolicy {
     val volatilityRisk = ((volatilityPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0) / 100.0).coerceIn(0.0, 0.25)
     val congestionRisk = congestionValue * 0.20
     val urgencyRisk = urgencyValue * 0.08
-    val estimatedFailureRiskPct = ((liquidityRisk + volatilityRisk + congestionRisk + urgencyRisk) * 100.0).coerceIn(0.0, 95.0)
-    return AdaptiveExecutionQuote(slippage, priorityFee, priorityFee + 0.00001, estimatedFailureRiskPct)
+    val executionRiskScorePct = ((liquidityRisk + volatilityRisk + congestionRisk + urgencyRisk) * 100.0).coerceIn(0.0, 95.0)
+    return AdaptiveExecutionQuote(slippage, priorityFee, priorityFee + 0.00001, executionRiskScorePct)
   }
 }
