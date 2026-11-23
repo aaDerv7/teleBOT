@@ -102,10 +102,15 @@ class DexScreenerDiscoveryClient {
 
         val pairAddress = pair.optString("pairAddress").takeIf { it.isNotBlank() } ?: continue
         val dedupeKey = "$mint:$pairAddress"
-        synchronized(seen) {
-          if (!seen.add(dedupeKey)) return@ synchronized
-          if (seen.size > MAX_SEEN) seen.remove(seen.first())
+        val alreadySeen = synchronized(seen) {
+          if (!seen.add(dedupeKey)) {
+            true
+          } else {
+            if (seen.size > MAX_SEEN) seen.remove(seen.first())
+            false
+          }
         }
+        if (alreadySeen) continue
 
         val base = pair.optJSONObject("baseToken")
         val quote = pair.optJSONObject("quoteToken")
