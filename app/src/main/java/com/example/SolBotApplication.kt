@@ -6,6 +6,7 @@ import com.example.data.preferences.SettingsPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.engine.AgentOrchestrator
 import com.example.engine.LightningWalletStore
+import com.example.engine.HeliusGlobalDataClient
 import com.example.engine.PumpPortalLightningClient
 import com.example.engine.PumpPortalWebSocketClient
 import kotlinx.coroutines.CoroutineScope
@@ -24,13 +25,15 @@ class SolBotApplication : Application() {
   val lightningWalletStore: LightningWalletStore by lazy { LightningWalletStore(this) }
   val lightningClient: PumpPortalLightningClient by lazy { PumpPortalLightningClient() }
   val pumpPortalClient: PumpPortalWebSocketClient by lazy { PumpPortalWebSocketClient.getInstance() }
+  val heliusClient: HeliusGlobalDataClient by lazy { HeliusGlobalDataClient() }
   val orchestrator: AgentOrchestrator by lazy {
     AgentOrchestrator(
       lightningClient = lightningClient,
       walletStore = lightningWalletStore,
       repository = repository,
       preferences = preferences,
-      pumpPortal = pumpPortalClient
+      pumpPortal = pumpPortalClient,
+      helius = heliusClient
     )
   }
 
