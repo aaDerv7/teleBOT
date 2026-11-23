@@ -19,6 +19,7 @@ import com.example.domain.model.Timeframe
 import com.example.engine.AgentOrchestrator
 import com.example.engine.LightningWalletStore
 import com.example.engine.PumpPortalLightningClient
+import com.example.engine.SolanaWithdrawalService
 import com.example.engine.OrchestratorStatus
 import com.example.service.TradingForegroundService
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -51,7 +52,11 @@ data class WalletUiState(
   val apiKeySaved: Boolean = false,
   val balanceSol: Double? = null,
   val isRefreshing: Boolean = false,
-  val recipientAddress: String = ""
+  val recipientAddress: String = "",
+  val withdrawalKeySaved: Boolean = false,
+  val withdrawalBusy: Boolean = false,
+  val withdrawalSignature: String = "",
+  val withdrawalError: String = ""
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -63,6 +68,8 @@ class MainViewModel(
   private val lightningClient: PumpPortalLightningClient,
   private val orchestrator: AgentOrchestrator
 ) : ViewModel() {
+
+  private val withdrawalService = SolanaWithdrawalService(lightningWalletStore, lightningClient)
 
   private val _selectedTimeframe = MutableStateFlow(Timeframe.LIVE)
   val selectedTimeframe: StateFlow<Timeframe> = _selectedTimeframe.asStateFlow()
@@ -85,7 +92,8 @@ class MainViewModel(
   private val _walletUiState = MutableStateFlow(WalletUiState(
     publicAddress = lightningWalletStore.publicAddress().orEmpty(),
     apiKeySaved = lightningWalletStore.apiKey() != null,
-    recipientAddress = lightningWalletStore.recipientAddress().orEmpty()
+    recipientAddress = lightningWalletStore.recipientAddress().orEmpty(),
+    withdrawalKeySaved = lightningWalletStore.hasWithdrawalPrivateKey()
   ))
   val walletUiState: StateFlow<WalletUiState> = _walletUiState.asStateFlow()
 
@@ -110,6 +118,30 @@ class MainViewModel(
   fun saveRecipientAddress(address: String) {
     runCatching { lightningWalletStore.saveRecipientAddress(address) }.onSuccess {
       _walletUiState.value = _walletUiState.value.copy(recipientAddress = address.trim())
+    }
+  }
+
+  fun verifyWithdrawalPrivateKey(privateKey: String) {
+    viewModelScope.launch {
+      val verified = withdrawalService.verifyAndStorePrivateKey(privateKey)
+      _walletUiState.value = _walletUiState.value.copy(withdrawalKeySaved = verified)
+      repository.addLog(AgentType.SYSTEM, if (verified) LogLevel.INFO else LogLevel.WARNING,
+        if (verified) "Withdrawal signing key verified against trading wallet" else "Withdrawal signing key verification failed")
+    }
+  }
+
+  fun withdrawSol(amountSol: String) {
+    val destination = lightningWalletStore.recipientAddress() ?: return
+    if (_walletUiState.value.withdrawalBusy) return
+    _walletUiState.value = _walletUiState.value.copy(withdrawalBusy = true, withdrawalSignature = "", withdrawalError = "")
+    viewModelScope.launch {
+      val result = withdrawalService.withdraw(destination, amountSol)
+      _walletUiState.value = _walletUiState.value.copy(
+        withdrawalBusy = false,
+        withdrawalSignature = result.signature.orEmpty(),
+        withdrawalError = result.error ?: if (!result.confirmed && result.signature != null) "Transaction submitted; confirmation is still pending. Do not retry until checked." else ""
+      )
+      if (result.signature != null) refreshLightningBalance()
     }
   }
 
