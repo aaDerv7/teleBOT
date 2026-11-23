@@ -78,11 +78,21 @@ class DexScreenerDiscoveryClient {
   }
 
   private suspend fun pollOnce(): Int {
-    val seeds = LinkedHashMap<String, JSONObject>()
-    readSeedList("$BASE_URL/token-profiles/latest/v1", seeds)
-    readSeedList("$BASE_URL/token-boosts/latest/v1", seeds)
-
-    val candidates = seeds.entries.take(MAX_PAIR_LOOKUPS_PER_CYCLE)
+    val profileSeeds = LinkedHashMap<String, JSONObject>()
+    val boostedSeeds = LinkedHashMap<String, JSONObject>()
+    readSeedList("$BASE_URL/token-profiles/latest/v1", profileSeeds)
+    readSeedList("$BASE_URL/token-boosts/latest/v1", boostedSeeds)
+    val orderedMints = buildList {
+      val profileKeys = profileSeeds.keys.toList()
+      val boostedKeys = boostedSeeds.keys.toList()
+      val maxSize = maxOf(profileKeys.size, boostedKeys.size)
+      for (index in 0 until maxSize) {
+        profileKeys.getOrNull(index)?.let { add(it) }
+        boostedKeys.getOrNull(index)?.let { add(it) }
+      }
+    }.distinct()
+    val candidates = orderedMints.take(MAX_PAIR_LOOKUPS_PER_CYCLE)
+      .mapNotNull { mint -> (profileSeeds[mint] ?: boostedSeeds[mint])?.let { mint to it } }
     var checked = 0
     var forwarded = 0
     val now = System.currentTimeMillis()
@@ -98,7 +108,7 @@ class DexScreenerDiscoveryClient {
 
         val createdAtRaw = pair.optLong("pairCreatedAt", 0L)
         val createdAt = if (createdAtRaw in 1 until 1_000_000_000_000L) createdAtRaw * 1000L else createdAtRaw
-        if (createdAt <= 0L || now - createdAt !in 0..MAX_PAIR_AGE_MS) continue
+        if (createdAt <= 0L || now - createdAt !in 0L..MAX_PAIR_AGE_MS) continue
 
         val pairAddress = pair.optString("pairAddress").takeIf { it.isNotBlank() } ?: continue
         val dedupeKey = "$mint:$pairAddress"
@@ -142,7 +152,7 @@ class DexScreenerDiscoveryClient {
       val item = array.optJSONObject(index) ?: continue
       if (!item.optString("chainId").equals("solana", ignoreCase = true)) continue
       val mint = item.optString("tokenAddress").trim()
-      if (mint.isNotBlank()) into.putIfAbsent(mint, item)
+      if (mint.isNotBlank() && !into.containsKey(mint)) into[mint] = item
     }
   }
 
