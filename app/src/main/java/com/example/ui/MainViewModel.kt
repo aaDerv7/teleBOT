@@ -124,7 +124,7 @@ class MainViewModel(
   fun verifyWithdrawalPrivateKey(privateKey: String) {
     viewModelScope.launch {
       val verified = withdrawalService.verifyAndStorePrivateKey(privateKey)
-      _walletUiState.value = _walletUiState.value.copy(withdrawalKeySaved = verified)
+      _walletUiState.value = _walletUiState.value.copy(withdrawalKeySaved = verified, withdrawalError = if (verified) "" else "Private key tidak cocok dengan public address trading wallet.")
       repository.addLog(AgentType.SYSTEM, if (verified) LogLevel.INFO else LogLevel.WARN,
         if (verified) "Withdrawal signing key verified against trading wallet" else "Withdrawal signing key verification failed")
     }
