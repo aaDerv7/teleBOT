@@ -68,7 +68,8 @@ class AgentOrchestrator(
   private val walletStore: LightningWalletStore,
   private val repository: TradingRepository,
   private val preferences: SettingsPreferencesRepository,
-  private val pumpPortal: PumpPortalWebSocketClient
+  private val pumpPortal: PumpPortalWebSocketClient,
+  private val helius: HeliusGlobalDataClient
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 15_000L
@@ -165,6 +166,33 @@ class AgentOrchestrator(
         handlePumpPortalMigration(migration, _currentConfig.value)
       }
     }
+    val heliusJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      helius.newPairs.collect { migration ->
+        val primaryState = pumpPortal.connectionStatus.value.state
+        if (!primaryState.startsWith("CONNECTED")) {
+          handlePumpPortalMigration(migration, _currentConfig.value)
+          repository.addLog(
+            AgentType.SCOUT, LogLevel.WARN,
+            "HELIUS FALLBACK • PumpPortal $primaryState • on-chain migration forwarded",
+            migration.mint
+          )
+        }
+      }
+    }
+    val heliusDiagnosticsJob = scope.launch {
+      var lastState = ""
+      helius.status.collect { state ->
+        if (state != lastState) {
+          lastState = state
+          repository.addLog(
+            AgentType.SCOUT,
+            if (state.contains("ERROR") || state.contains("FAILED") || state.contains("MISSING")) LogLevel.WARN else LogLevel.INFO,
+            "Helius Global Data: $state"
+          )
+        }
+      }
+    }
+    helius.start(walletStore.heliusApiKey())
     pumpPortal.start()
 
     // One scheduler owns token-discovery Jupiter calls. New migrations always win;
@@ -210,13 +238,14 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, riskPollJob, analystDispatcherJob)
+    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, heliusDiagnosticsJob, pumpPortalJob, heliusJob, riskPollJob, analystDispatcherJob)
   }
 
   fun stop() {
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
     pumpPortal.stop()
+    helius.stop()
     _status.value = OrchestratorStatus(isRunning = false)
     scope.launch {
       repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Orchestrator paused")
