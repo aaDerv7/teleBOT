@@ -125,7 +125,7 @@ class MainViewModel(
     viewModelScope.launch {
       val verified = withdrawalService.verifyAndStorePrivateKey(privateKey)
       _walletUiState.value = _walletUiState.value.copy(withdrawalKeySaved = verified)
-      repository.addLog(AgentType.SYSTEM, if (verified) LogLevel.INFO else LogLevel.WARNING,
+      repository.addLog(AgentType.SYSTEM, if (verified) LogLevel.INFO else LogLevel.WARN,
         if (verified) "Withdrawal signing key verified against trading wallet" else "Withdrawal signing key verification failed")
     }
   }
