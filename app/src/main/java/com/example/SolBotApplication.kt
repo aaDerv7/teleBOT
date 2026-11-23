@@ -38,6 +38,7 @@ class SolBotApplication : Application() {
 
   override fun onCreate() {
     super.onCreate()
+    lightningWalletStore.clearLegacyHeliusCredentials()
     appScope.launch {
       val config = preferences.agentConfigFlow.first()
       repository.ensureInitialized(config.solPriceUsd)
