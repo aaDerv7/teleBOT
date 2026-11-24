@@ -259,7 +259,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             onResetPaperAccount = viewModel::resetPaperAccount,
             onShowFeedback = showFeedback,
             jupiterApiKeySaved = jupiterApiKeySaved,
-            onSaveJupiterApiKey = viewModel::saveJupiterApiKey
+            onSaveJupiterApiKey = viewModel::saveJupiterApiKey,
           )
         }
         composable<AppRoute.Positions> {
