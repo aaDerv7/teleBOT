@@ -640,7 +640,7 @@ class AgentOrchestrator(
     val prior = repository.getRecentPredictions(500).filter {
       it.outcomeNetReturnPct != null && it.mode == mode
     }
-    val returns = prior.mapNotNull { it.outcomeNetReturnPct?.takeIf(Double::isFinite) }
+    val returns = prior.mapNotNull { it.outcomeNetReturnPct?.takeIf { value -> value.isFinite() } }
     val wins = returns.filter { it > 0.0 }
     val losses = returns.filter { it < 0.0 }
     val other = returns.size - wins.size - losses.size
@@ -802,7 +802,7 @@ class AgentOrchestrator(
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
       }
-      if (initialReport.predictionId != null &&
+      if (initialReport.isReentryQuant &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "RE-ENTRY SKIPPED • refreshed Net EV is negative", report.mint)
@@ -811,7 +811,7 @@ class AgentOrchestrator(
       var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
-        if (initialReport.predictionId != null &&
+        if (initialReport.isReentryQuant &&
           (report.expectedNetReturnPct ?: 0.0) < 0.0) {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
             "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -916,7 +916,7 @@ class AgentOrchestrator(
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
       }
-      if (initialReport.predictionId != null &&
+      if (initialReport.isReentryQuant &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
@@ -925,7 +925,7 @@ class AgentOrchestrator(
       var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
-        if (initialReport.predictionId != null &&
+        if (initialReport.isReentryQuant &&
           (report.expectedNetReturnPct ?: 0.0) < 0.0) {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
             "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
