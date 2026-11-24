@@ -32,6 +32,7 @@ data class AnalystAuditRecord(
   val tokenName: String? = null,
   val imageUrl: String? = null,
   val predictionId: String? = null,
+  val isReentryQuant: Boolean = false,
   val momentumPct: Double? = null,
   val volatilityPct: Double? = null,
   val liquidityChangePct: Double? = null,
