@@ -592,12 +592,15 @@ class AgentOrchestrator(
     }
     when (decision) {
       AnalystDecision.PASS -> {
+        val quantAudit = recordInitialEntryQuant(audit, if (config.isLiveMode) "LIVE" else "PAPER")
+        synchronized(analystAuditsLock) {
+          _analystAudits.value = listOf(quantAudit) + _analystAudits.value.filterNot { it.mint == quantAudit.mint }
+        }
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-          "LOLOS ${audit.symbol} • RugCheck ${audit.riskLevel} • Top10 ${formatPct(audit.top10HoldersPct ?: 0.0)}% • Liq $${formatCompact(liquidity)} • MC $${formatCompact(marketCap)}",
-          audit.mint)
-        // Analyst Auto controls the audit workflow, not whether a PASS may reach Sniper.
-        // Sniper Auto is the single switch that decides whether this PASS is auto-entered.
-        triggerSniper(audit, audit.pool, config)
+          "LOLOS ${quantAudit.symbol} • RugCheck ${quantAudit.riskLevel} • Top10 ${formatPct(quantAudit.top10HoldersPct ?: 0.0)}% • Liq ${formatCompact(liquidity)} • MC ${formatCompact(marketCap)} • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}% • confidence ${String.format(Locale.US, "%.1f", (quantAudit.quantConfidence ?: 0.0) * 100)}%",
+          quantAudit.mint)
+        // Initial-entry QUANT is observational/calibrative only: no EV/Kelly gate.
+        triggerSniper(quantAudit, quantAudit.pool, config)
       }
       AnalystDecision.REJECTED -> repository.addLog(AgentType.ANALYST, LogLevel.WARN,
         "DITOLAK ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
@@ -613,9 +616,14 @@ class AgentOrchestrator(
             (config.targetPool == TargetPool.RAYDIUM && jupiter.pool.equals("Raydium", true)) ||
             (config.targetPool == TargetPool.PUMPSWAP && jupiter.pool.equals("PumpSwap", true)))
         if (warnAutoEntry) {
+          val quantAudit = recordInitialEntryQuant(audit, if (config.isLiveMode) "LIVE" else "PAPER")
+          synchronized(analystAuditsLock) {
+            _analystAudits.value = listOf(quantAudit) + _analystAudits.value.filterNot { it.mint == quantAudit.mint }
+          }
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-            "RUGCHECK WARN AUTO-ENTRY • ${audit.symbol} • guarded entry lane", audit.mint)
-          triggerSniper(audit, audit.pool, config)
+            "RUGCHECK WARN AUTO-ENTRY • ${quantAudit.symbol} • guarded entry lane • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}%",
+            quantAudit.mint)
+          triggerSniper(quantAudit, quantAudit.pool, config)
         } else {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
             "MANUAL REVIEW REQUIRED • ${audit.symbol} • Analyst PENDING", audit.mint)
@@ -623,6 +631,66 @@ class AgentOrchestrator(
       }
       AnalystDecision.SKIPPED -> Unit
     }
+  }
+
+  private suspend fun recordInitialEntryQuant(
+    audit: AnalystAuditRecord,
+    mode: String
+  ): AnalystAuditRecord {
+    val prior = repository.getRecentPredictions(500).filter {
+      it.outcomeNetReturnPct != null && it.mode == mode
+    }
+    val returns = prior.mapNotNull { it.outcomeNetReturnPct?.takeIf(Double::isFinite) }
+    val wins = returns.filter { it > 0.0 }
+    val losses = returns.filter { it < 0.0 }
+    val other = returns.size - wins.size - losses.size
+    val base = ProbabilityEngine.estimate(
+      wins = wins.size,
+      losses = losses.size,
+      other = other,
+      averageWinPct = wins.map { it }.average().takeIf { it.isFinite() } ?: 0.0,
+      averageLossPct = losses.map { kotlin.math.abs(it) }.average().takeIf { it.isFinite() } ?: 0.0,
+      // Outcomes already include recorded/estimated execution costs.
+      roundTripCostPct = 0.0
+    )
+    val regime = runCatching { MarketRegime.valueOf(audit.marketRegime ?: "") }
+      .getOrDefault(MarketRegime.INSUFFICIENT_DATA)
+    val probability = ProbabilityEngine.estimateConditioned(
+      base = base,
+      resolved = prior,
+      mint = audit.mint,
+      regime = regime,
+      momentumPct = audit.momentumPct ?: 0.0,
+      volatilityPct = audit.volatilityPct ?: 0.0,
+      liquidityChangePct = audit.liquidityChangePct ?: 0.0
+    )
+    val predictionId = java.util.UUID.randomUUID().toString()
+    repository.recordPrediction(TradePredictionEntity(
+      predictionId = predictionId,
+      mint = audit.mint,
+      mode = mode,
+      marketRegime = regime.name,
+      momentumPct = audit.momentumPct ?: 0.0,
+      volatilityPct = audit.volatilityPct ?: 0.0,
+      liquidityChangePct = audit.liquidityChangePct ?: 0.0,
+      probabilityProfit = probability.probabilityProfit,
+      probabilityLoss = probability.probabilityLoss,
+      probabilityOther = probability.probabilityOther,
+      confidence = probability.confidence,
+      // Initial-entry EV is deliberately not calculated or used as a gate.
+      expectedNetReturnPct = 0.0
+    ))
+    repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+      "INITIAL QUANT • ${audit.symbol} • P(win) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • confidence ${String.format(Locale.US, "%.1f", probability.confidence * 100)}% • resolved samples ${returns.size} • EV gate OFF",
+      audit.mint)
+    return audit.copy(
+      predictionId = predictionId,
+      isReentryQuant = false,
+      probabilityProfit = probability.probabilityProfit,
+      probabilityLoss = probability.probabilityLoss,
+      expectedNetReturnPct = null,
+      quantConfidence = probability.confidence
+    )
   }
 
   private data class LiveEntryAllocation(
@@ -654,7 +722,7 @@ class AgentOrchestrator(
   ) {
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     var report = refreshReentryMarketIfReady(initialReport, marketRefresh, mode)
-    if (initialReport.predictionId != null &&
+    if (initialReport.isReentryQuant &&
       (report.expectedNetReturnPct ?: 0.0) < 0.0) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "RE-ENTRY SKIPPED • Net EV is negative ${String.format(Locale.US, "%.2f", report.expectedNetReturnPct)}%",
@@ -1119,7 +1187,7 @@ class AgentOrchestrator(
       val resolvedReturns = closedForKelly.map { it.pnlPct }.filter { it.isFinite() }
       val winsForKelly = resolvedReturns.filter { it > 0.0 }
       val lossesForKelly = resolvedReturns.filter { it < 0.0 }
-      if (report.predictionId != null && resolvedReturns.size >= 12 && winsForKelly.isNotEmpty() && lossesForKelly.isNotEmpty()) {
+      if (report.isReentryQuant && resolvedReturns.size >= 12 && winsForKelly.isNotEmpty() && lossesForKelly.isNotEmpty()) {
         val kelly = FractionalKellyEngine.calculate(
           probabilityProfit = report.probabilityProfit ?: 0.5,
           averageWinPct = winsForKelly.average(),
@@ -1635,7 +1703,7 @@ class AgentOrchestrator(
       reasons = listOf("Re-entry starts immediately from SELL snapshot; Jupiter refresh runs asynchronously"),
       tokenName = position.tokenName,
       imageUrl = position.tokenImageUrl,
-      predictionId = predictionId, momentumPct = momentumInput,
+      predictionId = predictionId, isReentryQuant = true, momentumPct = momentumInput,
       volatilityPct = volatilityInput, liquidityChangePct = liquidityChangeInput,
       marketRegime = features.regime.name, probabilityProfit = probability.probabilityProfit,
       probabilityLoss = probability.probabilityLoss,
