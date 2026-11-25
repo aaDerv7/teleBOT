@@ -207,13 +207,15 @@ class AgentOrchestrator(
 
     val riskPollJob = scope.launch {
       // One global cadence for every open position. Slow cycles never overlap;
-      // missed ticks are skipped rather than queued.
+      // missed ticks are skipped instead of triggering a burst of catch-up polls.
       var nextPollAtMs = System.nanoTime() / 1_000_000L
       while (isActive) {
-        nextPollAtMs += RISK_POLL_INTERVAL_MS
         val waitMs = (nextPollAtMs - System.nanoTime() / 1_000_000L).coerceAtLeast(0L)
         if (waitMs > 0L) delay(waitMs)
         pollOpenPositions()
+        val finishedAtMs = System.nanoTime() / 1_000_000L
+        nextPollAtMs += RISK_POLL_INTERVAL_MS
+        if (nextPollAtMs < finishedAtMs) nextPollAtMs = finishedAtMs
       }
     }
 
