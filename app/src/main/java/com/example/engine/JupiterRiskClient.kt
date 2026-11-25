@@ -38,7 +38,6 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
 
   private var lastRequestAtMs = 0L
 
-  @Synchronized
   private suspend fun paceRequest() {
     val waitMs = (MIN_REQUEST_INTERVAL_MS - (System.currentTimeMillis() - lastRequestAtMs))
       .coerceAtLeast(0L)
