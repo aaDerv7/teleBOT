@@ -15,6 +15,7 @@ class LightningWalletStore(context: Context) {
   companion object {
     private const val ALIAS = "telebot_lightning_api_key"
     private const val JUPITER_ALIAS = "telebot_jupiter_api_key"
+    private const val HELIUS_ALIAS = "telebot_helius_api_key"
     private const val WITHDRAWAL_ALIAS = "telebot_withdrawal_secret"
     private const val IV_SIZE = 12
   }
@@ -42,6 +43,24 @@ class LightningWalletStore(context: Context) {
     }.getOrNull()
   }
   fun hasJupiterApiKey(): Boolean = !prefs.getString("jupiter_api_key", null).isNullOrBlank()
+  @Synchronized fun saveHeliusApiKey(apiKey: String) {
+    require(apiKey.isNotBlank())
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, secretKey(HELIUS_ALIAS))
+    val encrypted = cipher.iv + cipher.doFinal(apiKey.trim().toByteArray(Charsets.UTF_8))
+    prefs.edit().putString("helius_api_key", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
+  }
+  @Synchronized fun heliusApiKey(): String? {
+    val stored = prefs.getString("helius_api_key", null) ?: return null
+    return runCatching {
+      val bytes = Base64.decode(stored, Base64.NO_WRAP)
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, secretKey(HELIUS_ALIAS), GCMParameterSpec(128, bytes.copyOfRange(0, IV_SIZE)))
+      String(cipher.doFinal(bytes.copyOfRange(IV_SIZE, bytes.size)), Charsets.UTF_8)
+    }.getOrNull()
+  }
+  fun hasHeliusApiKey(): Boolean = !prefs.getString("helius_api_key", null).isNullOrBlank()
+
 
   @Synchronized fun saveWithdrawalPrivateKey(privateKey: String) {
     require(privateKey.isNotBlank())
