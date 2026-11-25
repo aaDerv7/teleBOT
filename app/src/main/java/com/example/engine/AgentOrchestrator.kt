@@ -89,7 +89,8 @@ class AgentOrchestrator(
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
   // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
   private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
-  private val nativeAnalyst = NativeAnalystClient { walletStore.jupiterApiKey() }\n  private val dexScreenerRisk = DexScreenerRiskClient()
+  private val nativeAnalyst = NativeAnalystClient { walletStore.jupiterApiKey() }
+  private val dexScreenerRisk = DexScreenerRiskClient()
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
