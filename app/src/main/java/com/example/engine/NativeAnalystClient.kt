@@ -251,8 +251,8 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
           }
           val data = token ?: return@use null
           val liquidity = data.optDouble("liquidity", 0.0).coerceAtLeast(0.0)
-          val marketCap = data.optDouble("mcap", data.optDouble("fdv", 0.0)).coerceAtLeast(0.0)
-          if (liquidity <= 0.0 || marketCap <= 0.0) return@use null
+          val marketCap = data.optDouble("mcap", Double.NaN)
+          if (liquidity <= 0.0 || !marketCap.isFinite() || marketCap <= 0.0) return@use null
           JupiterMarketData(
             symbol = data.optString("symbol"),
             tokenName = data.optString("name").takeIf { it.isNotBlank() },
