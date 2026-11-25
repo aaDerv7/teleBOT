@@ -21,13 +21,14 @@ data class JupiterRiskSnapshot(
 )
 
 /**
- * Dedicated Jupiter API-key lane for RISK. Requests are serialized and paced at
- * a minimum 1,050 ms. All open mints are visited sequentially; there is no
- * artificial position-count cap and no overlapping requests.
+ * Dedicated Jupiter API-key lane for RISK.
+ * Tokens API V2 accepts comma-separated mint addresses in one request.
+ * Each universal batch contains at most 50 mints and requests never overlap.
  */
 class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
   companion object {
     private const val MIN_REQUEST_INTERVAL_MS = 1_050L
+    private const val MAX_MINTS_PER_BATCH = 50
   }
 
   private val http = OkHttpClient.Builder()
@@ -48,55 +49,54 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
   suspend fun fetchMarkets(mints: List<String>): Map<String, JupiterRiskSnapshot> =
     withContext(Dispatchers.IO) {
       val key = apiKeyProvider()?.takeIf { it.isNotBlank() } ?: return@withContext emptyMap()
-      val uniqueMints = mints.map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }
-      val result = linkedMapOf<String, JupiterRiskSnapshot>()
+      val uniqueMints = mints.map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinctBy { it.lowercase() }
+      if (uniqueMints.isEmpty()) return@withContext emptyMap()
 
-      for (mint in uniqueMints) {
+      val result = linkedMapOf<String, JupiterRiskSnapshot>()
+      for (batch in uniqueMints.chunked(MAX_MINTS_PER_BATCH)) {
         paceRequest()
+        val requested = batch.associateBy { it.lowercase() }
+        val query = batch.joinToString(",")
         val request = Request.Builder()
-          .url("https://api.jup.ag/tokens/v2/search?query=$mint")
+          .url("https://api.jup.ag/tokens/v2/search?query=$query")
           .header("Accept", "application/json")
           .header("x-api-key", key)
           .build()
 
-        val snapshot = runCatching {
+        runCatching {
           http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use null
+            if (!response.isSuccessful) return@use
             val tokens = JSONArray(response.body?.string().orEmpty())
-            var token: JSONObject? = null
+            val fetchedAt = System.currentTimeMillis()
             for (i in 0 until tokens.length()) {
-              val candidate = tokens.optJSONObject(i) ?: continue
-              if (candidate.optString("id").equals(mint, ignoreCase = true)) {
-                token = candidate
-                break
-              }
-            }
-            val data = token ?: return@use null
-            val price = data.optDouble("usdPrice", Double.NaN)
-            val marketCap = data.optDouble("mcap", Double.NaN)
-            val liquidity = data.optDouble("liquidity", Double.NaN)
-            // Missing/invalid fields remain unavailable. Do not substitute FDV for market cap.
-            if (!price.isFinite() || price <= 0.0 ||
-              !marketCap.isFinite() || marketCap <= 0.0 ||
-              !liquidity.isFinite() || liquidity <= 0.0) return@use null
+              val data = tokens.optJSONObject(i) ?: continue
+              val mint = data.optString("id").trim()
+              val canonicalMint = requested[mint.lowercase()] ?: continue
+              val price = data.optDouble("usdPrice", Double.NaN)
+              val marketCap = data.optDouble("mcap", Double.NaN)
+              val liquidity = data.optDouble("liquidity", Double.NaN)
 
-            val stats5m = data.optJSONObject("stats5m") ?: JSONObject()
-            val volume5m = stats5m.optDouble("volume", 0.0).coerceAtLeast(0.0)
-            val buys5m = stats5m.optInt("numBuys", stats5m.optInt("buys", 0)).coerceAtLeast(0)
-            val sells5m = stats5m.optInt("numSells", stats5m.optInt("sells", 0)).coerceAtLeast(0)
-            JupiterRiskSnapshot(
-              mint = mint,
-              priceUsd = price,
-              marketCapUsd = marketCap,
-              liquidityUsd = liquidity,
-              volume5mUsd = volume5m,
-              buys5m = buys5m,
-              sells5m = sells5m,
-              fetchedAtMillis = System.currentTimeMillis()
-            )
+              // Missing/invalid fields remain unavailable. Never substitute FDV for mcap.
+              if (!price.isFinite() || price <= 0.0 ||
+                !marketCap.isFinite() || marketCap <= 0.0 ||
+                !liquidity.isFinite() || liquidity <= 0.0) continue
+
+              val stats5m = data.optJSONObject("stats5m") ?: JSONObject()
+              result[canonicalMint.lowercase()] = JupiterRiskSnapshot(
+                mint = canonicalMint,
+                priceUsd = price,
+                marketCapUsd = marketCap,
+                liquidityUsd = liquidity,
+                volume5mUsd = stats5m.optDouble("volume", 0.0).coerceAtLeast(0.0),
+                buys5m = stats5m.optInt("numBuys", stats5m.optInt("buys", 0)).coerceAtLeast(0),
+                sells5m = stats5m.optInt("numSells", stats5m.optInt("sells", 0)).coerceAtLeast(0),
+                fetchedAtMillis = fetchedAt
+              )
+            }
           }
-        }.getOrNull()
-        if (snapshot != null) result[mint.lowercase()] = snapshot
+        }
       }
       result
     }
