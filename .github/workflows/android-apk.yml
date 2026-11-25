@@ -1,4 +1,4 @@
-name: Android APK Stability Build
+name: Android APK Stability Check
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   android:
-    name: Debug APK and unit tests
+    name: Debug APK build and unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -34,37 +34,29 @@ jobs:
 
       - name: Generate temporary debug keystore
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
+          keytool -genkeypair -v \\
+            -keystore debug.keystore \\
+            -storepass android \\
+            -alias androiddebugkey \\
+            -keypass android \\
+            -keyalg RSA \\
+            -keysize 2048 \\
+            -validity 10000 \\
             -dname "CN=Android Debug,O=Android,C=US"
-
-      - name: Assemble debug APK
-        run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon
-          else
-            gradle assembleDebug --no-daemon
-          fi
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: teleBOT-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
 
       - name: Run unit tests
         run: |
           if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
             ./gradlew testDebugUnitTest --no-daemon
           else
             gradle testDebugUnitTest --no-daemon
+          fi
+
+      - name: Assemble debug APK
+        run: |
+          if [ -f "./gradlew" ]; then
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
           fi
