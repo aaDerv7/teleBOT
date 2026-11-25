@@ -32,7 +32,12 @@ class HeliusRiskStreamClient(private val apiKey: () -> String?) {
       val next = values.filter { it.isNotBlank() }.toSet()
       if (mints == next) return
       mints.clear(); mints.addAll(next)
-      socket?.let { subscriptions.clear(); requests.clear(); subscribeAll(it) }
+      socket?.let { ws ->
+        subscriptions.keys.toList().forEach { subId ->
+          ws.send(JSONObject().put("jsonrpc", "2.0").put("id", nextId++).put("method", "logsUnsubscribe").put("params", org.json.JSONArray().put(subId)).toString())
+        }
+        subscriptions.clear(); requests.clear(); subscribeAll(ws)
+      }
     }
   }
   fun stop() { synchronized(lock) { running = false; generation++; reconnect?.cancel(); reconnect = null; socket?.close(1000, "RISK stopped"); socket = null; requests.clear(); subscriptions.clear() } }
