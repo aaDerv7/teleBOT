@@ -90,6 +90,7 @@ class AgentOrchestrator(
   // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
   private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
   private val nativeAnalyst = NativeAnalystClient { walletStore.jupiterApiKey() }\n  private val dexScreenerRisk = DexScreenerRiskClient()
+  private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
@@ -1367,9 +1368,13 @@ class AgentOrchestrator(
     for (position in activePositions) {
       val market = snapshots[position.contractAddress.lowercase()]
       if (market == null) {
-        repository.addLog(AgentType.RISK, LogLevel.WARN,
-          "RISK DATA UNAVAILABLE • ${position.symbol} • no valid PumpSwap pair snapshot; stale quote ignored",
-          position.contractAddress)
+        val lastWarning = lastRiskDataWarningAt[position.contractAddress] ?: 0L
+        if (now - lastWarning >= 15_000L) {
+          lastRiskDataWarningAt[position.contractAddress] = now
+          repository.addLog(AgentType.RISK, LogLevel.WARN,
+            "RISK DATA UNAVAILABLE • ${position.symbol} • no valid PumpSwap pair snapshot; stale quote ignored",
+            position.contractAddress)
+        }
         continue
       }
       val ageMs = now - market.fetchedAtMillis
@@ -1385,7 +1390,7 @@ class AgentOrchestrator(
         priceUsd = market.priceUsd,
         marketCapUsd = market.marketCapUsd,
         liquidityUsd = market.liquidityUsd,
-        buyVolumeUsd = market.volume5mUsd,
+        buyVolumeUsd = 0.0,
         sellVolumeUsd = 0.0,
         buyCount = market.buys5m,
         sellCount = market.sells5m
