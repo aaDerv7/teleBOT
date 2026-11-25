@@ -91,6 +91,7 @@ class AgentOrchestrator(
   private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
   private val nativeAnalyst = NativeAnalystClient { walletStore.jupiterApiKey() }
   private val dexScreenerRisk = DexScreenerRiskClient()
+  private val heliusRiskStream = HeliusRiskStreamClient { walletStore.heliusApiKey() }
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
@@ -205,6 +206,13 @@ class AgentOrchestrator(
       }
     }
 
+    val heliusEventsJob = scope.launch {
+      heliusRiskStream.events.collect { event ->
+        repository.addLog(AgentType.RISK, LogLevel.INFO,
+          "HELIUS ${event.direction} EVENT • slot ${event.slot} • received ${System.currentTimeMillis() - event.receivedAtMillis}ms ago • ${event.signature.take(10)}", event.mint)
+      }
+    }
+
     val riskPollJob = scope.launch {
       while (isActive) {
         delay(RISK_POLL_INTERVAL_MS)
@@ -212,7 +220,7 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, riskPollJob, analystDispatcherJob)
+    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, heliusEventsJob, riskPollJob, analystDispatcherJob)
   }
 
   fun stop() {
