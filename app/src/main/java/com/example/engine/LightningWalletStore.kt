@@ -87,7 +87,7 @@ class LightningWalletStore(context: Context) {
     }.getOrNull()
   }
   fun clear() {
-    prefs.edit().remove("address").remove("api_key").remove("withdrawal_secret").remove("helius_api_key").apply()
+    prefs.edit().remove("address").remove("api_key").remove("withdrawal_secret").apply()
     runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(ALIAS); deleteEntry(WITHDRAWAL_ALIAS) } }
   }
   private fun secretKey(alias: String = ALIAS): SecretKey {

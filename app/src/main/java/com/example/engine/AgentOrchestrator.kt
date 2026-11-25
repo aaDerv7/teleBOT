@@ -71,10 +71,10 @@ class AgentOrchestrator(
   private val pumpPortal: PumpPortalWebSocketClient
 ) {
   companion object {
-    private const val RISK_POLL_INTERVAL_MS = 1_000L
+    private const val RISK_POLL_INTERVAL_MS = 1_050L
     private const val PENDING_MARKET_TTL_MS = 15 * 60_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
-    private const val JUPITER_RETRY_INTERVAL_MS = 1_050L
+    private const val JUPITER_RETRY_INTERVAL_MS = 2_000L
     private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
   }
@@ -90,7 +90,7 @@ class AgentOrchestrator(
   // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
   private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
   private val nativeAnalyst = NativeAnalystClient { walletStore.jupiterApiKey() }
-  private val dexScreenerRisk = DexScreenerRiskClient()
+  private val jupiterRisk = JupiterRiskClient { walletStore.jupiterApiKey() }
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
@@ -206,9 +206,16 @@ class AgentOrchestrator(
     }
 
     val riskPollJob = scope.launch {
+      // One global cadence for every open position. Slow cycles never overlap;
+      // missed ticks are skipped instead of triggering a burst of catch-up polls.
+      var nextPollAtMs = System.nanoTime() / 1_000_000L
       while (isActive) {
-        delay(RISK_POLL_INTERVAL_MS)
+        val waitMs = (nextPollAtMs - System.nanoTime() / 1_000_000L).coerceAtLeast(0L)
+        if (waitMs > 0L) delay(waitMs)
         pollOpenPositions()
+        val finishedAtMs = System.nanoTime() / 1_000_000L
+        nextPollAtMs += RISK_POLL_INTERVAL_MS
+        if (nextPollAtMs < finishedAtMs) nextPollAtMs = finishedAtMs
       }
     }
 
@@ -1359,10 +1366,13 @@ class AgentOrchestrator(
     val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
     if (activePositions.isEmpty()) return
 
-    // One batched request per cycle: five open positions do not create five HTTP calls.
+    // One universal Jupiter Tokens V2 batch covers up to 50 active mints.
+    // Additional batches are serialized at 1,050 ms; there is no position-count cap.
     val byMint = activePositions.distinctBy { it.contractAddress.lowercase() }
-    val snapshots = dexScreenerRisk.fetchPumpSwapMarkets(byMint.map { it.contractAddress })
+    val snapshots = jupiterRisk.fetchMarkets(byMint.map { it.contractAddress })
     val now = System.currentTimeMillis()
+    val batchCount = (byMint.size + 49) / 50
+    val maxSnapshotAgeMs = maxOf(5_000L, batchCount * RISK_POLL_INTERVAL_MS + 1_000L)
     val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(walletBalance, baseConfig)
 
@@ -1373,13 +1383,13 @@ class AgentOrchestrator(
         if (now - lastWarning >= 15_000L) {
           lastRiskDataWarningAt[position.contractAddress] = now
           repository.addLog(AgentType.RISK, LogLevel.WARN,
-            "RISK DATA UNAVAILABLE • ${position.symbol} • no valid PumpSwap pair snapshot; stale quote ignored",
+            "RISK DATA UNAVAILABLE • ${position.symbol} • no valid Jupiter market snapshot; stale quote ignored",
             position.contractAddress)
         }
         continue
       }
       val ageMs = now - market.fetchedAtMillis
-      if (ageMs !in 0..5_000L) {
+      if (ageMs < 0L || ageMs > maxSnapshotAgeMs) {
         repository.addLog(AgentType.RISK, LogLevel.WARN,
           "RISK DATA STALE • ${position.symbol} • age ${ageMs}ms; exit evaluation skipped",
           position.contractAddress)
@@ -1410,7 +1420,7 @@ class AgentOrchestrator(
       })
       if (features.sampleCount >= 4) {
         repository.addLog(AgentType.RISK, LogLevel.INFO,
-          "RISK FLOW ${position.symbol} • PumpSwap • 5m buys ${market.buys5m}/sells ${market.sells5m} • vol ${formatCompact(market.volume5mUsd)} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • liquidity ${String.format(Locale.US, "%.1f", features.liquidityChangePct)}%",
+          "RISK FLOW ${position.symbol} • Jupiter • 5m buys ${market.buys5m}/sells ${market.sells5m} • vol ${formatCompact(market.volume5mUsd)} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • liquidity ${String.format(Locale.US, "%.1f", features.liquidityChangePct)}%",
           position.contractAddress)
       }
       evaluateRiskOnMarketUpdate(position, market.marketCapUsd, market.liquidityUsd, config)
