@@ -71,7 +71,7 @@ class AgentOrchestrator(
   private val pumpPortal: PumpPortalWebSocketClient
 ) {
   companion object {
-    private const val RISK_POLL_INTERVAL_MS = 15_000L
+    private const val RISK_POLL_INTERVAL_MS = 1_000L
     private const val PENDING_MARKET_TTL_MS = 15 * 60_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
     private const val JUPITER_RETRY_INTERVAL_MS = 1_050L
@@ -89,7 +89,7 @@ class AgentOrchestrator(
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
   // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
   private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
-  private val nativeAnalyst = NativeAnalystClient { walletStore.jupiterApiKey() }
+  private val nativeAnalyst = NativeAnalystClient { walletStore.jupiterApiKey() }\n  private val dexScreenerRisk = DexScreenerRiskClient()
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
@@ -1354,39 +1354,60 @@ class AgentOrchestrator(
   private suspend fun pollOpenPositions() {
     val baseConfig = _currentConfig.value
     val isPaper = !baseConfig.isLiveMode
-    val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
-    val config = applyCapitalProfile(walletBalance, baseConfig)
     val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
     if (activePositions.isEmpty()) return
+
+    // One batched request per cycle: five open positions do not create five HTTP calls.
+    val byMint = activePositions.distinctBy { it.contractAddress.lowercase() }
+    val snapshots = dexScreenerRisk.fetchPumpSwapMarkets(byMint.map { it.contractAddress })
+    val now = System.currentTimeMillis()
+    val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
+    val config = applyCapitalProfile(walletBalance, baseConfig)
+
     for (position in activePositions) {
-      val market = nativeAnalyst.fetchJupiterMarket(position.contractAddress, position.pool, JupiterRequestPriority.BACKGROUND) ?: continue
-      if (market.marketCapUsd > 0.0) {
-        repository.recordMarketTick(com.example.data.local.MarketTickEntity(
-          mint = position.contractAddress,
-          priceUsd = market.priceUsd,
-          marketCapUsd = market.marketCapUsd,
-          liquidityUsd = market.liquidityUsd
-        ))
-        val history = repository.getMarketTicks(position.contractAddress)
-        val features = MarketIntelligenceEngine.analyze(history.map {
-          MarketTick(
-            timestampMillis = it.timestampMillis,
-            price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
-            liquidityUsd = it.liquidityUsd,
-            buyVolumeUsd = it.buyVolumeUsd,
-            sellVolumeUsd = it.sellVolumeUsd,
-            buyCount = it.buyCount,
-            sellCount = it.sellCount
-          )
-        })
-        if (features.sampleCount >= 4) {
-          repository.addLog(AgentType.RISK, LogLevel.INFO,
-            "MARKET REGIME ${position.symbol} • ${features.regime} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • volatility ${String.format(Locale.US, "%.2f", features.volatilityPct)}% • liquidity ${String.format(Locale.US, "%.1f", features.liquidityChangePct)}%",
-            position.contractAddress)
-        }
-        evaluateRiskOnMarketUpdate(position, market.marketCapUsd, market.liquidityUsd, config)
+      val market = snapshots[position.contractAddress.lowercase()]
+      if (market == null) {
+        repository.addLog(AgentType.RISK, LogLevel.WARN,
+          "RISK DATA UNAVAILABLE • ${position.symbol} • no valid PumpSwap pair snapshot; stale quote ignored",
+          position.contractAddress)
+        continue
       }
-      delay(250L)
+      val ageMs = now - market.fetchedAtMillis
+      if (ageMs !in 0..5_000L) {
+        repository.addLog(AgentType.RISK, LogLevel.WARN,
+          "RISK DATA STALE • ${position.symbol} • age ${ageMs}ms; exit evaluation skipped",
+          position.contractAddress)
+        continue
+      }
+
+      repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+        mint = position.contractAddress,
+        priceUsd = market.priceUsd,
+        marketCapUsd = market.marketCapUsd,
+        liquidityUsd = market.liquidityUsd,
+        buyVolumeUsd = market.volume5mUsd,
+        sellVolumeUsd = 0.0,
+        buyCount = market.buys5m,
+        sellCount = market.sells5m
+      ))
+      val history = repository.getMarketTicks(position.contractAddress)
+      val features = MarketIntelligenceEngine.analyze(history.map {
+        MarketTick(
+          timestampMillis = it.timestampMillis,
+          price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+          liquidityUsd = it.liquidityUsd,
+          buyVolumeUsd = it.buyVolumeUsd,
+          sellVolumeUsd = it.sellVolumeUsd,
+          buyCount = it.buyCount,
+          sellCount = it.sellCount
+        )
+      })
+      if (features.sampleCount >= 4) {
+        repository.addLog(AgentType.RISK, LogLevel.INFO,
+          "RISK FLOW ${position.symbol} • PumpSwap • 5m buys ${market.buys5m}/sells ${market.sells5m} • vol ${formatCompact(market.volume5mUsd)} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • liquidity ${String.format(Locale.US, "%.1f", features.liquidityChangePct)}%",
+          position.contractAddress)
+      }
+      evaluateRiskOnMarketUpdate(position, market.marketCapUsd, market.liquidityUsd, config)
     }
   }
 
