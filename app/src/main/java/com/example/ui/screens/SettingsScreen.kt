@@ -72,8 +72,11 @@ fun SettingsScreen(
   onShowFeedback: (String) -> Unit,
   jupiterApiKeySaved: Boolean,
   onSaveJupiterApiKey: (String) -> Unit,
+  heliusApiKeySaved: Boolean,
+  onSaveHeliusApiKey: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
+  var heliusApiKeyInput by remember { mutableStateOf("") }
   // Local form states synchronized when DataStore updates
   var fullAutoMode by remember { mutableStateOf(config.fullAutoModeEnabled) }
   var scoutAuto by remember { mutableStateOf(config.scoutAutoEnabled) }
@@ -541,6 +544,24 @@ fun SettingsScreen(
         }
       }
 
+
+      item {
+        AgentConfigSection(title = "HELIUS API • RISK STREAM", accentColor = RiskTint) {
+          Text(text = if (heliusApiKeySaved) "Helius API key saved securely" else "No Helius API key saved",
+            color = if (heliusApiKeySaved) ProfitGreen else TextSecondary, style = MaterialTheme.typography.bodySmall)
+          OutlinedTextField(value = heliusApiKeyInput, onValueChange = { heliusApiKeyInput = it },
+            label = { Text("Helius API Key") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
+            colors = terminalTextFieldColors(), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth())
+          Button(onClick = { val key = heliusApiKeyInput.trim(); if (key.isNotBlank()) { onSaveHeliusApiKey(key); heliusApiKeyInput = ""; onShowFeedback("Helius API key saved securely") } },
+            enabled = heliusApiKeyInput.isNotBlank(), modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)) { Text("Save Helius API Key") }
+          Text("Encrypted with Android Keystore. Standard logsSubscribe only; events are telemetry, not standalone SELL signals.",
+            color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+      }
 
       item { Spacer(modifier = Modifier.height(8.dp)) }
     }
