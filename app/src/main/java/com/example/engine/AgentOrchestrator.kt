@@ -74,7 +74,7 @@ class AgentOrchestrator(
     private const val RISK_POLL_INTERVAL_MS = 1_050L
     private const val PENDING_MARKET_TTL_MS = 15 * 60_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
-    private const val JUPITER_RETRY_INTERVAL_MS = 1_050L
+    private const val JUPITER_RETRY_INTERVAL_MS = 2_000L
     private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
   }
@@ -1364,6 +1364,7 @@ class AgentOrchestrator(
     val byMint = activePositions.distinctBy { it.contractAddress.lowercase() }
     val snapshots = jupiterRisk.fetchMarkets(byMint.map { it.contractAddress })
     val now = System.currentTimeMillis()
+    val maxSnapshotAgeMs = maxOf(5_000L, byMint.size * RISK_POLL_INTERVAL_MS + 1_000L)
     val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(walletBalance, baseConfig)
 
@@ -1380,7 +1381,7 @@ class AgentOrchestrator(
         continue
       }
       val ageMs = now - market.fetchedAtMillis
-      if (ageMs !in 0..5_000L) {
+      if (ageMs < 0L || ageMs > maxSnapshotAgeMs) {
         repository.addLog(AgentType.RISK, LogLevel.WARN,
           "RISK DATA STALE • ${position.symbol} • age ${ageMs}ms; exit evaluation skipped",
           position.contractAddress)
