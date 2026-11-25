@@ -206,8 +206,13 @@ class AgentOrchestrator(
     }
 
     val riskPollJob = scope.launch {
+      // One global cadence for every open position. Slow cycles never overlap;
+      // missed ticks are skipped rather than queued.
+      var nextPollAtMs = System.nanoTime() / 1_000_000L
       while (isActive) {
-        delay(RISK_POLL_INTERVAL_MS)
+        nextPollAtMs += RISK_POLL_INTERVAL_MS
+        val waitMs = (nextPollAtMs - System.nanoTime() / 1_000_000L).coerceAtLeast(0L)
+        if (waitMs > 0L) delay(waitMs)
         pollOpenPositions()
       }
     }
@@ -1359,12 +1364,13 @@ class AgentOrchestrator(
     val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
     if (activePositions.isEmpty()) return
 
-    // Jupiter's token search is queried sequentially per mint on the dedicated API-key lane.
-    // The client enforces a 1,050 ms minimum request interval; position count is not hard-capped.
+    // One universal Jupiter Tokens V2 batch covers up to 50 active mints.
+    // Additional batches are serialized at 1,050 ms; there is no position-count cap.
     val byMint = activePositions.distinctBy { it.contractAddress.lowercase() }
     val snapshots = jupiterRisk.fetchMarkets(byMint.map { it.contractAddress })
     val now = System.currentTimeMillis()
-    val maxSnapshotAgeMs = maxOf(5_000L, byMint.size * RISK_POLL_INTERVAL_MS + 1_000L)
+    val batchCount = (byMint.size + 49) / 50
+    val maxSnapshotAgeMs = maxOf(5_000L, batchCount * RISK_POLL_INTERVAL_MS + 1_000L)
     val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(walletBalance, baseConfig)
 
