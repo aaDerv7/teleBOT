@@ -61,6 +61,16 @@ class LightningWalletStore(context: Context) {
   }
   fun hasWithdrawalPrivateKey(): Boolean = !prefs.getString("withdrawal_secret", null).isNullOrBlank()
 
+  @Synchronized fun clearLegacyHeliusCredentials() {
+    prefs.edit().remove("helius_api_key").apply()
+    runCatching {
+      KeyStore.getInstance("AndroidKeyStore").apply {
+        load(null)
+        deleteEntry("telebot_helius_api_key")
+      }
+    }
+  }
+
   fun publicAddress(): String? = prefs.getString("address", null)
   fun recipientAddress(): String? = prefs.getString("recipient_address", null)
   @Synchronized fun saveRecipientAddress(address: String) {
