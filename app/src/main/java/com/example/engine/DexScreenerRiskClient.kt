@@ -7,6 +7,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 
 data class DexScreenerRiskSnapshot(
   val mint: String,
@@ -30,6 +31,8 @@ class DexScreenerRiskClient {
   companion object {
     private const val MAX_MINTS_PER_REQUEST = 30
   }
+
+  private val pinnedPairByMint = ConcurrentHashMap<String, String>()
 
   private val http = OkHttpClient.Builder()
     .connectTimeout(3, TimeUnit.SECONDS)
@@ -71,9 +74,13 @@ class DexScreenerRiskClient {
             val txns5m = pair.optJSONObject("txns")?.optJSONObject("m5") ?: JSONObject()
             val volume5m = pair.optJSONObject("volume")?.optDouble("m5", 0.0) ?: 0.0
             val change5m = pair.optJSONObject("priceChange")?.optDouble("m5", 0.0) ?: 0.0
+            val pairAddress = pair.optString("pairAddress")
+            if (pairAddress.isBlank()) continue
+            val pinnedPair = pinnedPairByMint[mint.lowercase()]
+            if (pinnedPair != null && !pairAddress.equals(pinnedPair, true)) continue
             val snapshot = DexScreenerRiskSnapshot(
               mint = mint,
-              pairAddress = pair.optString("pairAddress"),
+              pairAddress = pairAddress,
               dexId = dexId,
               priceUsd = price,
               marketCapUsd = marketCap,
@@ -88,9 +95,11 @@ class DexScreenerRiskClient {
           }
 
           candidates.mapNotNull { (mint, options) ->
-            // Prefer the deepest PumpSwap pool. Once chosen, RISK continues to use this
-            // pool identity for the current snapshot; it never falls back to Raydium.
-            options.maxByOrNull { it.liquidityUsd }?.let { mint to it }
+            // Pin one PumpSwap pair for the life of this monitor instance; never hop
+            // to a different pool just because another pair becomes deeper.
+            val selected = options.maxByOrNull { it.liquidityUsd } ?: return@mapNotNull null
+            val pair = pinnedPairByMint.putIfAbsent(mint, selected.pairAddress) ?: selected.pairAddress
+            options.firstOrNull { it.pairAddress.equals(pair, true) }?.let { mint to it }
           }.toMap()
         }
       }.getOrElse { emptyMap() }
