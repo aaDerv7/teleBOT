@@ -224,50 +224,15 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
     mint: String,
     fallbackPool: String,
     priority: JupiterRequestPriority = JupiterRequestPriority.NEW_MIGRATION
-  ): JupiterMarketData? = withContext(Dispatchers.IO) {
-    val market = jupiterScheduler.execute(priority) {
-      val request = Request.Builder()
-        .url("https://api.jup.ag/tokens/v2/search?query=$mint")
-        .header("Accept", "application/json")
-        .apply { jupiterApiKeyProvider()?.takeIf { it.isNotBlank() }?.let { header("x-api-key", it) } }
-        .build()
-      runCatching {
-        http.newCall(request).execute().use { response ->
-          if (!response.isSuccessful) return@use null
-          val tokens = JSONArray(response.body?.string().orEmpty())
-          var token: JSONObject? = null
-          for (i in 0 until tokens.length()) {
-            val item = tokens.optJSONObject(i) ?: continue
-            if (item.optString("id").equals(mint, true)) {
-              token = item
-              break
-            }
-          }
-          val data = token ?: return@use null
-          val liquidity = data.optDouble("liquidity", 0.0).coerceAtLeast(0.0)
-          val marketCap = data.optDouble("mcap", data.optDouble("fdv", 0.0)).coerceAtLeast(0.0)
-          if (liquidity <= 0.0 || marketCap <= 0.0) return@use null
-          JupiterMarketData(
-            symbol = data.optString("symbol"),
-            tokenName = data.optString("name").takeIf { it.isNotBlank() },
-            imageUrl = data.optString("icon").takeIf { it.startsWith("https://") || it.startsWith("http://") },
-            liquidityUsd = liquidity,
-            marketCapUsd = marketCap,
-            priceUsd = data.optDouble("usdPrice", Double.NaN).takeIf { it.isFinite() },
-            pool = fallbackPool.ifBlank { "Unknown" }
-          )
-        }
-      }.getOrNull()
-    }
-    if (market != null) marketSnapshots[mint] = CachedMarket(market, System.currentTimeMillis())
-    market
-  }
+  ): JupiterMarketData? = fetchJupiterMarketPublic(mint, fallbackPool, priority)
+
   /** Keyless Jupiter lane reserved for retrying tokens that are still pending indexing. */
   suspend fun fetchJupiterMarketPublic(
     mint: String,
-    fallbackPool: String
+    fallbackPool: String,
+    priority: JupiterRequestPriority = JupiterRequestPriority.BACKGROUND
   ): JupiterMarketData? = withContext(Dispatchers.IO) {
-    val market = publicJupiterScheduler.execute(JupiterRequestPriority.BACKGROUND) {
+    val market = publicJupiterScheduler.execute(priority) {
       val request = Request.Builder()
         .url("https://api.jup.ag/tokens/v2/search?query=$mint")
         .header("Accept", "application/json")
