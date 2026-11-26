@@ -396,7 +396,7 @@ private fun ActivePositionCard(
       ) {
         MetricColumn("Entry MC", "$${formatCompactNumber(position.entryMarketCapUsd)}")
         MetricColumn("Current MC", "$${formatCompactNumber(position.currentMarketCapUsd)}")
-        MetricColumn("Size", "${String.format(Locale.US, "%.2f", position.investedSol)} SOL")
+        MetricColumn("Size", "${String.format(Locale.US, "%.4f", position.investedSol)} SOL")
       }
 
       OutlinedButton(
