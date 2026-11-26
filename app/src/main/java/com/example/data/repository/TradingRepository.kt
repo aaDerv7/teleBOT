@@ -393,6 +393,14 @@ class TradingRepository(private val database: AppDatabase) {
           maxOf(pos.lastQuantSellTargetPct, harvestTargetCumulativePct ?: soldPct).coerceIn(0.0, 100.0)
         )
       } else null
+      val profitCapture = if (clampedFraction >= 0.999999) {
+        com.example.engine.ProfitCaptureAnalytics.calculate(
+          originalInvestedSol = originalBasis,
+          cumulativeRealizedPnlSol = cumulativeRealizedPnl,
+          entryMarketCapUsd = pos.entryMarketCapUsd,
+          peakMarketCapUsd = pos.peakMarketCapUsd
+        )
+      } else null
 
       val wallet = walletDao.getWalletOnce(walletId(pos.isPaper)) ?: defaultWallet(pos.isPaper)
       walletDao.upsert(
@@ -417,7 +425,9 @@ class TradingRepository(private val database: AppDatabase) {
           cumulativeSoldPct = harvestState?.get(2) ?: pos.cumulativeSoldPct,
           remainingPct = harvestState?.get(3) ?: pos.remainingPct,
           lastQuantSellTargetPct = harvestState?.get(4) ?: pos.lastQuantSellTargetPct,
-          lastSellMarketCapUsd = harvestMarketCapUsd ?: pos.lastSellMarketCapUsd
+          lastSellMarketCapUsd = harvestMarketCapUsd ?: pos.lastSellMarketCapUsd,
+          profitCaptureEfficiencyPct = profitCapture?.efficiencyPct ?: pos.profitCaptureEfficiencyPct,
+          missedUpsideSol = profitCapture?.missedUpsideSol ?: pos.missedUpsideSol
         )
       } else {
         // Partial sell leaves remaining exposure open
