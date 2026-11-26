@@ -1278,7 +1278,6 @@ class AgentOrchestrator(
       }
       val settlement = lightningClient.getWalletSettlement(signature, walletAddress, position.contractAddress)
       if (settlement == null) {
-        keepPendingForReconciliation = true
         repository.addLog(AgentType.RISK, LogLevel.ERROR,
           "SELL CONFIRMED BUT SETTLEMENT UNAVAILABLE • position locked pending manual reconciliation",
           position.contractAddress)
