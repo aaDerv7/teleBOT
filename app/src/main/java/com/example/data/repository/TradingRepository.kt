@@ -366,7 +366,7 @@ class TradingRepository(private val database: AppDatabase) {
       val pos = positionDao.getById(positionId) ?: return@withTransaction null
       if (pos.status == PositionStatus.CLOSED.name) return@withTransaction null
 
-      val clampedFraction = sellFraction.coerceIn(0.05, 1.0)
+      val clampedFraction = sellFraction.coerceIn(0.000001, 1.0)
       val unrealizedPnlBeforeSell = pos.pnlSol - pos.realizedPnlSol
       val realizedPnlSol = exitPnlSol ?: (unrealizedPnlBeforeSell * clampedFraction)
       val returnedSol = (pos.investedSol * clampedFraction + realizedPnlSol).coerceAtLeast(0.0)
