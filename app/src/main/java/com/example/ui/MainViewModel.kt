@@ -10,6 +10,7 @@ import com.example.data.local.PortfolioSnapshotEntity
 import com.example.data.local.PositionEntity
 import com.example.data.local.WalletBalanceEntity
 import com.example.data.local.TradeExecutionEntity
+import org.json.JSONObject
 import com.example.data.preferences.SettingsPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.model.AgentConfig
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -45,6 +47,15 @@ data class DashboardUiState(
   val totalPnlPct: Double = 0.0,
   val multiplier: Double = 1.0,
   val isServiceRunning: Boolean = false
+)
+
+data class TradeSnapshotInfo(
+  val capturedAtMillis: Long,
+  val marketTimestampMillis: Long?,
+  val marketPriceUsd: Double?,
+  val marketCapUsd: Double?,
+  val liquidityUsd: Double?,
+  val dataStatus: String
 )
 
 data class WalletUiState(
@@ -180,6 +191,38 @@ class MainViewModel(
   private val closedPositionsFlow = configState.flatMapLatest { cfg ->
     repository.observeClosedPositions(isPaper = !cfg.isLiveMode)
   }
+
+  val closedSnapshotInfoState: StateFlow<Map<Long, TradeSnapshotInfo>> = closedPositionsFlow
+    .mapLatest { positions ->
+      val result = linkedMapOf<Long, TradeSnapshotInfo>()
+      for (position in positions) {
+        val snapshot = repository.getLatestLifecycleSnapshotForPosition(position.id) ?: continue
+        val marketTimestamp = runCatching {
+          JSONObject(snapshot.snapshotJson).optLong("marketTimestampMillis").takeIf { it > 0L }
+        }.getOrNull()
+        val hasPrice = snapshot.marketPriceUsd?.let { it.isFinite() && it > 0.0 } == true
+        val hasMarketCap = snapshot.marketCapUsd?.let { it.isFinite() && it > 0.0 } == true
+        val hasLiquidity = snapshot.liquidityUsd?.let { it.isFinite() && it > 0.0 } == true
+        val ageMs = marketTimestamp?.let { (snapshot.timestampMillis - it).coerceAtLeast(0L) }
+        val status = when {
+          hasPrice && hasMarketCap && hasLiquidity && ageMs != null && ageMs <= 15_000L -> "FRESH"
+          hasPrice && hasMarketCap && hasLiquidity && ageMs != null && ageMs <= 60_000L -> "DELAYED"
+          hasPrice && hasMarketCap && hasLiquidity -> "STALE"
+          hasPrice || hasMarketCap || hasLiquidity -> "PARTIAL DATA"
+          else -> "NO MARKET DATA"
+        }
+        result[position.id] = TradeSnapshotInfo(
+          capturedAtMillis = snapshot.timestampMillis,
+          marketTimestampMillis = marketTimestamp,
+          marketPriceUsd = snapshot.marketPriceUsd,
+          marketCapUsd = snapshot.marketCapUsd,
+          liquidityUsd = snapshot.liquidityUsd,
+          dataStatus = status
+        )
+      }
+      result
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
   private val walletFlow = configState.flatMapLatest { cfg ->
     repository.observeWallet(isPaper = !cfg.isLiveMode)
