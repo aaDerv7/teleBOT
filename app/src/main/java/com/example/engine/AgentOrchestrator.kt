@@ -499,7 +499,7 @@ class AgentOrchestrator(
     val features = MarketIntelligenceEngine.analyze(history.map {
       MarketTick(
         timestampMillis = it.timestampMillis,
-        price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+        price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
         liquidityUsd = it.liquidityUsd,
         buyVolumeUsd = it.buyVolumeUsd,
         sellVolumeUsd = it.sellVolumeUsd,
@@ -1339,7 +1339,7 @@ class AgentOrchestrator(
     val features = MarketIntelligenceEngine.analyze(history.map {
       MarketTick(
         timestampMillis = it.timestampMillis,
-        price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+        price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
         liquidityUsd = it.liquidityUsd,
         buyVolumeUsd = it.buyVolumeUsd,
         sellVolumeUsd = it.sellVolumeUsd,
@@ -1410,7 +1410,7 @@ class AgentOrchestrator(
       val features = MarketIntelligenceEngine.analyze(history.map {
         MarketTick(
           timestampMillis = it.timestampMillis,
-          price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+          price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
           liquidityUsd = it.liquidityUsd,
           buyVolumeUsd = it.buyVolumeUsd,
           sellVolumeUsd = it.sellVolumeUsd,
@@ -1418,11 +1418,8 @@ class AgentOrchestrator(
           sellCount = it.sellCount
         )
       })
-      if (features.sampleCount >= 4) {
-        repository.addLog(AgentType.RISK, LogLevel.INFO,
-          "RISK FLOW ${position.symbol} • Jupiter • 5m buys ${market.buys5m}/sells ${market.sells5m} • vol ${formatCompact(market.volume5mUsd)} • momentum ${String.format(Locale.US, "%.2f", features.momentumPct)}% • liquidity ${String.format(Locale.US, "%.1f", features.liquidityChangePct)}%",
-          position.contractAddress)
-      }
+      // Do not emit a log on every 1.05s polling cycle. Logs are reserved for
+      // state transitions, warnings and execution decisions to keep forensic traces useful.
       evaluateRiskOnMarketUpdate(position, market.marketCapUsd, market.liquidityUsd, config)
     }
   }
@@ -1648,7 +1645,7 @@ class AgentOrchestrator(
     val features = MarketIntelligenceEngine.analyze(history.map {
       MarketTick(
         timestampMillis = it.timestampMillis,
-        price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+        price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
         liquidityUsd = it.liquidityUsd, buyVolumeUsd = it.buyVolumeUsd,
         sellVolumeUsd = it.sellVolumeUsd, buyCount = it.buyCount, sellCount = it.sellCount
       )
@@ -1770,7 +1767,7 @@ class AgentOrchestrator(
     val features = MarketIntelligenceEngine.analyze(history.map {
       MarketTick(
         timestampMillis = it.timestampMillis,
-        price = it.priceUsd?.takeIf { price -> price > 0.0 } ?: it.marketCapUsd,
+        price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
         liquidityUsd = it.liquidityUsd, buyVolumeUsd = it.buyVolumeUsd,
         sellVolumeUsd = it.sellVolumeUsd, buyCount = it.buyCount, sellCount = it.sellCount
       )
