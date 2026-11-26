@@ -77,3 +77,36 @@ object DynamicHarvestPolicy {
     return sold to remaining
   }
 }
+
+
+data class ProfitCaptureMetrics(
+  val efficiencyPct: Double,
+  val missedUpsideSol: Double,
+  val peakPotentialPnlSol: Double
+)
+
+/**
+ * MC-based upside estimate. This is a diagnostic proxy, not a guaranteed executable quote.
+ * It assumes market-cap return approximates token-price return over the position lifecycle.
+ */
+object ProfitCaptureAnalytics {
+  fun calculate(
+    originalInvestedSol: Double,
+    cumulativeRealizedPnlSol: Double,
+    entryMarketCapUsd: Double,
+    peakMarketCapUsd: Double
+  ): ProfitCaptureMetrics? {
+    if (!originalInvestedSol.isFinite() || originalInvestedSol <= 0.0 ||
+      !cumulativeRealizedPnlSol.isFinite() ||
+      !entryMarketCapUsd.isFinite() || entryMarketCapUsd <= 0.0 ||
+      !peakMarketCapUsd.isFinite() || peakMarketCapUsd <= 0.0) return null
+    val peakUpsidePct = (peakMarketCapUsd / entryMarketCapUsd - 1.0).coerceAtLeast(0.0)
+    val peakPotential = originalInvestedSol * peakUpsidePct
+    if (peakPotential <= 0.0) return ProfitCaptureMetrics(0.0, 0.0, 0.0)
+    return ProfitCaptureMetrics(
+      efficiencyPct = cumulativeRealizedPnlSol / peakPotential * 100.0,
+      missedUpsideSol = (peakPotential - cumulativeRealizedPnlSol).coerceAtLeast(0.0),
+      peakPotentialPnlSol = peakPotential
+    )
+  }
+}
