@@ -172,7 +172,16 @@ fun PositionsAndLogsScreen(
                 )
               }
               items(closedPositions, key = { "closed_${it.id}" }) { closed ->
-                ClosedPositionRow(position = closed, timeFormatter = timeFormatter, relatedLogs = logs.filter { it.contractAddress.equals(closed.contractAddress, ignoreCase = true) }, executions = executions.filter { it.positionId == closed.id })
+                ClosedPositionRow(
+                  position = closed,
+                  timeFormatter = timeFormatter,
+                  relatedLogs = logs.filter {
+                    it.contractAddress.equals(closed.contractAddress, ignoreCase = true) &&
+                      it.timestampMillis >= closed.openedAtMillis &&
+                      it.timestampMillis <= (closed.closedAtMillis ?: Long.MAX_VALUE)
+                  }.takeLast(12),
+                  executions = executions.filter { it.positionId == closed.id }
+                )
               }
             }
           }
