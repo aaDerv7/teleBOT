@@ -51,7 +51,9 @@ object DynamicHarvestPolicy {
     ).coerceIn(0.0, 100.0)
 
     // A previously selected target is immutable for this position unless QUANT raises it.
-    if (target <= lastQuantSellTargetPct + 1e-9 || target <= soldPct + 1e-9) return null
+    val finalTargetNeedsDustCleanup = lastQuantSellTargetPct >= 100.0 - 1e-9 &&
+      remainingTokenAmount > maxOf(initialTokenAmount * 1e-8, 1e-12)
+    if ((!finalTargetNeedsDustCleanup && target <= lastQuantSellTargetPct + 1e-9) || target <= soldPct + 1e-9) return null
     val additionalInitialPct = (target - soldPct).coerceAtLeast(0.0)
     val remainingPct = (100.0 - soldPct).coerceAtLeast(0.0)
     if (remainingPct <= 1e-9) return null
