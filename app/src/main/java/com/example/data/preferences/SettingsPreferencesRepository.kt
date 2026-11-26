@@ -69,6 +69,7 @@ class SettingsPreferencesRepository(private val context: Context) {
     val EMERGENCY_EXIT_ENABLED = booleanPreferencesKey("risk_emergency_exit_enabled")
 
     // Bank
+    val AUTO_HARVEST_ENABLED = booleanPreferencesKey("bank_auto_harvest_enabled")
     val SELL_PERCENTAGE_PER_SIGNAL = doublePreferencesKey("bank_sell_pct_per_signal")
     val AUTO_COMPOUND_ENABLED = booleanPreferencesKey("bank_auto_compound_enabled")
     val PROFIT_REINVEST_RATE_PCT = doublePreferencesKey("bank_profit_reinvest_rate_pct")
@@ -115,6 +116,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       trailingStopPct = prefs[Keys.TRAILING_STOP_PCT] ?: 15.0,
       maxDrawdownPct = prefs[Keys.MAX_DRAWDOWN_PCT] ?: 25.0,
       emergencyExitEnabled = prefs[Keys.EMERGENCY_EXIT_ENABLED] ?: true,
+      autoHarvestEnabled = prefs[Keys.AUTO_HARVEST_ENABLED] ?: true,
       sellPercentagePerSignal = prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] ?: 100.0,
       autoCompoundEnabled = prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true,
       profitReinvestRatePct = prefs[Keys.PROFIT_REINVEST_RATE_PCT] ?: 50.0,
@@ -182,6 +184,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.MAX_DRAWDOWN_PCT] = config.maxDrawdownPct
       prefs[Keys.EMERGENCY_EXIT_ENABLED] = config.emergencyExitEnabled
 
+      prefs[Keys.AUTO_HARVEST_ENABLED] = config.autoHarvestEnabled
       prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] = config.sellPercentagePerSignal
       prefs[Keys.AUTO_COMPOUND_ENABLED] = config.autoCompoundEnabled
       prefs[Keys.PROFIT_REINVEST_RATE_PCT] = config.profitReinvestRatePct
