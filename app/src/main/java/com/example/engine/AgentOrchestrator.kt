@@ -1620,7 +1620,7 @@ class AgentOrchestrator(
         return
       }
       repository.addLog(
-        AgentType.QUANT, LogLevel.EXEC,
+        AgentType.ANALYST, LogLevel.EXEC,
         "DYNAMIC HARVEST • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • remaining ${String.format(Locale.US, "%.2f", updated.remainingPct)}% • next sell ${sellPercentOfRemainder}% of actual remainder",
         updated.contractAddress
       )
