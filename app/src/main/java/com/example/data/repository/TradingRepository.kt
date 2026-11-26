@@ -322,6 +322,22 @@ class TradingRepository(private val database: AppDatabase) {
     positionDao.claimForSell(positionId) > 0
   }
 
+  suspend fun initializePositionHarvest(positionId: Long, initialTokenAmount: Double?) {
+    if (initialTokenAmount == null || !initialTokenAmount.isFinite() || initialTokenAmount <= 0.0) return
+    database.withTransaction {
+      val pos = positionDao.getById(positionId) ?: return@withTransaction
+      if (pos.initialTokenAmount != null && pos.initialTokenAmount > 0.0) return@withTransaction
+      positionDao.update(pos.copy(
+        initialTokenAmount = initialTokenAmount,
+        confirmedSoldTokenAmount = 0.0,
+        remainingTokenAmount = initialTokenAmount,
+        cumulativeSoldPct = 0.0,
+        remainingPct = 100.0,
+        lastQuantSellTargetPct = 0.0
+      ))
+    }
+  }
+
   suspend fun releasePositionSellClaim(positionId: Long) {
     database.withTransaction { positionDao.releaseSellClaim(positionId) }
   }
@@ -341,19 +357,54 @@ class TradingRepository(private val database: AppDatabase) {
     exitPnlSol: Double? = null,
     sellFraction: Double = 1.0,
     reason: String,
-    solPriceUsd: Double
+    solPriceUsd: Double,
+    harvestSoldTokenAmount: Double? = null,
+    harvestTargetCumulativePct: Double? = null,
+    harvestMarketCapUsd: Double? = null
   ): PositionEntity? {
     val closed = database.withTransaction {
       val pos = positionDao.getById(positionId) ?: return@withTransaction null
       if (pos.status == PositionStatus.CLOSED.name) return@withTransaction null
 
-      val clampedFraction = sellFraction.coerceIn(0.05, 1.0)
+      val clampedFraction = sellFraction.coerceIn(0.000001, 1.0)
       val unrealizedPnlBeforeSell = pos.pnlSol - pos.realizedPnlSol
       val realizedPnlSol = exitPnlSol ?: (unrealizedPnlBeforeSell * clampedFraction)
       val returnedSol = (pos.investedSol * clampedFraction + realizedPnlSol).coerceAtLeast(0.0)
       val cumulativeRealizedPnl = pos.realizedPnlSol + realizedPnlSol
       val originalBasis = pos.originalInvestedSol.takeIf { it.isFinite() && it > 0.0 }
         ?: maxOf(pos.investedSol, pos.principalSol)
+
+      // Harvest accounting is committed in the same DB transaction as financial settlement.
+      val harvestState = if (harvestSoldTokenAmount != null) {
+        val initial = pos.initialTokenAmount?.takeIf { it.isFinite() && it > 0.0 }
+          ?: return@withTransaction null
+        val previousSold = pos.confirmedSoldTokenAmount.coerceAtLeast(0.0)
+        val remaining = pos.remainingTokenAmount?.takeIf { it.isFinite() && it >= 0.0 }
+          ?: (initial - previousSold).coerceAtLeast(0.0)
+        val soldNow = harvestSoldTokenAmount
+        if (!soldNow.isFinite() || soldNow <= 0.0 || soldNow > remaining + maxOf(initial * 1e-8, 1e-12)) {
+          return@withTransaction null
+        }
+        val totalSold = (previousSold + soldNow).coerceAtMost(initial)
+        val remainingNow = (initial - totalSold).coerceAtLeast(0.0)
+        val soldPct = (totalSold / initial * 100.0).coerceIn(0.0, 100.0)
+        listOf(
+          totalSold, remainingNow, soldPct, (100.0 - soldPct).coerceIn(0.0, 100.0),
+          maxOf(pos.lastQuantSellTargetPct, harvestTargetCumulativePct ?: soldPct).coerceIn(0.0, 100.0)
+        )
+      } else null
+      val harvestFullyClosed = harvestState?.get(1)?.let {
+        it <= maxOf((pos.initialTokenAmount ?: 0.0) * 1e-8, 1e-12)
+      }
+      val fullyClosed = if (harvestState != null) harvestFullyClosed == true else clampedFraction >= 0.999999
+      val profitCapture = if (fullyClosed) {
+        com.example.engine.ProfitCaptureAnalytics.calculate(
+          originalInvestedSol = originalBasis,
+          cumulativeRealizedPnlSol = cumulativeRealizedPnl,
+          entryMarketCapUsd = pos.entryMarketCapUsd,
+          peakMarketCapUsd = pos.peakMarketCapUsd
+        )
+      } else null
 
       val wallet = walletDao.getWalletOnce(walletId(pos.isPaper)) ?: defaultWallet(pos.isPaper)
       walletDao.upsert(
@@ -364,7 +415,7 @@ class TradingRepository(private val database: AppDatabase) {
         )
       )
 
-      val next = if (clampedFraction >= 0.99) {
+      val next = if (fullyClosed) {
         pos.copy(
           status = PositionStatus.CLOSED.name,
           pnlPct = if (originalBasis > 0.0) PositionPnlMath.percent(cumulativeRealizedPnl, originalBasis) else (exitPnlPct ?: pos.pnlPct),
@@ -372,7 +423,15 @@ class TradingRepository(private val database: AppDatabase) {
           realizedPnlSol = cumulativeRealizedPnl,
           currentValueSol = returnedSol,
           closedAtMillis = System.currentTimeMillis(),
-          closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else reason
+          closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else reason,
+          confirmedSoldTokenAmount = harvestState?.get(0) ?: pos.confirmedSoldTokenAmount,
+          remainingTokenAmount = harvestState?.get(1) ?: pos.remainingTokenAmount,
+          cumulativeSoldPct = harvestState?.get(2) ?: pos.cumulativeSoldPct,
+          remainingPct = harvestState?.get(3) ?: pos.remainingPct,
+          lastQuantSellTargetPct = harvestState?.get(4) ?: pos.lastQuantSellTargetPct,
+          lastSellMarketCapUsd = harvestMarketCapUsd ?: pos.lastSellMarketCapUsd,
+          profitCaptureEfficiencyPct = profitCapture?.efficiencyPct ?: pos.profitCaptureEfficiencyPct,
+          missedUpsideSol = profitCapture?.missedUpsideSol ?: pos.missedUpsideSol
         )
       } else {
         // Partial sell leaves remaining exposure open
@@ -390,7 +449,13 @@ class TradingRepository(private val database: AppDatabase) {
               originalBasis
             )
           } else 0.0,
-          closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else (pos.closeReason ?: reason)
+          closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else (pos.closeReason ?: reason),
+          confirmedSoldTokenAmount = harvestState?.get(0) ?: pos.confirmedSoldTokenAmount,
+          remainingTokenAmount = harvestState?.get(1) ?: pos.remainingTokenAmount,
+          cumulativeSoldPct = harvestState?.get(2) ?: pos.cumulativeSoldPct,
+          remainingPct = harvestState?.get(3) ?: pos.remainingPct,
+          lastQuantSellTargetPct = harvestState?.get(4) ?: pos.lastQuantSellTargetPct,
+          lastSellMarketCapUsd = harvestMarketCapUsd ?: pos.lastSellMarketCapUsd
         )
       }
       positionDao.update(next)

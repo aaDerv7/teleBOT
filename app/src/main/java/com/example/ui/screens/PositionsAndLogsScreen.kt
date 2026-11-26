@@ -401,6 +401,16 @@ private fun ActivePositionCard(
         MetricColumn("Current MC", "$${formatCompactNumber(position.currentMarketCapUsd)}")
         MetricColumn("Size", "${String.format(Locale.US, "%.4f", position.investedSol)} SOL")
       }
+      Text(
+        text = if (position.initialTokenAmount != null && position.initialTokenAmount > 0.0) {
+          "HARVEST • SOLD ${String.format(Locale.US, "%.1f", position.cumulativeSoldPct)}% • REMAINING ${String.format(Locale.US, "%.1f", position.remainingPct)}% • TARGET ${String.format(Locale.US, "%.1f", position.lastQuantSellTargetPct)}%"
+        } else {
+          "HARVEST • WAITING FOR CONFIRMED BUY TOKEN AMOUNT"
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = TextSecondary,
+        maxLines = 2
+      )
 
       OutlinedButton(
         onClick = onPanicSell,
@@ -493,6 +503,23 @@ private fun ClosedPositionRow(
           ForensicMetric("Market cap", snapshot.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { "$" + formatCompactNumber(it) } ?: "N/A")
           ForensicMetric("Token price", snapshot.marketPriceUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { String.format(Locale.US, "$%.10g", it) } ?: "N/A")
           ForensicMetric("Liquidity", snapshot.liquidityUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { "$" + formatCompactNumber(it) } ?: "N/A")
+        }
+
+        androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
+        Text("HARVEST & EXIT QUALITY", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
+        ForensicMetric("Peak MC", if (position.peakMarketCapUsd > 0.0) "$" + formatCompactNumber(position.peakMarketCapUsd) else "N/A")
+        ForensicMetric("Last SELL MC", position.lastSellMarketCapUsd?.takeIf { it > 0.0 }?.let { "$" + formatCompactNumber(it) } ?: "N/A")
+        if (position.initialTokenAmount != null && position.initialTokenAmount > 0.0) {
+          ForensicMetric("Cumulative sold", String.format(Locale.US, "%.2f%%", position.cumulativeSoldPct))
+          ForensicMetric("Remaining token", String.format(Locale.US, "%.2f%%", position.remainingPct))
+        } else {
+          ForensicMetric("Harvest tracking", "Unavailable • no confirmed initial token amount")
+        }
+        position.profitCaptureEfficiencyPct?.let {
+          ForensicMetric("Profit capture efficiency", String.format(Locale.US, "%.1f%%", it))
+        }
+        position.missedUpsideSol?.let {
+          ForensicMetric("Estimated missed upside at peak", String.format(Locale.US, "%.6f SOL", it))
         }
 
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)

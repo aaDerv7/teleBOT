@@ -12,6 +12,7 @@ import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.TargetPool
 import com.example.engine.DynamicExitPolicy
+import com.example.engine.DynamicHarvestPolicy
 import com.example.engine.DynamicExitTrigger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -863,6 +864,7 @@ class AgentOrchestrator(
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
+        repository.initializePositionHarvest(opened.id, 1.0) // Paper uses one synthetic whole-position unit; percentages remain exact.
         repository.attachPredictionToPosition(report.predictionId, opened.id)
         repository.recordExecution(TradeExecutionEntity(
           positionId = opened.id, contractAddress = report.mint, symbol = report.symbol,
@@ -1014,6 +1016,8 @@ class AgentOrchestrator(
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
+        // Live harvest is enabled only when the confirmed BUY transaction supplied an actual token delta.
+        repository.initializePositionHarvest(opened.id, settlement?.tokenAmountDelta?.takeIf { it > 0.0 }?.let { kotlin.math.abs(it) })
         repository.attachPredictionToPosition(report.predictionId, opened.id)
         repository.recordExecution(TradeExecutionEntity(
           positionId = opened.id, contractAddress = report.mint, symbol = report.symbol,
@@ -1237,7 +1241,13 @@ class AgentOrchestrator(
     return config.tradeSizeSol
   }
 
-  private suspend fun executeLiveSell(position: PositionEntity, sellPercent: Int, reason: String, config: AgentConfig) {
+  private suspend fun executeLiveSell(
+    position: PositionEntity,
+    sellPercent: Int,
+    reason: String,
+    config: AgentConfig,
+    harvestTargetCumulativePct: Double? = null
+  ) {
     if (!pendingLiveSells.add(position.id)) return
     var claimed = false
     var transactionSubmitted = false
@@ -1251,6 +1261,24 @@ class AgentOrchestrator(
         return
       }
       val percent = sellPercent.coerceIn(1, 100)
+      if (harvestTargetCumulativePct != null && position.initialTokenAmount != null) {
+        val trackedRemaining = position.remainingTokenAmount
+          ?.takeIf { it.isFinite() && it > 0.0 }
+        val chainRemaining = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
+        if (trackedRemaining == null || chainRemaining == null) {
+          repository.addLog(AgentType.RISK, LogLevel.ERROR,
+            "HARVEST BLOCKED • cannot verify on-chain token balance against Position ID",
+            position.contractAddress)
+          return
+        }
+        val tolerance = maxOf(trackedRemaining * 0.001, 1e-9)
+        if (kotlin.math.abs(chainRemaining - trackedRemaining) > tolerance) {
+          repository.addLog(AgentType.RISK, LogLevel.ERROR,
+            "HARVEST BLOCKED • on-chain balance differs from Position ID remainder • tracked ${String.format(Locale.US, "%.8f", trackedRemaining)} • chain ${String.format(Locale.US, "%.8f", chainRemaining)}",
+            position.contractAddress)
+          return
+        }
+      }
       val urgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
       val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
       val executionQuote = AdaptiveExecutionPolicy.quote(
@@ -1283,9 +1311,26 @@ class AgentOrchestrator(
           position.contractAddress)
         return
       }
-      val fraction = percent / 100.0
-      val costBasisSoldSol = position.investedSol * fraction
       val netReceivedSol = settlement.walletDeltaSol
+      val soldTokenAmount = settlement.tokenAmountDelta?.let { kotlin.math.abs(it) }
+      val harvestEnabled = harvestTargetCumulativePct != null && position.initialTokenAmount != null
+      val remainingTokenAmount = position.remainingTokenAmount
+      if (harvestEnabled && (soldTokenAmount == null || settlement.tokenAmountDelta!! >= 0.0 ||
+          remainingTokenAmount == null || remainingTokenAmount <= 0.0 ||
+          soldTokenAmount > remainingTokenAmount + maxOf(remainingTokenAmount * 1e-8, 1e-12))) {
+        repository.addLog(AgentType.RISK, LogLevel.ERROR,
+          "HARVEST RECONCILIATION FAILED • confirmed token delta missing or inconsistent • position remains locked",
+          position.contractAddress)
+        return
+      }
+      val fraction = if (harvestEnabled) {
+        (soldTokenAmount!! / remainingTokenAmount!!).coerceIn(0.0, 1.0)
+      } else percent / 100.0
+      if (fraction <= 0.0) {
+        repository.addLog(AgentType.RISK, LogLevel.ERROR, "SELL settlement reported zero token movement • position remains locked", position.contractAddress)
+        return
+      }
+      val costBasisSoldSol = position.investedSol * fraction
       val realizedNetPnlSol = netReceivedSol - costBasisSoldSol
       val realizedNetPnlPct = if (costBasisSoldSol > 0.0) realizedNetPnlSol / costBasisSoldSol * 100.0 else -100.0
       repository.recordExecution(TradeExecutionEntity(
@@ -1306,6 +1351,19 @@ class AgentOrchestrator(
         notes = "Confirmed SELL settlement; swap-level token delta and effective price are recorded when available."
       ))
       val sellMarket = repository.getMarketTicks(position.contractAddress, 1).lastOrNull()
+      val harvestAfter = if (harvestEnabled) DynamicHarvestPolicy.reconcile(
+        position.initialTokenAmount!!, position.confirmedSoldTokenAmount, soldTokenAmount!!
+      ) else null
+      val harvestSoldAfter = harvestAfter?.first
+      val harvestRemainingAfter = harvestAfter?.second
+      val harvestSoldPctAfter = if (harvestSoldAfter != null && position.initialTokenAmount!! > 0.0)
+        harvestSoldAfter / position.initialTokenAmount * 100.0 else null
+      val captureAfter = if (harvestEnabled) ProfitCaptureAnalytics.calculate(
+        position.originalInvestedSol.takeIf { it > 0.0 } ?: position.investedSol,
+        position.realizedPnlSol + realizedNetPnlSol,
+        position.entryMarketCapUsd,
+        position.peakMarketCapUsd
+      ) else null
       recordLifecycleSnapshot(
         positionId = position.id, mint = position.contractAddress, symbol = position.symbol,
         pool = position.pool, mode = "LIVE", eventType = "SELL",
@@ -1313,17 +1371,35 @@ class AgentOrchestrator(
         tokenAmountDelta = settlement.tokenAmountDelta,
         walletDeltaSol = settlement.walletDeltaSol, networkFeeSol = settlement.networkFeeSol,
         netPnlSol = realizedNetPnlSol, marketPriceUsd = sellMarket?.priceUsd,
-        marketCapUsd = sellMarket?.marketCapUsd, liquidityUsd = sellMarket?.liquidityUsd,
+        marketCapUsd = sellMarket?.marketCapUsd ?: position.currentMarketCapUsd, liquidityUsd = sellMarket?.liquidityUsd,
         momentumPct = sellFeatures.momentumPct, volatilityPct = sellFeatures.volatilityPct,
         liquidityChangePct = sellFeatures.liquidityChangePct,
         probabilityProfit = null, expectedNetReturnPct = null,
         predictionId = position.predictionId, transactionSignature = signature,
-        marketTimestampMillis = sellMarket?.timestampMillis
+        marketTimestampMillis = sellMarket?.timestampMillis,
+        initialTokenAmount = position.initialTokenAmount,
+        cumulativeSoldTokenAmount = harvestSoldAfter,
+        remainingTokenAmount = harvestRemainingAfter,
+        cumulativeSoldPct = harvestSoldPctAfter,
+        remainingPct = harvestSoldPctAfter?.let { (100.0 - it).coerceIn(0.0, 100.0) },
+        lastQuantSellTargetPct = harvestTargetCumulativePct,
+        peakMarketCapUsd = position.peakMarketCapUsd,
+        profitCaptureEfficiencyPct = captureAfter?.efficiencyPct,
+        missedUpsideSol = if (harvestTargetCumulativePct != null &&
+          harvestTargetCumulativePct >= 100.0 && harvestRemainingAfter != null &&
+          harvestRemainingAfter <= maxOf(position.initialTokenAmount!! * 1e-8, 1e-12))
+          captureAfter?.missedUpsideSol else null
       )
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
         position.contractAddress)
-      processClosedPosition(position, realizedNetPnlPct, realizedNetPnlSol, fraction, reason, config, alreadyClaimed = true)
+      processClosedPosition(
+        position, realizedNetPnlPct, realizedNetPnlSol, fraction, reason, config,
+        alreadyClaimed = true,
+        harvestSoldTokenAmount = if (harvestEnabled) soldTokenAmount else null,
+        harvestTargetCumulativePct = harvestTargetCumulativePct,
+        harvestMarketCapUsd = sellMarket?.marketCapUsd ?: position.currentMarketCapUsd
+      )
     } finally {
       if (claimed && !transactionSubmitted) repository.releasePositionSellClaim(position.id)
       pendingLiveSells.remove(position.id)
@@ -1477,7 +1553,8 @@ class AgentOrchestrator(
       maxDrawdownPct = config.maxDrawdownPct,
       trailingStopPct = config.trailingStopPct,
       takeProfitPct = config.takeProfitPct,
-      takeProfitAlreadyTaken = updated.closeReason == "TP",
+      // New positions use cumulative harvest; legacy positions retain the one-shot TP fallback.
+      takeProfitAlreadyTaken = updated.initialTokenAmount != null || updated.closeReason == "TP",
       configuredTakeProfitSellPct = config.sellPercentagePerSignal,
       momentumPct = exitFeatures.momentumPct,
       volatilityPct = exitFeatures.volatilityPct,
@@ -1495,21 +1572,72 @@ class AgentOrchestrator(
       val sellPercent = exitPlan.sellPercent
       val fraction = sellPercent / 100.0
       repository.addLog(
-        AgentType.RISK,
-        LogLevel.EXEC,
-        "$triggerReason triggered on ${updated.symbol} • dynamic sell $sellPercent% • ${formatSignedPct(updated.pnlPct)} • $aggregateRiskSummary",
+        AgentType.RISK, LogLevel.EXEC,
+        "$triggerReason triggered on ${updated.symbol} • full/legacy exit $sellPercent% • ${formatSignedPct(updated.pnlPct)} • $aggregateRiskSummary",
         updated.contractAddress
       )
       if (!updated.isPaper) {
-        executeLiveSell(updated, sellPercent, triggerReason, config)
+        executeLiveSell(
+          updated, sellPercent, triggerReason, config,
+          harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 }
+        )
       } else {
+        val remainingSynthetic = updated.remainingTokenAmount
         processClosedPosition(
           position = updated,
           exitPnlPct = updated.pnlPct,
           exitPnlSol = updated.pnlSol * fraction,
           sellFraction = fraction,
           reason = triggerReason,
-          config = config
+          config = config,
+          harvestSoldTokenAmount = if (remainingSynthetic != null && updated.initialTokenAmount != null) remainingSynthetic else null,
+          harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 },
+          harvestMarketCapUsd = updated.currentMarketCapUsd
+        )
+      }
+      return
+    }
+
+    // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
+    val harvest = if (exitFeatures.sampleCount >= 4) DynamicHarvestPolicy.evaluate(
+      pnlPct = updated.pnlPct,
+      takeProfitPct = config.takeProfitPct,
+      momentumPct = exitFeatures.momentumPct,
+      volatilityPct = exitFeatures.volatilityPct,
+      liquidityDropPct = liquidityAssessment.dropPct,
+      initialTokenAmount = updated.initialTokenAmount ?: 0.0,
+      confirmedSoldTokenAmount = updated.confirmedSoldTokenAmount,
+      remainingTokenAmount = updated.remainingTokenAmount ?: 0.0,
+      cumulativeSoldPct = updated.cumulativeSoldPct,
+      lastQuantSellTargetPct = updated.lastQuantSellTargetPct
+    ) else null
+    if (harvest != null) {
+      val sellPercentOfRemainder = (harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
+      if (sellPercentOfRemainder < 1) {
+        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+          "DYNAMIC HARVEST • target increment is below PumpPortal's 1% execution granularity; waiting for a larger target",
+          updated.contractAddress)
+        return
+      }
+      repository.addLog(
+        AgentType.ANALYST, LogLevel.EXEC,
+        "DYNAMIC HARVEST • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • remaining ${String.format(Locale.US, "%.2f", updated.remainingPct)}% • next sell ${sellPercentOfRemainder}% of actual remainder",
+        updated.contractAddress
+      )
+      if (!updated.isPaper) {
+        executeLiveSell(updated, sellPercentOfRemainder, "DYNAMIC_HARVEST", config, harvest.targetCumulativePct)
+      } else {
+        val syntheticSold = (updated.remainingTokenAmount ?: 0.0) * harvest.sellFractionOfRemaining
+        processClosedPosition(
+          position = updated,
+          exitPnlPct = updated.pnlPct,
+          exitPnlSol = updated.pnlSol * harvest.sellFractionOfRemaining,
+          sellFraction = harvest.sellFractionOfRemaining,
+          reason = "DYNAMIC_HARVEST",
+          config = config,
+          harvestSoldTokenAmount = syntheticSold,
+          harvestTargetCumulativePct = harvest.targetCumulativePct,
+          harvestMarketCapUsd = updated.currentMarketCapUsd
         )
       }
     }
@@ -1522,13 +1650,16 @@ class AgentOrchestrator(
     sellFraction: Double,
     reason: String,
     config: AgentConfig,
-    alreadyClaimed: Boolean = false
+    alreadyClaimed: Boolean = false,
+    harvestSoldTokenAmount: Double? = null,
+    harvestTargetCumulativePct: Double? = null,
+    harvestMarketCapUsd: Double? = null
   ) {
     val claimedHere = !alreadyClaimed && repository.claimPositionForSell(position.id)
     if (!alreadyClaimed && !claimedHere) return
     // Paper settlement is calculated once and reused by both the position ledger
     // and execution event, so the SELL fee cannot diverge or be deducted twice.
-    val fractionForPolicy = sellFraction.coerceIn(0.05, 1.0)
+    val fractionForPolicy = sellFraction.coerceIn(0.000001, 1.0)
     val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
     val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
     val executionQuote = AdaptiveExecutionPolicy.quote(
@@ -1558,7 +1689,10 @@ class AgentOrchestrator(
       exitPnlSol = finalPnlSol,
       sellFraction = sellFraction,
       reason = reason,
-      solPriceUsd = config.solPriceUsd
+      solPriceUsd = config.solPriceUsd,
+      harvestSoldTokenAmount = harvestSoldTokenAmount,
+      harvestTargetCumulativePct = harvestTargetCumulativePct,
+      harvestMarketCapUsd = harvestMarketCapUsd
     ) ?: run {
       if (claimedHere) repository.releasePositionSellClaim(position.id)
       return
@@ -1603,7 +1737,16 @@ class AgentOrchestrator(
         liquidityChangePct = sellFeatures.liquidityChangePct,
         probabilityProfit = null, expectedNetReturnPct = null,
         predictionId = position.predictionId, transactionSignature = null,
-        marketTimestampMillis = sellMarket?.timestampMillis
+        marketTimestampMillis = sellMarket?.timestampMillis,
+        initialTokenAmount = closed.initialTokenAmount,
+        cumulativeSoldTokenAmount = closed.confirmedSoldTokenAmount,
+        remainingTokenAmount = closed.remainingTokenAmount,
+        cumulativeSoldPct = closed.cumulativeSoldPct,
+        remainingPct = closed.remainingPct,
+        lastQuantSellTargetPct = closed.lastQuantSellTargetPct,
+        peakMarketCapUsd = closed.peakMarketCapUsd,
+        profitCaptureEfficiencyPct = closed.profitCaptureEfficiencyPct,
+        missedUpsideSol = closed.missedUpsideSol
       )
     }
     repository.addLog(
@@ -1864,7 +2007,16 @@ class AgentOrchestrator(
     expectedNetReturnPct: Double?,
     predictionId: String?,
     transactionSignature: String?,
-    marketTimestampMillis: Long?
+    marketTimestampMillis: Long?,
+    initialTokenAmount: Double? = null,
+    cumulativeSoldTokenAmount: Double? = null,
+    remainingTokenAmount: Double? = null,
+    cumulativeSoldPct: Double? = null,
+    remainingPct: Double? = null,
+    lastQuantSellTargetPct: Double? = null,
+    peakMarketCapUsd: Double? = null,
+    profitCaptureEfficiencyPct: Double? = null,
+    missedUpsideSol: Double? = null
   ) {
     val capturedAt = System.currentTimeMillis()
     val payload = JSONObject()
@@ -1887,6 +2039,15 @@ class AgentOrchestrator(
       .put("expectedNetReturnPct", expectedNetReturnPct ?: JSONObject.NULL)
       .put("predictionId", predictionId ?: JSONObject.NULL)
       .put("transactionSignature", transactionSignature ?: JSONObject.NULL)
+      .put("initialTokenAmount", initialTokenAmount ?: JSONObject.NULL)
+      .put("cumulativeSoldTokenAmount", cumulativeSoldTokenAmount ?: JSONObject.NULL)
+      .put("remainingTokenAmount", remainingTokenAmount ?: JSONObject.NULL)
+      .put("cumulativeSoldPct", cumulativeSoldPct ?: JSONObject.NULL)
+      .put("remainingPct", remainingPct ?: JSONObject.NULL)
+      .put("lastQuantSellTargetPct", lastQuantSellTargetPct ?: JSONObject.NULL)
+      .put("peakMarketCapUsd", peakMarketCapUsd ?: JSONObject.NULL)
+      .put("profitCaptureEfficiencyPct", profitCaptureEfficiencyPct ?: JSONObject.NULL)
+      .put("missedUpsideSol", missedUpsideSol ?: JSONObject.NULL)
       .put("marketContextSource", "Jupiter/last persisted market tick")
       .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")
     repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(

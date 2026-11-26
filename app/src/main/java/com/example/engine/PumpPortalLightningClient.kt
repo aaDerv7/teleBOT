@@ -41,6 +41,31 @@ class PumpPortalLightningClient {
       }
     } catch (t: Throwable) { LightningTradeResult(error = t.message ?: "PumpPortal request failed") }
   }
+  suspend fun getTokenBalance(address: String, mint: String): Double? = withContext(Dispatchers.IO) {
+    val params = JSONArray().put(address)
+      .put(JSONObject().put("mint", mint))
+      .put(JSONObject().put("encoding", "jsonParsed").put("commitment", "confirmed"))
+    val request = rpc("getTokenAccountsByOwner", params)
+    try {
+      http.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) return@withContext null
+        val result = JSONObject(response.body?.string().orEmpty()).optJSONObject("result") ?: return@withContext null
+        val accounts = result.optJSONArray("value") ?: return@withContext null
+        var total = java.math.BigDecimal.ZERO
+        for (i in 0 until accounts.length()) {
+          val tokenAmount = accounts.optJSONObject(i)?.optJSONObject("account")
+            ?.optJSONObject("data")?.optJSONObject("parsed")?.optJSONObject("info")
+            ?.optJSONObject("tokenAmount") ?: continue
+          val ui = tokenAmount.optString("uiAmountString").takeIf { it.isNotBlank() }
+            ?: continue
+          val amount = runCatching { java.math.BigDecimal(ui) }.getOrNull() ?: continue
+          total = total.add(amount)
+        }
+        total.toDouble().takeIf { it.isFinite() && it >= 0.0 }
+      }
+    } catch (_: Throwable) { null }
+  }
+
   suspend fun getSolBalance(address: String): Double? = withContext(Dispatchers.IO) {
     val request = rpc("getBalance", JSONArray().put(address).put(JSONObject().put("commitment", "confirmed")))
     try { http.newCall(request).execute().use { response ->

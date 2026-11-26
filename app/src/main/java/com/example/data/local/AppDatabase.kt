@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     TradePredictionEntity::class,
     TradeLifecycleSnapshotEntity::class,
   ],
-  version = 12,
+  version = 14,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -192,6 +192,23 @@ abstract class AppDatabase : RoomDatabase() {
         """.trimIndent())
       }
     }
+    private val MIGRATION_12_13 = object : Migration(12, 13) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE positions ADD COLUMN initialTokenAmount REAL")
+        db.execSQL("ALTER TABLE positions ADD COLUMN confirmedSoldTokenAmount REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE positions ADD COLUMN remainingTokenAmount REAL")
+        db.execSQL("ALTER TABLE positions ADD COLUMN cumulativeSoldPct REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE positions ADD COLUMN remainingPct REAL NOT NULL DEFAULT 100")
+        db.execSQL("ALTER TABLE positions ADD COLUMN lastQuantSellTargetPct REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE positions ADD COLUMN lastSellMarketCapUsd REAL")
+      }
+    }
+    private val MIGRATION_13_14 = object : Migration(13, 14) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE positions ADD COLUMN profitCaptureEfficiencyPct REAL")
+        db.execSQL("ALTER TABLE positions ADD COLUMN missedUpsideSol REAL")
+      }
+    }
     @Volatile private var INSTANCE: AppDatabase? = null
 
     fun getInstance(context: Context): AppDatabase {
@@ -200,7 +217,7 @@ abstract class AppDatabase : RoomDatabase() {
           context.applicationContext,
           AppDatabase::class.java,
           "solbot_terminal.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build().also { INSTANCE = it }
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14).build().also { INSTANCE = it }
       }
     }
   }
