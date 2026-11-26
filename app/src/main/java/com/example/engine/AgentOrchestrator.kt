@@ -1599,7 +1599,7 @@ class AgentOrchestrator(
     }
 
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
-    val harvest = DynamicHarvestPolicy.evaluate(
+    val harvest = if (exitFeatures.sampleCount >= 4) DynamicHarvestPolicy.evaluate(
       pnlPct = updated.pnlPct,
       takeProfitPct = config.takeProfitPct,
       momentumPct = exitFeatures.momentumPct,
@@ -1610,7 +1610,7 @@ class AgentOrchestrator(
       remainingTokenAmount = updated.remainingTokenAmount ?: 0.0,
       cumulativeSoldPct = updated.cumulativeSoldPct,
       lastQuantSellTargetPct = updated.lastQuantSellTargetPct
-    )
+    ) else null
     if (harvest != null) {
       val sellPercentOfRemainder = (harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
       if (sellPercentOfRemainder < 1) {
