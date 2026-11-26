@@ -403,7 +403,7 @@ class TradingRepository(private val database: AppDatabase) {
         )
       )
 
-      val next = if (clampedFraction >= 0.99) {
+      val next = if (clampedFraction >= 0.999999) {
         pos.copy(
           status = PositionStatus.CLOSED.name,
           pnlPct = if (originalBasis > 0.0) PositionPnlMath.percent(cumulativeRealizedPnl, originalBasis) else (exitPnlPct ?: pos.pnlPct),
