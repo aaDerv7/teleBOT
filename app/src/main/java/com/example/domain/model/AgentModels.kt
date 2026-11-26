@@ -102,6 +102,7 @@ data class AgentConfig(
   val emergencyExitEnabled: Boolean = true,
 
   // 5. Bank
+  val autoHarvestEnabled: Boolean = true,
   val sellPercentagePerSignal: Double = 100.0,
   val autoCompoundEnabled: Boolean = true,
   val profitReinvestRatePct: Double = 50.0,

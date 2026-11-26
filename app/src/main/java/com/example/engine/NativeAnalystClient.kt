@@ -124,8 +124,8 @@ private class JupiterPriorityScheduler(private val minIntervalMs: Long = 1_050L)
 class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { null }) {
   private data class CachedMarket(val data: JupiterMarketData, val fetchedAtMs: Long)
 
-  private val jupiterScheduler = JupiterPriorityScheduler(1_050L)
-  // Keyless public lane is isolated from the API-key lane and paced below its 0.5-RPS limit.
+  // All Analyst discovery, pending-index retries and re-entry refreshes share one
+  // serialized keyless lane, paced at a minimum 2.050 seconds between requests.
   private val publicJupiterScheduler = JupiterPriorityScheduler(2_050L)
   private val marketSnapshots = ConcurrentHashMap<String, CachedMarket>()
 

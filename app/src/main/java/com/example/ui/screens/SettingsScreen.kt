@@ -112,6 +112,7 @@ fun SettingsScreen(
   var stopLossPct by remember { mutableStateOf(formatNumberInput(config.stopLossPct)) }
   var trailingStopPct by remember { mutableStateOf(formatNumberInput(config.trailingStopPct)) }
 
+  var autoHarvest by remember { mutableStateOf(config.autoHarvestEnabled) }
   var sellPct by remember { mutableStateOf(formatNumberInput(config.sellPercentagePerSignal)) }
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
@@ -151,6 +152,7 @@ fun SettingsScreen(
     emergencyExit = config.emergencyExitEnabled
     stopLossPct = formatNumberInput(config.stopLossPct)
     trailingStopPct = formatNumberInput(config.trailingStopPct)
+    autoHarvest = config.autoHarvestEnabled
     sellPct = formatNumberInput(config.sellPercentagePerSignal)
     autoCompound = config.autoCompoundEnabled
     reinvestRate = formatNumberInput(config.profitReinvestRatePct)
@@ -393,20 +395,22 @@ fun SettingsScreen(
         AgentConfigSection(title = "5. Bank • Treasury & Compounding", accentColor = BankTint) {
           TerminalSwitchRow(label = "Auto Mode • Exit & Treasury", checked = fullAutoMode || bankAuto, onCheckedChange = { bankAuto = it })
           Text("Bank Auto controls treasury automation; every completed exit is still recorded and handed to Bank regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !bankAuto, modifier = Modifier.fillMaxWidth())
+          TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = autoHarvest, onCheckedChange = { autoHarvest = it })
+          Text(if (autoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !autoHarvest, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Sell % / Signal",
               value = sellPct,
               onValueChange = { sellPct = it },
-              enabled = !fullAutoMode && !bankAuto,
+              enabled = !fullAutoMode && !autoHarvest,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Reinvest Rate (%)",
               value = reinvestRate,
               onValueChange = { reinvestRate = it },
-              enabled = !fullAutoMode && !bankAuto,
+              enabled = !fullAutoMode && !autoCompound,
               modifier = Modifier.weight(1f)
             )
           }
@@ -456,6 +460,7 @@ fun SettingsScreen(
                 trailingStopPct = trailingStopPct.toDoubleOrNull()?.coerceIn(1.0, 95.0) ?: config.trailingStopPct,
                 maxDrawdownPct = maxDrawdownPct.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxDrawdownPct,
                 emergencyExitEnabled = emergencyExit,
+                autoHarvestEnabled = autoHarvest,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
                 autoCompoundEnabled = fullAutoMode || autoCompound,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct
