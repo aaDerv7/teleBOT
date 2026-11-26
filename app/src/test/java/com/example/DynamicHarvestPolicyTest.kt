@@ -15,7 +15,7 @@ class DynamicHarvestPolicyTest {
 
     val higher = DynamicHarvestPolicy.evaluate(100.0, 50.0, -20.0, 30.0, 0.0, 100.0, 75.0, 25.0, 75.0, 75.0)!!
     assertEquals(85.0, higher.targetCumulativePct, 0.0001)
-    assertEquals(0.48, higher.sellFractionOfRemaining, 0.0001)
+    assertEquals(0.40, higher.sellFractionOfRemaining, 0.0001)
   }
 
   @Test fun missingInitialTokenAmountBlocksDynamicHarvest() {
