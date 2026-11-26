@@ -144,6 +144,6 @@ interface TradeLifecycleSnapshotDao {
   @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode AND eventType = :eventType ORDER BY timestampMillis DESC, id DESC LIMIT 1")
   suspend fun latest(mint: String, mode: String, eventType: String): TradeLifecycleSnapshotEntity?
 
-  @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode ORDER BY timestampMillis ASC, id ASC LIMIT :limit")
+  @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode ORDER BY timestampMillis DESC, id DESC LIMIT :limit")
   suspend fun history(mint: String, mode: String, limit: Int): List<TradeLifecycleSnapshotEntity>
 }
