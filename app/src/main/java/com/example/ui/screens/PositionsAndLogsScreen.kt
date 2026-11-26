@@ -175,11 +175,6 @@ fun PositionsAndLogsScreen(
                 ClosedPositionRow(
                   position = closed,
                   timeFormatter = timeFormatter,
-                  relatedLogs = logs.filter {
-                    it.contractAddress.equals(closed.contractAddress, ignoreCase = true) &&
-                      it.timestampMillis >= closed.openedAtMillis &&
-                      it.timestampMillis <= (closed.closedAtMillis ?: Long.MAX_VALUE)
-                  }.takeLast(12),
                   executions = executions.filter { it.positionId == closed.id }
                 )
               }
@@ -401,7 +396,7 @@ private fun ActivePositionCard(
       ) {
         MetricColumn("Entry MC", "$${formatCompactNumber(position.entryMarketCapUsd)}")
         MetricColumn("Current MC", "$${formatCompactNumber(position.currentMarketCapUsd)}")
-        MetricColumn("Size", "${String.format(Locale.US, "%.2f", position.investedSol)} SOL")
+        MetricColumn("Size", "${String.format(Locale.US, "%.4f", position.investedSol)} SOL")
       }
 
       OutlinedButton(
@@ -431,7 +426,6 @@ private fun ActivePositionCard(
 private fun ClosedPositionRow(
   position: PositionEntity,
   timeFormatter: SimpleDateFormat,
-  relatedLogs: List<AgentLogEntity>,
   executions: List<TradeExecutionEntity>
 ) {
   var expanded by remember(position.id) { androidx.compose.runtime.mutableStateOf(false) }
@@ -457,7 +451,7 @@ private fun ClosedPositionRow(
           Text(text = String.format(Locale.US, "%+.6f SOL", position.pnlSol), style = MaterialTheme.typography.labelSmall, color = pnlColor)
         }
       }
-      Text(if (expanded) "HIDE LAST SELL ▲" else "LAST SELL INFO ▼", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
+      Text(if (expanded) "HIDE TRADE DETAILS ▲" else "TRADE DETAILS ▼", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
       if (expanded) {
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
         Text("LAST SELL", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
@@ -482,8 +476,53 @@ private fun ClosedPositionRow(
             Text(it, style = MaterialTheme.typography.bodySmall, color = TextMuted)
           }
         }
+
+        androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
+        Text("EXECUTION LEDGER", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
+        val orderedExecutions = executions.sortedWith(compareBy<TradeExecutionEntity> { it.timestampMillis }.thenBy { it.id })
+        if (orderedExecutions.isEmpty()) {
+          Text("No execution records stored for this trade.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        } else {
+          orderedExecutions.forEach { execution ->
+            ExecutionLedgerRow(execution = execution, timeFormatter = timeFormatter)
+          }
+        }
       }
     }
+  }
+}
+
+@Composable
+private fun ExecutionLedgerRow(
+  execution: TradeExecutionEntity,
+  timeFormatter: SimpleDateFormat
+) {
+  val isBuy = execution.side.equals("BUY", ignoreCase = true)
+  val sideColor = if (isBuy) ProfitGreen else LossRed
+  Column(
+    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    verticalArrangement = Arrangement.spacedBy(3.dp)
+  ) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+      Text(
+        "${execution.side} • ${execution.mode} • ${execution.status}",
+        style = MaterialTheme.typography.labelSmall,
+        color = sideColor,
+        fontWeight = FontWeight.Bold
+      )
+      Text(timeFormatter.format(Date(execution.timestampMillis)), style = MaterialTheme.typography.labelSmall, color = TextMuted)
+    }
+    ForensicMetric("Requested", String.format(Locale.US, "%.6f SOL", execution.requestedAmountSol))
+    execution.walletDeltaSol?.let { ForensicMetric("Wallet delta", String.format(Locale.US, "%+.8f SOL", it)) }
+    execution.networkFeeSol?.let { ForensicMetric("Fee", String.format(Locale.US, "%.8f SOL", it)) }
+    execution.tokenAmountDelta?.let { ForensicMetric("Token delta", String.format(Locale.US, "%+.9f", it)) }
+    execution.transactionSignature?.let {
+      ForensicMetric("Signature", "${it.take(8)}…${it.takeLast(8)}")
+    }
+    execution.notes?.takeIf { it.isNotBlank() }?.let {
+      Text(it, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+    }
+    androidx.compose.material3.HorizontalDivider(color = TerminalBorder.copy(alpha = 0.55f))
   }
 }
 

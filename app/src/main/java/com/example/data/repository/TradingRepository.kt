@@ -289,7 +289,11 @@ class TradingRepository(private val database: AppDatabase) {
       val unrealizedPnlSol = newValueSol - pos.investedSol
       // pnlSol is total position PnL (realized partial exits + remaining unrealized PnL).
       val newPnlSol = pos.realizedPnlSol + unrealizedPnlSol
-      val newPnlPct = if (pos.investedSol > 0.0) unrealizedPnlSol / pos.investedSol * 100.0 else 0.0
+      // Keep the displayed percentage consistent with total PnL (including prior partial exits).
+      // Use the remaining principal as a fallback when a legacy/settlement row has zero cost basis.
+      val pnlDenominator = maxOf(pos.investedSol, pos.principalSol).takeIf { it > 0.0 }
+      val newPnlPct = if (pnlDenominator != null) newPnlSol / pnlDenominator * 100.0
+        else ((newMarketCapUsd / safeEntryMc) - 1.0) * 100.0
       val newPeak = maxOf(pos.peakMarketCapUsd, newMarketCapUsd)
 
       val next = pos.copy(
@@ -367,9 +371,13 @@ class TradingRepository(private val database: AppDatabase) {
           realizedPnlSol = cumulativeRealizedPnl,
           currentValueSol = pos.currentValueSol * remainingRatio,
           pnlSol = cumulativeRealizedPnl + unrealizedPnlBeforeSell * remainingRatio,
-          pnlPct = if (pos.investedSol * remainingRatio > 0.0)
-            (unrealizedPnlBeforeSell * remainingRatio) / (pos.investedSol * remainingRatio) * 100.0
-          else 0.0,
+          pnlPct = run {
+            val remainingInvested = pos.investedSol * remainingRatio
+            val remainingPrincipal = pos.principalSol * remainingRatio
+            val denominator = maxOf(remainingInvested, remainingPrincipal)
+            if (denominator > 0.0) (cumulativeRealizedPnl + unrealizedPnlBeforeSell * remainingRatio) / denominator * 100.0
+            else 0.0
+          },
           closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else (pos.closeReason ?: reason)
         )
       }
