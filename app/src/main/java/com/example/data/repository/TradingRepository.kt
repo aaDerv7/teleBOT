@@ -393,7 +393,11 @@ class TradingRepository(private val database: AppDatabase) {
           maxOf(pos.lastQuantSellTargetPct, harvestTargetCumulativePct ?: soldPct).coerceIn(0.0, 100.0)
         )
       } else null
-      val profitCapture = if (clampedFraction >= 0.999999) {
+      val harvestFullyClosed = harvestState?.get(1)?.let {
+        it <= maxOf((pos.initialTokenAmount ?: 0.0) * 1e-8, 1e-12)
+      }
+      val fullyClosed = if (harvestState != null) harvestFullyClosed == true else clampedFraction >= 0.999999
+      val profitCapture = if (fullyClosed) {
         com.example.engine.ProfitCaptureAnalytics.calculate(
           originalInvestedSol = originalBasis,
           cumulativeRealizedPnlSol = cumulativeRealizedPnl,
@@ -411,7 +415,7 @@ class TradingRepository(private val database: AppDatabase) {
         )
       )
 
-      val next = if (clampedFraction >= 0.999999) {
+      val next = if (fullyClosed) {
         pos.copy(
           status = PositionStatus.CLOSED.name,
           pnlPct = if (originalBasis > 0.0) PositionPnlMath.percent(cumulativeRealizedPnl, originalBasis) else (exitPnlPct ?: pos.pnlPct),
