@@ -50,6 +50,7 @@ data class DashboardUiState(
 )
 
 data class TradeSnapshotInfo(
+  val eventType: String,
   val capturedAtMillis: Long,
   val marketTimestampMillis: Long?,
   val marketPriceUsd: Double?,
@@ -207,11 +208,13 @@ class MainViewModel(
         val status = when {
           hasPrice && hasMarketCap && hasLiquidity && ageMs != null && ageMs <= 15_000L -> "FRESH"
           hasPrice && hasMarketCap && hasLiquidity && ageMs != null && ageMs <= 60_000L -> "DELAYED"
+          hasPrice && hasMarketCap && hasLiquidity && ageMs == null -> "TIME UNKNOWN"
           hasPrice && hasMarketCap && hasLiquidity -> "STALE"
           hasPrice || hasMarketCap || hasLiquidity -> "PARTIAL DATA"
           else -> "NO MARKET DATA"
         }
         result[position.id] = TradeSnapshotInfo(
+          eventType = snapshot.eventType,
           capturedAtMillis = snapshot.timestampMillis,
           marketTimestampMillis = marketTimestamp,
           marketPriceUsd = snapshot.marketPriceUsd,
