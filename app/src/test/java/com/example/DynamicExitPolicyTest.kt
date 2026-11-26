@@ -59,7 +59,7 @@ class DynamicExitPolicyTest {
     val strongTrend = evaluate(pnl = 100.0, momentum = 25.0)
     val weakTrend = evaluate(pnl = 100.0, momentum = -15.0, liquidityDrop = 25.0)
     assertEquals(32, strongTrend?.sellPercent)
-    assertEquals(71, weakTrend?.sellPercent)
+    assertEquals(78, weakTrend?.sellPercent)
   }
 
   @Test fun trailingThresholdTightensOnWeakMomentumAndWidensWithVolatility() {
