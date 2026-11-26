@@ -294,8 +294,9 @@ class TradingRepository(private val database: AppDatabase) {
       val newPnlSol = pos.realizedPnlSol + unrealizedPnlSol
       // Keep the displayed percentage consistent with total PnL (including prior partial exits).
       // Use the remaining principal as a fallback when a legacy/settlement row has zero cost basis.
-      val pnlDenominator = maxOf(pos.investedSol, pos.principalSol).takeIf { it > 0.0 }
-      val newPnlPct = if (pnlDenominator != null) newPnlSol / pnlDenominator * 100.0
+      val pnlDenominator = pos.originalInvestedSol.takeIf { it.isFinite() && it > 0.0 }
+        ?: maxOf(pos.investedSol, pos.principalSol).takeIf { it > 0.0 }
+      val newPnlPct = if (pnlDenominator != null) PositionPnlMath.percent(newPnlSol, pnlDenominator)
         else ((newMarketCapUsd / safeEntryMc) - 1.0) * 100.0
       val newPeak = maxOf(pos.peakMarketCapUsd, newMarketCapUsd)
 
@@ -349,9 +350,10 @@ class TradingRepository(private val database: AppDatabase) {
       val clampedFraction = sellFraction.coerceIn(0.05, 1.0)
       val unrealizedPnlBeforeSell = pos.pnlSol - pos.realizedPnlSol
       val realizedPnlSol = exitPnlSol ?: (unrealizedPnlBeforeSell * clampedFraction)
-      val realizedPnlPct = exitPnlPct ?: pos.pnlPct
       val returnedSol = (pos.investedSol * clampedFraction + realizedPnlSol).coerceAtLeast(0.0)
       val cumulativeRealizedPnl = pos.realizedPnlSol + realizedPnlSol
+      val originalBasis = pos.originalInvestedSol.takeIf { it.isFinite() && it > 0.0 }
+        ?: maxOf(pos.investedSol, pos.principalSol)
 
       val wallet = walletDao.getWalletOnce(walletId(pos.isPaper)) ?: defaultWallet(pos.isPaper)
       walletDao.upsert(
@@ -365,7 +367,7 @@ class TradingRepository(private val database: AppDatabase) {
       val next = if (clampedFraction >= 0.99) {
         pos.copy(
           status = PositionStatus.CLOSED.name,
-          pnlPct = realizedPnlPct,
+          pnlPct = if (originalBasis > 0.0) PositionPnlMath.percent(cumulativeRealizedPnl, originalBasis) else (exitPnlPct ?: pos.pnlPct),
           pnlSol = cumulativeRealizedPnl,
           realizedPnlSol = cumulativeRealizedPnl,
           currentValueSol = returnedSol,
@@ -382,13 +384,12 @@ class TradingRepository(private val database: AppDatabase) {
           realizedPnlSol = cumulativeRealizedPnl,
           currentValueSol = pos.currentValueSol * remainingRatio,
           pnlSol = cumulativeRealizedPnl + unrealizedPnlBeforeSell * remainingRatio,
-          pnlPct = run {
-            val remainingInvested = pos.investedSol * remainingRatio
-            val remainingPrincipal = pos.principalSol * remainingRatio
-            val denominator = maxOf(remainingInvested, remainingPrincipal)
-            if (denominator > 0.0) (cumulativeRealizedPnl + unrealizedPnlBeforeSell * remainingRatio) / denominator * 100.0
-            else 0.0
-          },
+          pnlPct = if (originalBasis > 0.0) {
+            PositionPnlMath.percent(
+              cumulativeRealizedPnl + unrealizedPnlBeforeSell * remainingRatio,
+              originalBasis
+            )
+          } else 0.0,
           closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else (pos.closeReason ?: reason)
         )
       }
