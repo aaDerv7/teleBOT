@@ -1385,7 +1385,10 @@ class AgentOrchestrator(
         lastQuantSellTargetPct = harvestTargetCumulativePct,
         peakMarketCapUsd = position.peakMarketCapUsd,
         profitCaptureEfficiencyPct = captureAfter?.efficiencyPct,
-        missedUpsideSol = captureAfter?.missedUpsideSol
+        missedUpsideSol = if (harvestTargetCumulativePct != null &&
+          harvestTargetCumulativePct >= 100.0 && harvestRemainingAfter != null &&
+          harvestRemainingAfter <= maxOf(position.initialTokenAmount!! * 1e-8, 1e-12))
+          captureAfter?.missedUpsideSol else null
       )
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
@@ -1734,7 +1737,16 @@ class AgentOrchestrator(
         liquidityChangePct = sellFeatures.liquidityChangePct,
         probabilityProfit = null, expectedNetReturnPct = null,
         predictionId = position.predictionId, transactionSignature = null,
-        marketTimestampMillis = sellMarket?.timestampMillis
+        marketTimestampMillis = sellMarket?.timestampMillis,
+        initialTokenAmount = closed.initialTokenAmount,
+        cumulativeSoldTokenAmount = closed.confirmedSoldTokenAmount,
+        remainingTokenAmount = closed.remainingTokenAmount,
+        cumulativeSoldPct = closed.cumulativeSoldPct,
+        remainingPct = closed.remainingPct,
+        lastQuantSellTargetPct = closed.lastQuantSellTargetPct,
+        peakMarketCapUsd = closed.peakMarketCapUsd,
+        profitCaptureEfficiencyPct = closed.profitCaptureEfficiencyPct,
+        missedUpsideSol = closed.missedUpsideSol
       )
     }
     repository.addLog(
