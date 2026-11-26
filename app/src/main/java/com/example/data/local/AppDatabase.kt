@@ -178,12 +178,16 @@ abstract class AppDatabase : RoomDatabase() {
         db.execSQL("""
           UPDATE positions
           SET originalInvestedSol = CASE
-            WHEN status = 'CLOSED' THEN investedSol
-            ELSE investedSol + COALESCE((
+            WHEN (
+              SELECT COUNT(*) FROM trade_executions te
+              WHERE te.positionId = positions.id AND UPPER(te.side) = 'SELL'
+            ) > 1
+            THEN investedSol + COALESCE((
               SELECT SUM(te.requestedAmountSol)
               FROM trade_executions te
               WHERE te.positionId = positions.id AND UPPER(te.side) = 'SELL'
             ), 0)
+            ELSE investedSol
           END
         """.trimIndent())
       }
