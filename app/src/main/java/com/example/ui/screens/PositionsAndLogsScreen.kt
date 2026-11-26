@@ -435,7 +435,7 @@ private fun ClosedPositionRow(
   executions: List<TradeExecutionEntity>
 ) {
   var expanded by remember(position.id) { androidx.compose.runtime.mutableStateOf(false) }
-  val lastSell = executions.lastOrNull { it.side.equals("SELL", ignoreCase = true) }
+  val lastSell = executions.filter { it.side.equals("SELL", ignoreCase = true) }.maxByOrNull { it.timestampMillis }
   val isProfit = position.pnlSol >= 0.0
   val pnlColor = if (isProfit) ProfitGreen else LossRed
   TerminalCard {
