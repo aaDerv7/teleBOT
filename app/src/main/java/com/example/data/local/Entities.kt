@@ -31,6 +31,8 @@ data class PositionEntity(
   val remainingPct: Double = 100.0,
   val lastQuantSellTargetPct: Double = 0.0,
   val lastSellMarketCapUsd: Double? = null,
+  val profitCaptureEfficiencyPct: Double? = null,
+  val missedUpsideSol: Double? = null,
   val isPaper: Boolean,
   val status: String, // OPEN, PENDING_SELL, CLOSED
   val openedAtMillis: Long = System.currentTimeMillis(),
