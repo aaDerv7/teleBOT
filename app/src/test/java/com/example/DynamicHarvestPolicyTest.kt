@@ -23,6 +23,13 @@ class DynamicHarvestPolicyTest {
     assertNull(DynamicHarvestPolicy.evaluate(100.0, 50.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
   }
 
+  @Test fun inconsistentPositionRemainderBlocksHarvest() {
+    assertNull(DynamicHarvestPolicy.evaluate(
+      100.0, 50.0, -5.0, 20.0, 0.0,
+      100.0, 75.0, 30.0, 75.0, 75.0
+    ))
+  }
+
   @Test fun reconciliationUsesConfirmedTokenDeltaAndRejectsOversell() {
     val first = DynamicHarvestPolicy.reconcile(100.0, 0.0, 75.0)!!
     assertEquals(75.0, first.first, 0.0001)
