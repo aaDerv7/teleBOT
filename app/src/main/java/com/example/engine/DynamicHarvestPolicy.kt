@@ -1,5 +1,7 @@
 package com.example.engine
 
+import kotlin.math.roundToInt
+
 /**
  * Converts market conditions into a monotonic cumulative sell target.
  * Percentages always reference the original token quantity, never the remainder.
@@ -33,23 +35,17 @@ object DynamicHarvestPolicy {
 
     val soldFromAmounts = (confirmedSoldTokenAmount / initialTokenAmount * 100.0).coerceIn(0.0, 100.0)
     val soldPct = maxOf(soldFromAmounts, cumulativeSoldPct.coerceIn(0.0, 100.0))
-    val targetFromMarket = when {
-      liquidityDropPct >= 25.0 -> 100.0
-      momentumPct <= -15.0 -> 90.0
-      momentumPct <= -5.0 -> 75.0
-      momentumPct >= 20.0 && volatilityPct < 25.0 -> 25.0
-      momentumPct >= 8.0 && volatilityPct < 40.0 -> 40.0
-      momentumPct >= 0.0 -> 55.0
-      else -> 75.0
-    }
     val profitMultiple = pnlPct / takeProfitPct
-    val profitAdjustedTarget = when {
-      profitMultiple >= 3.0 -> maxOf(targetFromMarket, 85.0)
-      profitMultiple >= 2.0 -> maxOf(targetFromMarket, 70.0)
-      else -> targetFromMarket
-    }
+    // Continuous target: strong positive momentum lowers the harvest target;
+    // weakening momentum, volatility, liquidity deterioration and extended profit raise it.
+    val momentumRisk = (-momentumPct * 0.9).coerceIn(-25.0, 35.0)
+    val volatilityRisk = (volatilityPct * 0.45).coerceIn(0.0, 25.0)
+    val liquidityRisk = (liquidityDropPct * 0.5).coerceIn(0.0, 30.0)
+    val profitProgress = ((profitMultiple - 1.0).coerceAtLeast(0.0) * 8.0).coerceAtMost(24.0)
+    val marketTarget = (45.0 + momentumRisk + volatilityRisk + liquidityRisk + profitProgress)
+      .roundToInt().toDouble().coerceIn(10.0, 100.0)
     val target = maxOf(
-      profitAdjustedTarget,
+      marketTarget,
       soldPct,
       lastQuantSellTargetPct.coerceIn(0.0, 100.0)
     ).coerceIn(0.0, 100.0)
