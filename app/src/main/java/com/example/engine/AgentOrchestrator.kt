@@ -1351,6 +1351,19 @@ class AgentOrchestrator(
         notes = "Confirmed SELL settlement; swap-level token delta and effective price are recorded when available."
       ))
       val sellMarket = repository.getMarketTicks(position.contractAddress, 1).lastOrNull()
+      val harvestAfter = if (harvestEnabled) DynamicHarvestPolicy.reconcile(
+        position.initialTokenAmount!!, position.confirmedSoldTokenAmount, soldTokenAmount!!
+      ) else null
+      val harvestSoldAfter = harvestAfter?.first
+      val harvestRemainingAfter = harvestAfter?.second
+      val harvestSoldPctAfter = if (harvestSoldAfter != null && position.initialTokenAmount!! > 0.0)
+        harvestSoldAfter / position.initialTokenAmount * 100.0 else null
+      val captureAfter = if (harvestEnabled) ProfitCaptureAnalytics.calculate(
+        position.originalInvestedSol.takeIf { it > 0.0 } ?: position.investedSol,
+        position.realizedPnlSol + realizedNetPnlSol,
+        position.entryMarketCapUsd,
+        position.peakMarketCapUsd
+      ) else null
       recordLifecycleSnapshot(
         positionId = position.id, mint = position.contractAddress, symbol = position.symbol,
         pool = position.pool, mode = "LIVE", eventType = "SELL",
@@ -1358,12 +1371,21 @@ class AgentOrchestrator(
         tokenAmountDelta = settlement.tokenAmountDelta,
         walletDeltaSol = settlement.walletDeltaSol, networkFeeSol = settlement.networkFeeSol,
         netPnlSol = realizedNetPnlSol, marketPriceUsd = sellMarket?.priceUsd,
-        marketCapUsd = sellMarket?.marketCapUsd, liquidityUsd = sellMarket?.liquidityUsd,
+        marketCapUsd = sellMarket?.marketCapUsd ?: position.currentMarketCapUsd, liquidityUsd = sellMarket?.liquidityUsd,
         momentumPct = sellFeatures.momentumPct, volatilityPct = sellFeatures.volatilityPct,
         liquidityChangePct = sellFeatures.liquidityChangePct,
         probabilityProfit = null, expectedNetReturnPct = null,
         predictionId = position.predictionId, transactionSignature = signature,
-        marketTimestampMillis = sellMarket?.timestampMillis
+        marketTimestampMillis = sellMarket?.timestampMillis,
+        initialTokenAmount = position.initialTokenAmount,
+        cumulativeSoldTokenAmount = harvestSoldAfter,
+        remainingTokenAmount = harvestRemainingAfter,
+        cumulativeSoldPct = harvestSoldPctAfter,
+        remainingPct = harvestSoldPctAfter?.let { (100.0 - it).coerceIn(0.0, 100.0) },
+        lastQuantSellTargetPct = harvestTargetCumulativePct,
+        peakMarketCapUsd = position.peakMarketCapUsd,
+        profitCaptureEfficiencyPct = captureAfter?.efficiencyPct,
+        missedUpsideSol = captureAfter?.missedUpsideSol
       )
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
