@@ -1241,7 +1241,6 @@ class AgentOrchestrator(
     if (!pendingLiveSells.add(position.id)) return
     var claimed = false
     var transactionSubmitted = false
-    var keepPendingForReconciliation = false
     try {
       claimed = repository.claimPositionForSell(position.id)
       if (!claimed) return
@@ -1274,7 +1273,6 @@ class AgentOrchestrator(
       val sellConfirmed = lightningClient.awaitConfirmation(signature)
       recentConfirmationLatencyMs = (System.currentTimeMillis() - submissionStartedAt).coerceAtLeast(0L)
       if (!sellConfirmed) {
-        keepPendingForReconciliation = true
         repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position locked pending reconciliation to prevent duplicate SELL", position.contractAddress)
         return
       }
@@ -1329,9 +1327,6 @@ class AgentOrchestrator(
       processClosedPosition(position, realizedNetPnlPct, realizedNetPnlSol, fraction, reason, config, alreadyClaimed = true)
     } finally {
       if (claimed && !transactionSubmitted) repository.releasePositionSellClaim(position.id)
-      if (claimed && transactionSubmitted && !keepPendingForReconciliation) {
-        // Successful settlement updates PENDING_SELL to OPEN (partial) or CLOSED (full).
-      }
       pendingLiveSells.remove(position.id)
     }
   }
