@@ -29,3 +29,18 @@ class DynamicHarvestPolicyTest {
     assertNull(DynamicHarvestPolicy.reconcile(100.0, 75.0, 30.0))
   }
 }
+
+
+  @Test fun profitCaptureUsesPeakMarketCapAsAnExplicitEstimate() {
+    val metrics = com.example.engine.ProfitCaptureAnalytics.calculate(
+      originalInvestedSol = 1.0,
+      cumulativeRealizedPnlSol = 0.5,
+      entryMarketCapUsd = 100_000.0,
+      peakMarketCapUsd = 200_000.0
+    )!!
+    assertEquals(50.0, metrics.efficiencyPct, 0.0001)
+    assertEquals(0.5, metrics.missedUpsideSol, 0.0001)
+    @Test fun invalidPeakCaptureInputsAreRejected() {
+    assertNull(com.example.engine.ProfitCaptureAnalytics.calculate(1.0, 0.5, 0.0, 2.0))
+  }
+}
