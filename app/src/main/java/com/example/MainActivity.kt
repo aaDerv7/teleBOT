@@ -114,6 +114,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
   val liveActivePositions by viewModel.liveActivePositionsState.collectAsStateWithLifecycle()
   val logsState by viewModel.logsState.collectAsStateWithLifecycle()
   val executionsState by viewModel.executionsState.collectAsStateWithLifecycle()
+  val closedSnapshotInfo by viewModel.closedSnapshotInfoState.collectAsStateWithLifecycle()
   val analystAudits by viewModel.analystAudits.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
@@ -268,6 +269,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             closedPositions = dashboardState.closedPositions,
             logs = logsState,
             executions = executionsState,
+            snapshots = closedSnapshotInfo,
             onPanicSell = viewModel::panicSell,
             onClearLogs = viewModel::clearLogs,
             onShowFeedback = showFeedback
