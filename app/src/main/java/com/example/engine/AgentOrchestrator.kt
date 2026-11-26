@@ -1261,6 +1261,24 @@ class AgentOrchestrator(
         return
       }
       val percent = sellPercent.coerceIn(1, 100)
+      if (harvestTargetCumulativePct != null && position.initialTokenAmount != null) {
+        val trackedRemaining = position.remainingTokenAmount
+          ?.takeIf { it.isFinite() && it > 0.0 }
+        val chainRemaining = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
+        if (trackedRemaining == null || chainRemaining == null) {
+          repository.addLog(AgentType.RISK, LogLevel.ERROR,
+            "HARVEST BLOCKED • cannot verify on-chain token balance against Position ID",
+            position.contractAddress)
+          return
+        }
+        val tolerance = maxOf(trackedRemaining * 0.001, 1e-9)
+        if (kotlin.math.abs(chainRemaining - trackedRemaining) > tolerance) {
+          repository.addLog(AgentType.RISK, LogLevel.ERROR,
+            "HARVEST BLOCKED • on-chain balance differs from Position ID remainder • tracked ${String.format(Locale.US, "%.8f", trackedRemaining)} • chain ${String.format(Locale.US, "%.8f", chainRemaining)}",
+            position.contractAddress)
+          return
+        }
+      }
       val urgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
       val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
       val executionQuote = AdaptiveExecutionPolicy.quote(
