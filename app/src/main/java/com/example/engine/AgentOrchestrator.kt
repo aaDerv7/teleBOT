@@ -178,9 +178,9 @@ class AgentOrchestrator(
       while (isActive) {
         val newCandidate = analystIntakeQueue.tryReceive().getOrNull()
         if (newCandidate != null) {
-          // Drain Scout intake immediately; the shared priority scheduler orders
-          // all resulting Jupiter requests ahead of re-entry/background work.
-          scope.launch { beginJupiterCandidate(newCandidate, _currentConfig.value) }
+          // One dispatcher owns the entire Analyst candidate pool. New migrations
+          // are serviced first; pending-index retries use only otherwise available turns.
+          beginJupiterCandidate(newCandidate, _currentConfig.value)
           continue
         }
 
@@ -192,7 +192,7 @@ class AgentOrchestrator(
           synchronized(pendingJupiterCandidates) {
             pendingJupiterCandidates.remove(nextPending.candidate.contractAddress)
           }
-          scope.launch { retryPendingJupiterCandidate(nextPending, _currentConfig.value) }
+          retryPendingJupiterCandidate(nextPending, _currentConfig.value)
           continue
         }
 
@@ -1553,8 +1553,8 @@ class AgentOrchestrator(
       maxDrawdownPct = config.maxDrawdownPct,
       trailingStopPct = config.trailingStopPct,
       takeProfitPct = config.takeProfitPct,
-      // New positions use cumulative harvest; legacy positions retain the one-shot TP fallback.
-      takeProfitAlreadyTaken = updated.initialTokenAmount != null || updated.closeReason == "TP",
+      // Auto Harvest owns TP for new positions; when disabled, manual TP/SELL % is restored.
+      takeProfitAlreadyTaken = (config.autoHarvestEnabled && updated.initialTokenAmount != null) || updated.closeReason == "TP",
       configuredTakeProfitSellPct = config.sellPercentagePerSignal,
       momentumPct = exitFeatures.momentumPct,
       volatilityPct = exitFeatures.volatilityPct,
@@ -1599,7 +1599,7 @@ class AgentOrchestrator(
     }
 
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
-    val harvest = if (exitFeatures.sampleCount >= 4) DynamicHarvestPolicy.evaluate(
+    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4) DynamicHarvestPolicy.evaluate(
       pnlPct = updated.pnlPct,
       takeProfitPct = config.takeProfitPct,
       momentumPct = exitFeatures.momentumPct,
