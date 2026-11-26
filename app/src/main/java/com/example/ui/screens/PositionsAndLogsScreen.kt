@@ -55,6 +55,7 @@ import com.example.data.local.AgentLogEntity
 import com.example.data.local.PositionEntity
 import com.example.data.local.TradeExecutionEntity
 import com.example.domain.model.PositionStatus
+import com.example.ui.TradeSnapshotInfo
 import com.example.ui.components.TerminalCard
 import com.example.ui.components.TokenAvatar
 import com.example.ui.theme.AnalystTint
@@ -84,6 +85,7 @@ fun PositionsAndLogsScreen(
   closedPositions: List<PositionEntity>,
   logs: List<AgentLogEntity>,
   executions: List<TradeExecutionEntity>,
+  snapshots: Map<Long, TradeSnapshotInfo>,
   onPanicSell: (PositionEntity) -> Unit,
   onClearLogs: () -> Unit,
   onShowFeedback: (String) -> Unit,
@@ -175,7 +177,8 @@ fun PositionsAndLogsScreen(
                 ClosedPositionRow(
                   position = closed,
                   timeFormatter = timeFormatter,
-                  executions = executions.filter { it.positionId == closed.id }
+                  executions = executions.filter { it.positionId == closed.id },
+                  snapshot = snapshots[closed.id]
                 )
               }
             }
@@ -426,7 +429,8 @@ private fun ActivePositionCard(
 private fun ClosedPositionRow(
   position: PositionEntity,
   timeFormatter: SimpleDateFormat,
-  executions: List<TradeExecutionEntity>
+  executions: List<TradeExecutionEntity>,
+  snapshot: TradeSnapshotInfo?
 ) {
   var expanded by remember(position.id) { androidx.compose.runtime.mutableStateOf(false) }
   val lastSell = executions.filter { it.side.equals("SELL", ignoreCase = true) }.maxByOrNull { it.timestampMillis }
@@ -475,6 +479,19 @@ private fun ClosedPositionRow(
           lastSell.notes?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = TextMuted)
           }
+        }
+
+        androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
+        Text("LAST SNAPSHOT INFO", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
+        if (snapshot == null) {
+          Text("No lifecycle market snapshot was stored for this trade.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        } else {
+          ForensicMetric("Data status", snapshot.dataStatus)
+          ForensicMetric("Market time", snapshot.marketTimestampMillis?.let { timeFormatter.format(Date(it)) } ?: "N/A")
+          ForensicMetric("Captured", timeFormatter.format(Date(snapshot.capturedAtMillis)))
+          ForensicMetric("Market cap", snapshot.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { "$" + formatCompactNumber(it) } ?: "N/A")
+          ForensicMetric("Token price", snapshot.marketPriceUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { String.format(Locale.US, "$%.10g", it) } ?: "N/A")
+          ForensicMetric("Liquidity", snapshot.liquidityUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { "$" + formatCompactNumber(it) } ?: "N/A")
         }
 
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
