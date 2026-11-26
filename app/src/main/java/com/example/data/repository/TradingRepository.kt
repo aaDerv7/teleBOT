@@ -106,7 +106,7 @@ class TradingRepository(private val database: AppDatabase) {
     lifecycleSnapshotDao.latest(mint, mode, eventType)
 
   suspend fun getLifecycleHistory(mint: String, mode: String, limit: Int = 100): List<TradeLifecycleSnapshotEntity> =
-    lifecycleSnapshotDao.history(mint, mode, limit.coerceIn(1, 1000))
+    lifecycleSnapshotDao.history(mint, mode, limit.coerceIn(1, 1000)).asReversed()
 
   suspend fun recordMarketTick(tick: MarketTickEntity) {
     if (tick.marketCapUsd <= 0.0 || tick.liquidityUsd < 0.0) return
@@ -279,13 +279,17 @@ class TradingRepository(private val database: AppDatabase) {
     val updated = database.withTransaction {
       val pos = positionDao.getById(positionId) ?: return@withTransaction null
       if (pos.status == PositionStatus.CLOSED.name) return@withTransaction pos
+      // Invalid or missing market data must never overwrite a previously valid mark.
+      if (!newMarketCapUsd.isFinite() || newMarketCapUsd <= 0.0) return@withTransaction pos
 
-      val safeEntryMc = pos.entryMarketCapUsd.coerceAtLeast(1.0)
+      val safeEntryMc = pos.entryMarketCapUsd.takeIf { it.isFinite() && it > 0.0 } ?: return@withTransaction pos
       val multiplier = newMarketCapUsd / safeEntryMc
       val newValueSol = (pos.principalSol * multiplier).coerceAtLeast(0.0)
       // PnL and risk triggers include the actual/estimated buy-side cost in investedSol.
-      val newPnlSol = newValueSol - pos.investedSol
-      val newPnlPct = if (pos.investedSol > 0.0) newPnlSol / pos.investedSol * 100.0 else -100.0
+      val unrealizedPnlSol = newValueSol - pos.investedSol
+      // pnlSol is total position PnL (realized partial exits + remaining unrealized PnL).
+      val newPnlSol = pos.realizedPnlSol + unrealizedPnlSol
+      val newPnlPct = if (pos.investedSol > 0.0) unrealizedPnlSol / pos.investedSol * 100.0 else 0.0
       val newPeak = maxOf(pos.peakMarketCapUsd, newMarketCapUsd)
 
       val next = pos.copy(
@@ -328,7 +332,8 @@ class TradingRepository(private val database: AppDatabase) {
       if (pos.status == PositionStatus.CLOSED.name) return@withTransaction null
 
       val clampedFraction = sellFraction.coerceIn(0.05, 1.0)
-      val realizedPnlSol = exitPnlSol ?: (pos.pnlSol * clampedFraction)
+      val unrealizedPnlBeforeSell = pos.pnlSol - pos.realizedPnlSol
+      val realizedPnlSol = exitPnlSol ?: (unrealizedPnlBeforeSell * clampedFraction)
       val realizedPnlPct = exitPnlPct ?: pos.pnlPct
       val returnedSol = (pos.investedSol * clampedFraction + realizedPnlSol).coerceAtLeast(0.0)
       val cumulativeRealizedPnl = pos.realizedPnlSol + realizedPnlSol
@@ -361,8 +366,10 @@ class TradingRepository(private val database: AppDatabase) {
           principalSol = pos.principalSol * remainingRatio,
           realizedPnlSol = cumulativeRealizedPnl,
           currentValueSol = pos.currentValueSol * remainingRatio,
-          pnlSol = pos.pnlSol * remainingRatio,
-          pnlPct = realizedPnlPct,
+          pnlSol = cumulativeRealizedPnl + unrealizedPnlBeforeSell * remainingRatio,
+          pnlPct = if (pos.investedSol * remainingRatio > 0.0)
+            (unrealizedPnlBeforeSell * remainingRatio) / (pos.investedSol * remainingRatio) * 100.0
+          else 0.0,
           closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else (pos.closeReason ?: reason)
         )
       }
