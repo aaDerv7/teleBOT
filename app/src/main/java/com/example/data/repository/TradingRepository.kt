@@ -317,6 +317,14 @@ class TradingRepository(private val database: AppDatabase) {
     return updated
   }
 
+  suspend fun claimPositionForSell(positionId: Long): Boolean = database.withTransaction {
+    positionDao.claimForSell(positionId) > 0
+  }
+
+  suspend fun releasePositionSellClaim(positionId: Long) {
+    database.withTransaction { positionDao.releaseSellClaim(positionId) }
+  }
+
   suspend fun markPositionPendingSell(positionId: Long) {
     database.withTransaction {
       val pos = positionDao.getById(positionId) ?: return@withTransaction
