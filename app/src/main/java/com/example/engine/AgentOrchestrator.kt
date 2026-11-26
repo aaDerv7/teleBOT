@@ -1614,7 +1614,7 @@ class AgentOrchestrator(
     if (harvest != null) {
       val sellPercentOfRemainder = (harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
       if (sellPercentOfRemainder < 1) {
-        repository.addLog(AgentType.QUANT, LogLevel.INFO,
+        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
           "DYNAMIC HARVEST • target increment is below PumpPortal's 1% execution granularity; waiting for a larger target",
           updated.contractAddress)
         return
