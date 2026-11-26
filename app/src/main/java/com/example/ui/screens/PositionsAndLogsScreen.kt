@@ -401,6 +401,16 @@ private fun ActivePositionCard(
         MetricColumn("Current MC", "$${formatCompactNumber(position.currentMarketCapUsd)}")
         MetricColumn("Size", "${String.format(Locale.US, "%.4f", position.investedSol)} SOL")
       }
+      Text(
+        text = if (position.initialTokenAmount != null && position.initialTokenAmount > 0.0) {
+          "HARVEST • SOLD ${String.format(Locale.US, "%.1f", position.cumulativeSoldPct)}% • REMAINING ${String.format(Locale.US, "%.1f", position.remainingPct)}% • TARGET ${String.format(Locale.US, "%.1f", position.lastQuantSellTargetPct)}%"
+        } else {
+          "HARVEST • WAITING FOR CONFIRMED BUY TOKEN AMOUNT"
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = TextSecondary,
+        maxLines = 2
+      )
 
       OutlinedButton(
         onClick = onPanicSell,
