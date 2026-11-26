@@ -79,16 +79,17 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
               val liquidity = data.optDouble("liquidity", Double.NaN)
 
               // Missing/invalid fields remain unavailable. Never substitute FDV for mcap.
+              // Price and market cap drive position valuation. Liquidity is an independent
+              // risk signal: a missing liquidity field must not freeze a valid price/MC update.
               if (!price.isFinite() || price <= 0.0 ||
-                !marketCap.isFinite() || marketCap <= 0.0 ||
-                !liquidity.isFinite() || liquidity <= 0.0) continue
+                !marketCap.isFinite() || marketCap <= 0.0) continue
 
               val stats5m = data.optJSONObject("stats5m") ?: JSONObject()
               result[canonicalMint.lowercase()] = JupiterRiskSnapshot(
                 mint = canonicalMint,
                 priceUsd = price,
                 marketCapUsd = marketCap,
-                liquidityUsd = liquidity,
+                liquidityUsd = if (liquidity.isFinite() && liquidity > 0.0) liquidity else 0.0,
                 volume5mUsd = stats5m.optDouble("volume", 0.0).coerceAtLeast(0.0),
                 buys5m = stats5m.optInt("numBuys", stats5m.optInt("buys", 0)).coerceAtLeast(0),
                 sells5m = stats5m.optInt("numSells", stats5m.optInt("sells", 0)).coerceAtLeast(0),

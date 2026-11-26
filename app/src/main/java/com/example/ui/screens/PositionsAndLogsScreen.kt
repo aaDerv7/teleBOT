@@ -172,7 +172,16 @@ fun PositionsAndLogsScreen(
                 )
               }
               items(closedPositions, key = { "closed_${it.id}" }) { closed ->
-                ClosedPositionRow(position = closed, timeFormatter = timeFormatter, relatedLogs = logs.filter { it.contractAddress.equals(closed.contractAddress, ignoreCase = true) }, executions = executions.filter { it.positionId == closed.id })
+                ClosedPositionRow(
+                  position = closed,
+                  timeFormatter = timeFormatter,
+                  relatedLogs = logs.filter {
+                    it.contractAddress.equals(closed.contractAddress, ignoreCase = true) &&
+                      it.timestampMillis >= closed.openedAtMillis &&
+                      it.timestampMillis <= (closed.closedAtMillis ?: Long.MAX_VALUE)
+                  }.takeLast(12),
+                  executions = executions.filter { it.positionId == closed.id }
+                )
               }
             }
           }
@@ -426,6 +435,7 @@ private fun ClosedPositionRow(
   executions: List<TradeExecutionEntity>
 ) {
   var expanded by remember(position.id) { androidx.compose.runtime.mutableStateOf(false) }
+  val lastSell = executions.filter { it.side.equals("SELL", ignoreCase = true) }.maxByOrNull { it.timestampMillis }
   val isProfit = position.pnlSol >= 0.0
   val pnlColor = if (isProfit) ProfitGreen else LossRed
   TerminalCard {
@@ -447,58 +457,29 @@ private fun ClosedPositionRow(
           Text(text = String.format(Locale.US, "%+.6f SOL", position.pnlSol), style = MaterialTheme.typography.labelSmall, color = pnlColor)
         }
       }
-      Text(if (expanded) "HIDE TRADE FORENSICS ▲" else "VIEW TRADE FORENSICS ▼", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
+      Text(if (expanded) "HIDE LAST SELL ▲" else "LAST SELL INFO ▼", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
       if (expanded) {
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
-        Text("TRADE SUMMARY", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
-        ForensicMetric("Position ID", "#${position.id}")
-        ForensicMetric("Mode / Pool", "${if (position.isPaper) "PAPER" else "LIVE"} • ${position.pool}")
-        ForensicMetric("Contract", "${position.contractAddress.take(12)}…${position.contractAddress.takeLast(8)}")
-        ForensicMetric("Opened", timeFormatter.format(Date(position.openedAtMillis)))
-        ForensicMetric("Closed", position.closedAtMillis?.let { timeFormatter.format(Date(it)) } ?: "Not recorded")
-        ForensicMetric("Entry market cap", "$${formatCompactNumber(position.entryMarketCapUsd)}")
-        ForensicMetric("Last recorded market cap", "$${formatCompactNumber(position.currentMarketCapUsd)}")
-        ForensicMetric("Peak market cap", "$${formatCompactNumber(position.peakMarketCapUsd)}")
-        ForensicMetric("Invested cost basis", String.format(Locale.US, "%.8f SOL", position.investedSol))
-        ForensicMetric("Principal", String.format(Locale.US, "%.8f SOL", position.principalSol))
-        ForensicMetric("Realized net PnL", String.format(Locale.US, "%+.8f SOL", position.realizedPnlSol))
-        ForensicMetric("Close reason", position.closeReason ?: "Not recorded")
-        androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
-        Text("EXECUTION LEDGER • ${executions.size} EVENTS", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
-        if (executions.isEmpty()) {
-          Text("No execution events are linked to this position yet. This can happen for positions created before the ledger was added.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("LAST SELL", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
+        if (lastSell == null) {
+          Text("No SELL execution recorded.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
         } else {
-          executions.forEach { event ->
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
-              Text("${event.side} • ${event.mode} • ${event.status} • ${timeFormatter.format(Date(event.timestampMillis))}", style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
-              ForensicMetric("Requested amount", String.format(Locale.US, "%.8f SOL", event.requestedAmountSol))
-              event.walletDeltaSol?.let { ForensicMetric("Wallet delta", String.format(Locale.US, "%+.8f SOL", it)) }
-              event.networkFeeSol?.let { ForensicMetric(if (event.mode == "PAPER") "Estimated fee" else "Network fee", String.format(Locale.US, "%.8f SOL", it)) }
-              event.tokenAmountDelta?.let { ForensicMetric("Token quantity delta", String.format(Locale.US, "%+.9f", it)) }
-              event.effectivePriceSolPerToken?.let { ForensicMetric("Effective wallet price", String.format(Locale.US, "%.12f SOL/token", it)) }
-              event.parsedSlot?.let { ForensicMetric("Solana slot", it.toString()) }
-              event.parsedBlockTime?.let { ForensicMetric("Block time", timeFormatter.format(Date(it * 1000L))) }
-              event.parseStatus?.let { ForensicMetric("Swap parse", it) }
-              ForensicMetric("Requested slippage", String.format(Locale.US, "%.2f%%", event.requestedSlippagePct))
-              event.requestedPriorityFeeSol?.let { ForensicMetric("Requested priority fee", String.format(Locale.US, "%.8f SOL", it)) }
-              event.estimatedPriceImpactPct?.let { ForensicMetric("Estimated price impact", String.format(Locale.US, "%.2f%%", it)) }
-              event.liquiditySnapshotUsd?.let { ForensicMetric("Liquidity snapshot", "$" + formatCompactNumber(it)) }
-              event.transactionSignature?.let { sig -> Text("TX: $sig", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
-              event.notes?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = TextMuted) }
-            }
+          ForensicMetric("Time", timeFormatter.format(Date(lastSell.timestampMillis)))
+          ForensicMetric("Mode / Status", "${lastSell.mode} • ${lastSell.status}")
+          lastSell.walletDeltaSol?.let {
+            ForensicMetric("Wallet received", String.format(Locale.US, "%+.8f SOL", it))
           }
-        }
-        Text("Parsed token deltas and effective wallet price are derived from confirmed transaction balances. Effective wallet price removes the known network fee, but rent, wrapped-SOL flows or other SOL changes may remain; it is not a pure pool quote. Requested slippage is not realized price impact.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-        androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
-        Text("AGENT TRACE • ${relatedLogs.size} MATCHED EVENTS IN RECENT LOG WINDOW", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
-        if (relatedLogs.isEmpty()) {
-          Text("No matching agent events in the currently loaded log window. Older events may have been pruned or cleared.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-        } else {
-          relatedLogs.sortedBy { it.timestampMillis }.forEach { event ->
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-              Text(text = "${timeFormatter.format(Date(event.timestampMillis))} • ${event.agentName} • ${event.level}", style = MaterialTheme.typography.labelSmall, color = when (event.level) { "ERROR" -> LossRed; "WARN" -> WarningAmber; "PASS", "EXEC" -> ProfitGreen; else -> TextMuted })
-              Text(event.message, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-            }
+          lastSell.networkFeeSol?.let {
+            ForensicMetric(if (lastSell.mode == "PAPER") "Estimated fee" else "Network fee", String.format(Locale.US, "%.8f SOL", it))
+          }
+          lastSell.tokenAmountDelta?.let {
+            ForensicMetric("Token sold", String.format(Locale.US, "%.9f", kotlin.math.abs(it)))
+          }
+          lastSell.transactionSignature?.let {
+            ForensicMetric("Transaction", "${it.take(8)}…${it.takeLast(8)}")
+          }
+          lastSell.notes?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = TextMuted)
           }
         }
       }
