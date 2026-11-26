@@ -1587,7 +1587,13 @@ class AgentOrchestrator(
       lastQuantSellTargetPct = updated.lastQuantSellTargetPct
     )
     if (harvest != null) {
-      val sellPercentOfRemainder = (harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(1, 100)
+      val sellPercentOfRemainder = (harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
+      if (sellPercentOfRemainder < 1) {
+        repository.addLog(AgentType.QUANT, LogLevel.INFO,
+          "DYNAMIC HARVEST • target increment is below PumpPortal's 1% execution granularity; waiting for a larger target",
+          updated.contractAddress)
+        return
+      }
       repository.addLog(
         AgentType.QUANT, LogLevel.EXEC,
         "DYNAMIC HARVEST • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • remaining ${String.format(Locale.US, "%.2f", updated.remainingPct)}% • next sell ${sellPercentOfRemainder}% of actual remainder",
@@ -1628,7 +1634,7 @@ class AgentOrchestrator(
     if (!alreadyClaimed && !claimedHere) return
     // Paper settlement is calculated once and reused by both the position ledger
     // and execution event, so the SELL fee cannot diverge or be deducted twice.
-    val fractionForPolicy = sellFraction.coerceIn(0.05, 1.0)
+    val fractionForPolicy = sellFraction.coerceIn(0.000001, 1.0)
     val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
     val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
     val executionQuote = AdaptiveExecutionPolicy.quote(
