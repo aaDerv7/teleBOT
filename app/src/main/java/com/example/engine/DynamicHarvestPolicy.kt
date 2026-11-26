@@ -33,8 +33,12 @@ object DynamicHarvestPolicy {
     if (!remainingTokenAmount.isFinite() || remainingTokenAmount <= 0.0) return null
     if (!momentumPct.isFinite() || !volatilityPct.isFinite() || !liquidityDropPct.isFinite()) return null
 
+    val tolerance = maxOf(initialTokenAmount * 0.001, 1e-9)
+    val remainingFromAmounts = (initialTokenAmount - confirmedSoldTokenAmount).coerceAtLeast(0.0)
+    if (kotlin.math.abs(remainingFromAmounts - remainingTokenAmount) > tolerance) return null
     val soldFromAmounts = (confirmedSoldTokenAmount / initialTokenAmount * 100.0).coerceIn(0.0, 100.0)
-    val soldPct = maxOf(soldFromAmounts, cumulativeSoldPct.coerceIn(0.0, 100.0))
+    if (kotlin.math.abs(soldFromAmounts - cumulativeSoldPct.coerceIn(0.0, 100.0)) > 0.1) return null
+    val soldPct = soldFromAmounts
     val profitMultiple = pnlPct / takeProfitPct
     // Continuous target: strong positive momentum lowers the harvest target;
     // weakening momentum, volatility, liquidity deterioration and extended profit raise it.
