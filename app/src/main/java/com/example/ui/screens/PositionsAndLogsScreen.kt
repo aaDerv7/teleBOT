@@ -509,8 +509,12 @@ private fun ClosedPositionRow(
         Text("HARVEST & EXIT QUALITY", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
         ForensicMetric("Peak MC", if (position.peakMarketCapUsd > 0.0) "$" + formatCompactNumber(position.peakMarketCapUsd) else "N/A")
         ForensicMetric("Last SELL MC", position.lastSellMarketCapUsd?.takeIf { it > 0.0 }?.let { "$" + formatCompactNumber(it) } ?: "N/A")
-        ForensicMetric("Cumulative sold", String.format(Locale.US, "%.2f%%", position.cumulativeSoldPct))
-        ForensicMetric("Remaining token", String.format(Locale.US, "%.2f%%", position.remainingPct))
+        if (position.initialTokenAmount != null && position.initialTokenAmount > 0.0) {
+          ForensicMetric("Cumulative sold", String.format(Locale.US, "%.2f%%", position.cumulativeSoldPct))
+          ForensicMetric("Remaining token", String.format(Locale.US, "%.2f%%", position.remainingPct))
+        } else {
+          ForensicMetric("Harvest tracking", "Unavailable • no confirmed initial token amount")
+        }
         position.profitCaptureEfficiencyPct?.let {
           ForensicMetric("Profit capture efficiency", String.format(Locale.US, "%.1f%%", it))
         }
