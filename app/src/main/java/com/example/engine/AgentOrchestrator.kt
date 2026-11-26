@@ -1295,7 +1295,7 @@ class AgentOrchestrator(
       }
       val netReceivedSol = settlement.walletDeltaSol
       val soldTokenAmount = settlement.tokenAmountDelta?.let { kotlin.math.abs(it) }
-      val harvestEnabled = harvestTargetCumulativePct != null
+      val harvestEnabled = harvestTargetCumulativePct != null && position.initialTokenAmount != null
       val remainingTokenAmount = position.remainingTokenAmount
       if (harvestEnabled && (soldTokenAmount == null || settlement.tokenAmountDelta!! >= 0.0 ||
           remainingTokenAmount == null || remainingTokenAmount <= 0.0 ||
@@ -1534,15 +1534,22 @@ class AgentOrchestrator(
         updated.contractAddress
       )
       if (!updated.isPaper) {
-        executeLiveSell(updated, sellPercent, triggerReason, config)
+        executeLiveSell(
+          updated, sellPercent, triggerReason, config,
+          harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 }
+        )
       } else {
+        val remainingSynthetic = updated.remainingTokenAmount
         processClosedPosition(
           position = updated,
           exitPnlPct = updated.pnlPct,
           exitPnlSol = updated.pnlSol * fraction,
           sellFraction = fraction,
           reason = triggerReason,
-          config = config
+          config = config,
+          harvestSoldTokenAmount = if (remainingSynthetic != null && updated.initialTokenAmount != null) remainingSynthetic else null,
+          harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 },
+          harvestMarketCapUsd = updated.currentMarketCapUsd
         )
       }
       return
@@ -1584,7 +1591,8 @@ class AgentOrchestrator(
           harvestMarketCapUsd = updated.currentMarketCapUsd
         )
       }
-    }  }
+    }
+  }
 
   private suspend fun processClosedPosition(
     position: PositionEntity,
