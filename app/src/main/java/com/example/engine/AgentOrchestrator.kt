@@ -1973,7 +1973,16 @@ class AgentOrchestrator(
     expectedNetReturnPct: Double?,
     predictionId: String?,
     transactionSignature: String?,
-    marketTimestampMillis: Long?
+    marketTimestampMillis: Long?,
+    initialTokenAmount: Double? = null,
+    cumulativeSoldTokenAmount: Double? = null,
+    remainingTokenAmount: Double? = null,
+    cumulativeSoldPct: Double? = null,
+    remainingPct: Double? = null,
+    lastQuantSellTargetPct: Double? = null,
+    peakMarketCapUsd: Double? = null,
+    profitCaptureEfficiencyPct: Double? = null,
+    missedUpsideSol: Double? = null
   ) {
     val capturedAt = System.currentTimeMillis()
     val payload = JSONObject()
@@ -1996,6 +2005,15 @@ class AgentOrchestrator(
       .put("expectedNetReturnPct", expectedNetReturnPct ?: JSONObject.NULL)
       .put("predictionId", predictionId ?: JSONObject.NULL)
       .put("transactionSignature", transactionSignature ?: JSONObject.NULL)
+      .put("initialTokenAmount", initialTokenAmount ?: JSONObject.NULL)
+      .put("cumulativeSoldTokenAmount", cumulativeSoldTokenAmount ?: JSONObject.NULL)
+      .put("remainingTokenAmount", remainingTokenAmount ?: JSONObject.NULL)
+      .put("cumulativeSoldPct", cumulativeSoldPct ?: JSONObject.NULL)
+      .put("remainingPct", remainingPct ?: JSONObject.NULL)
+      .put("lastQuantSellTargetPct", lastQuantSellTargetPct ?: JSONObject.NULL)
+      .put("peakMarketCapUsd", peakMarketCapUsd ?: JSONObject.NULL)
+      .put("profitCaptureEfficiencyPct", profitCaptureEfficiencyPct ?: JSONObject.NULL)
+      .put("missedUpsideSol", missedUpsideSol ?: JSONObject.NULL)
       .put("marketContextSource", "Jupiter/last persisted market tick")
       .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")
     repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
