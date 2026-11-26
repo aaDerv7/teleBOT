@@ -62,6 +62,13 @@ class DynamicExitPolicyTest {
     assertEquals(78, weakTrend?.sellPercent)
   }
 
+  @Test fun weakMomentumTightensTrailingExitWhileNeutralMomentumWaits() {
+    val tightened = evaluate(drawdown = 20.0, momentum = -15.0)
+    val neutral = evaluate(drawdown = 20.0, momentum = 0.0)
+    assertEquals(DynamicExitTrigger.TRAILING_STOP, tightened?.trigger)
+    assertNull(neutral)
+  }
+
   @Test fun trailingThresholdTightensOnWeakMomentumAndWidensWithVolatility() {
     val weak = DynamicExitPolicy.dynamicTrailingThreshold(25.0, 25.0, 0.0, -15.0)
     val volatile = DynamicExitPolicy.dynamicTrailingThreshold(25.0, 25.0, 80.0, 0.0)
