@@ -1237,7 +1237,12 @@ class AgentOrchestrator(
 
   private suspend fun executeLiveSell(position: PositionEntity, sellPercent: Int, reason: String, config: AgentConfig) {
     if (!pendingLiveSells.add(position.id)) return
+    var claimed = false
+    var transactionSubmitted = false
+    var keepPendingForReconciliation = false
     try {
+      claimed = repository.claimPositionForSell(position.id)
+      if (!claimed) return
       val apiKey = walletStore.apiKey()
       val walletAddress = walletStore.publicAddress()
       if (apiKey.isNullOrBlank() || walletAddress.isNullOrBlank()) {
@@ -1261,18 +1266,21 @@ class AgentOrchestrator(
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING SELL failed: ${result.error}", position.contractAddress)
         return
       }
+      transactionSubmitted = true
       val signature = result.signature!!
       repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "LIGHTNING SELL submitted • ${signature.take(10)}…", position.contractAddress)
       val sellConfirmed = lightningClient.awaitConfirmation(signature)
       recentConfirmationLatencyMs = (System.currentTimeMillis() - submissionStartedAt).coerceAtLeast(0L)
       if (!sellConfirmed) {
-        repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position left open for verification", position.contractAddress)
+        keepPendingForReconciliation = true
+        repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position locked pending reconciliation to prevent duplicate SELL", position.contractAddress)
         return
       }
       val settlement = lightningClient.getWalletSettlement(signature, walletAddress, position.contractAddress)
       if (settlement == null) {
+        keepPendingForReconciliation = true
         repository.addLog(AgentType.RISK, LogLevel.ERROR,
-          "SELL CONFIRMED BUT SETTLEMENT UNAVAILABLE • position left open for manual reconciliation",
+          "SELL CONFIRMED BUT SETTLEMENT UNAVAILABLE • position locked pending manual reconciliation",
           position.contractAddress)
         return
       }
@@ -1316,8 +1324,12 @@ class AgentOrchestrator(
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
         position.contractAddress)
-      processClosedPosition(position, realizedNetPnlPct, realizedNetPnlSol, fraction, reason, config)
+      processClosedPosition(position, realizedNetPnlPct, realizedNetPnlSol, fraction, reason, config, alreadyClaimed = true)
     } finally {
+      if (claimed && !transactionSubmitted) repository.releasePositionSellClaim(position.id)
+      if (claimed && transactionSubmitted && !keepPendingForReconciliation) {
+        // Successful settlement updates PENDING_SELL to OPEN (partial) or CLOSED (full).
+      }
       pendingLiveSells.remove(position.id)
     }
   }
@@ -1363,7 +1375,9 @@ class AgentOrchestrator(
   private suspend fun pollOpenPositions() {
     val baseConfig = _currentConfig.value
     val isPaper = !baseConfig.isLiveMode
+    // PENDING_SELL positions are locked until settlement/reconciliation; never poll or sell them again.
     val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
+      .filter { it.status == "OPEN" }
     if (activePositions.isEmpty()) return
 
     // One universal Jupiter Tokens V2 batch covers up to 50 active mints.
@@ -1457,12 +1471,21 @@ class AgentOrchestrator(
         "LIQUIDITY COLLAPSE • ${updated.symbol} • drop ${String.format(Locale.US, "%.1f", liquidityAssessment.dropPct)}% • liquidity ${formatCompact(liquidityUsd)} • emergency full exit requested",
         updated.contractAddress)
     }
+    val (exitFeatures, _) = marketContextForMint(updated.contractAddress)
+    val dynamicTrailingPct = dynamicTrailingThreshold(
+      basePct = config.trailingStopPct,
+      maxDrawdownPct = config.maxDrawdownPct,
+      volatilityPct = exitFeatures.volatilityPct,
+      momentumPct = exitFeatures.momentumPct
+    )
+    val tpAlreadyTaken = updated.closeReason == "TP"
     val triggerReason: String? = when {
       liquidityAssessment.collapsed -> "LIQUIDITY_COLLAPSE"
-      updated.pnlPct >= config.takeProfitPct -> "TP"
+      config.maxDrawdownPct > 0.0 && drawdownFromPeakPct >= config.maxDrawdownPct -> "MAX_DRAWDOWN"
       updated.pnlPct <= -config.stopLossPct -> "SL"
       updated.peakMarketCapUsd > updated.entryMarketCapUsd &&
-        drawdownFromPeakPct >= config.trailingStopPct -> "TRAILING_STOP"
+        drawdownFromPeakPct >= dynamicTrailingPct -> "TRAILING_STOP"
+      !tpAlreadyTaken && updated.pnlPct >= config.takeProfitPct -> "TP"
       else -> null
     }
 
@@ -1473,20 +1496,69 @@ class AgentOrchestrator(
         "$triggerReason triggered on ${updated.symbol} (${formatSignedPct(updated.pnlPct)}) • $aggregateRiskSummary",
         updated.contractAddress
       )
+      val sellPercent = when (triggerReason) {
+        "LIQUIDITY_COLLAPSE", "MAX_DRAWDOWN", "SL", "TRAILING_STOP" -> 100
+        else -> dynamicTakeProfitSellPercent(
+          configuredPct = config.sellPercentagePerSignal,
+          momentumPct = exitFeatures.momentumPct,
+          volatilityPct = exitFeatures.volatilityPct,
+          liquidityDropPct = liquidityAssessment.dropPct
+        )
+      }
+      val fraction = sellPercent / 100.0
       if (!updated.isPaper) {
-        val sellPercent = if (triggerReason == "LIQUIDITY_COLLAPSE") 100 else config.sellPercentagePerSignal.toInt().coerceIn(10, 100)
         executeLiveSell(updated, sellPercent, triggerReason, config)
       } else {
         processClosedPosition(
           position = updated,
           exitPnlPct = updated.pnlPct,
-          exitPnlSol = updated.pnlSol * (if (triggerReason == "LIQUIDITY_COLLAPSE") 1.0 else config.sellPercentagePerSignal / 100.0),
-          sellFraction = if (triggerReason == "LIQUIDITY_COLLAPSE") 1.0 else config.sellPercentagePerSignal / 100.0,
+          exitPnlSol = updated.pnlSol * fraction,
+          sellFraction = fraction,
           reason = triggerReason,
           config = config
         )
       }
     }
+  }
+
+  private fun dynamicTrailingThreshold(
+    basePct: Double,
+    maxDrawdownPct: Double,
+    volatilityPct: Double,
+    momentumPct: Double
+  ): Double {
+    val volatilityAdjustment = (volatilityPct.coerceIn(0.0, 100.0) / 100.0) * 0.35
+    val momentumAdjustment = when {
+      momentumPct >= 20.0 -> 0.15
+      momentumPct <= -10.0 -> -0.20
+      else -> 0.0
+    }
+    val hardCeiling = maxDrawdownPct.takeIf { it.isFinite() && it > 0.0 } ?: basePct
+    return (basePct.coerceAtLeast(3.0) * (1.0 + volatilityAdjustment + momentumAdjustment))
+      .coerceIn(3.0, hardCeiling.coerceAtLeast(3.0))
+  }
+
+  private fun dynamicTakeProfitSellPercent(
+    configuredPct: Double,
+    momentumPct: Double,
+    volatilityPct: Double,
+    liquidityDropPct: Double
+  ): Int {
+    val base = configuredPct.coerceIn(10.0, 100.0)
+    val momentumFactor = when {
+      momentumPct >= 20.0 -> 0.65
+      momentumPct >= 5.0 -> 0.80
+      momentumPct <= -10.0 -> 1.25
+      else -> 1.0
+    }
+    val volatilityFactor = when {
+      volatilityPct >= 50.0 -> 1.15
+      volatilityPct >= 25.0 -> 1.05
+      else -> 1.0
+    }
+    val liquidityFactor = if (liquidityDropPct >= 20.0) 1.25 else 1.0
+    return (base * momentumFactor * volatilityFactor * liquidityFactor)
+      .toInt().coerceIn(10, 100)
   }
 
   private suspend fun processClosedPosition(
@@ -1495,8 +1567,11 @@ class AgentOrchestrator(
     exitPnlSol: Double,
     sellFraction: Double,
     reason: String,
-    config: AgentConfig
+    config: AgentConfig,
+    alreadyClaimed: Boolean = false
   ) {
+    val claimedHere = !alreadyClaimed && repository.claimPositionForSell(position.id)
+    if (!alreadyClaimed && !claimedHere) return
     // Paper settlement is calculated once and reused by both the position ledger
     // and execution event, so the SELL fee cannot diverge or be deducted twice.
     val fractionForPolicy = sellFraction.coerceIn(0.05, 1.0)
@@ -1530,7 +1605,10 @@ class AgentOrchestrator(
       sellFraction = sellFraction,
       reason = reason,
       solPriceUsd = config.solPriceUsd
-    ) ?: return
+    ) ?: run {
+      if (claimedHere) repository.releasePositionSellClaim(position.id)
+      return
+    }
 
     if (closed.status == "CLOSED") {
       repository.resolvePrediction(position.predictionId, closed.pnlPct)
