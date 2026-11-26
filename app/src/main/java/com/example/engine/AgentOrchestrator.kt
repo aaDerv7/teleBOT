@@ -11,6 +11,8 @@ import com.example.domain.model.AgentStatus
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.TargetPool
+import com.example.engine.DynamicExitPolicy
+import com.example.engine.DynamicExitTrigger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -1472,40 +1474,38 @@ class AgentOrchestrator(
         updated.contractAddress)
     }
     val (exitFeatures, _) = marketContextForMint(updated.contractAddress)
-    val dynamicTrailingPct = dynamicTrailingThreshold(
-      basePct = config.trailingStopPct,
+    val exitPlan = DynamicExitPolicy.evaluate(
+      pnlPct = updated.pnlPct,
+      drawdownFromPeakPct = drawdownFromPeakPct,
+      peakAboveEntry = updated.peakMarketCapUsd > updated.entryMarketCapUsd,
+      liquidityCollapsed = liquidityAssessment.collapsed,
+      stopLossPct = config.stopLossPct,
       maxDrawdownPct = config.maxDrawdownPct,
+      trailingStopPct = config.trailingStopPct,
+      takeProfitPct = config.takeProfitPct,
+      takeProfitAlreadyTaken = updated.closeReason == "TP",
+      configuredTakeProfitSellPct = config.sellPercentagePerSignal,
+      momentumPct = exitFeatures.momentumPct,
       volatilityPct = exitFeatures.volatilityPct,
-      momentumPct = exitFeatures.momentumPct
+      liquidityDropPct = liquidityAssessment.dropPct
     )
-    val tpAlreadyTaken = updated.closeReason == "TP"
-    val triggerReason: String? = when {
-      liquidityAssessment.collapsed -> "LIQUIDITY_COLLAPSE"
-      config.maxDrawdownPct > 0.0 && drawdownFromPeakPct >= config.maxDrawdownPct -> "MAX_DRAWDOWN"
-      updated.pnlPct <= -config.stopLossPct -> "SL"
-      updated.peakMarketCapUsd > updated.entryMarketCapUsd &&
-        drawdownFromPeakPct >= dynamicTrailingPct -> "TRAILING_STOP"
-      !tpAlreadyTaken && updated.pnlPct >= config.takeProfitPct -> "TP"
-      else -> null
-    }
 
-    if (triggerReason != null) {
+    if (exitPlan != null) {
+      val triggerReason = when (exitPlan.trigger) {
+        DynamicExitTrigger.LIQUIDITY_COLLAPSE -> "LIQUIDITY_COLLAPSE"
+        DynamicExitTrigger.MAX_DRAWDOWN -> "MAX_DRAWDOWN"
+        DynamicExitTrigger.STOP_LOSS -> "SL"
+        DynamicExitTrigger.TRAILING_STOP -> "TRAILING_STOP"
+        DynamicExitTrigger.TAKE_PROFIT -> "TP"
+      }
+      val sellPercent = exitPlan.sellPercent
+      val fraction = sellPercent / 100.0
       repository.addLog(
         AgentType.RISK,
         LogLevel.EXEC,
-        "$triggerReason triggered on ${updated.symbol} (${formatSignedPct(updated.pnlPct)}) • $aggregateRiskSummary",
+        "$triggerReason triggered on ${updated.symbol} • dynamic sell $sellPercent% • ${formatSignedPct(updated.pnlPct)} • $aggregateRiskSummary",
         updated.contractAddress
       )
-      val sellPercent = when (triggerReason) {
-        "LIQUIDITY_COLLAPSE", "MAX_DRAWDOWN", "SL", "TRAILING_STOP" -> 100
-        else -> dynamicTakeProfitSellPercent(
-          configuredPct = config.sellPercentagePerSignal,
-          momentumPct = exitFeatures.momentumPct,
-          volatilityPct = exitFeatures.volatilityPct,
-          liquidityDropPct = liquidityAssessment.dropPct
-        )
-      }
-      val fraction = sellPercent / 100.0
       if (!updated.isPaper) {
         executeLiveSell(updated, sellPercent, triggerReason, config)
       } else {
@@ -1519,46 +1519,6 @@ class AgentOrchestrator(
         )
       }
     }
-  }
-
-  private fun dynamicTrailingThreshold(
-    basePct: Double,
-    maxDrawdownPct: Double,
-    volatilityPct: Double,
-    momentumPct: Double
-  ): Double {
-    val volatilityAdjustment = (volatilityPct.coerceIn(0.0, 100.0) / 100.0) * 0.35
-    val momentumAdjustment = when {
-      momentumPct >= 20.0 -> 0.15
-      momentumPct <= -10.0 -> -0.20
-      else -> 0.0
-    }
-    val hardCeiling = maxDrawdownPct.takeIf { it.isFinite() && it > 0.0 } ?: basePct
-    return (basePct.coerceAtLeast(3.0) * (1.0 + volatilityAdjustment + momentumAdjustment))
-      .coerceIn(3.0, hardCeiling.coerceAtLeast(3.0))
-  }
-
-  private fun dynamicTakeProfitSellPercent(
-    configuredPct: Double,
-    momentumPct: Double,
-    volatilityPct: Double,
-    liquidityDropPct: Double
-  ): Int {
-    val base = configuredPct.coerceIn(10.0, 100.0)
-    val momentumFactor = when {
-      momentumPct >= 20.0 -> 0.65
-      momentumPct >= 5.0 -> 0.80
-      momentumPct <= -10.0 -> 1.25
-      else -> 1.0
-    }
-    val volatilityFactor = when {
-      volatilityPct >= 50.0 -> 1.15
-      volatilityPct >= 25.0 -> 1.05
-      else -> 1.0
-    }
-    val liquidityFactor = if (liquidityDropPct >= 20.0) 1.25 else 1.0
-    return (base * momentumFactor * volatilityFactor * liquidityFactor)
-      .toInt().coerceIn(10, 100)
   }
 
   private suspend fun processClosedPosition(
