@@ -506,6 +506,19 @@ private fun ClosedPositionRow(
         }
 
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
+        Text("HARVEST & EXIT QUALITY", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
+        ForensicMetric("Peak MC", if (position.peakMarketCapUsd > 0.0) "$" + formatCompactNumber(position.peakMarketCapUsd) else "N/A")
+        ForensicMetric("Last SELL MC", position.lastSellMarketCapUsd?.takeIf { it > 0.0 }?.let { "$" + formatCompactNumber(it) } ?: "N/A")
+        ForensicMetric("Cumulative sold", String.format(Locale.US, "%.2f%%", position.cumulativeSoldPct))
+        ForensicMetric("Remaining token", String.format(Locale.US, "%.2f%%", position.remainingPct))
+        position.profitCaptureEfficiencyPct?.let {
+          ForensicMetric("Profit capture efficiency", String.format(Locale.US, "%.1f%%", it))
+        }
+        position.missedUpsideSol?.let {
+          ForensicMetric("Estimated missed upside at peak", String.format(Locale.US, "%.6f SOL", it))
+        }
+
+        androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
         Text("EXECUTION LEDGER", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
         val orderedExecutions = executions.sortedWith(compareBy<TradeExecutionEntity> { it.timestampMillis }.thenBy { it.id })
         if (orderedExecutions.isEmpty()) {
