@@ -105,6 +105,9 @@ class TradingRepository(private val database: AppDatabase) {
   suspend fun getLatestLifecycleSnapshot(mint: String, mode: String, eventType: String): TradeLifecycleSnapshotEntity? =
     lifecycleSnapshotDao.latest(mint, mode, eventType)
 
+  suspend fun getLatestLifecycleSnapshotForPosition(positionId: Long): TradeLifecycleSnapshotEntity? =
+    lifecycleSnapshotDao.latestForPosition(positionId)
+
   suspend fun getLifecycleHistory(mint: String, mode: String, limit: Int = 100): List<TradeLifecycleSnapshotEntity> =
     lifecycleSnapshotDao.history(mint, mode, limit.coerceIn(1, 1000)).asReversed()
 
