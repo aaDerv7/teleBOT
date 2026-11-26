@@ -42,6 +42,12 @@ interface PositionDao {
   @Query("SELECT * FROM positions WHERE id = :id LIMIT 1")
   suspend fun getById(id: Long): PositionEntity?
 
+  @Query("UPDATE positions SET status = 'PENDING_SELL' WHERE id = :id AND status = 'OPEN'")
+  suspend fun claimForSell(id: Long): Int
+
+  @Query("UPDATE positions SET status = 'OPEN' WHERE id = :id AND status = 'PENDING_SELL'")
+  suspend fun releaseSellClaim(id: Long): Int
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(position: PositionEntity): Long
 

@@ -11,6 +11,8 @@ import com.example.domain.model.AgentStatus
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.TargetPool
+import com.example.engine.DynamicExitPolicy
+import com.example.engine.DynamicExitTrigger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -1237,7 +1239,11 @@ class AgentOrchestrator(
 
   private suspend fun executeLiveSell(position: PositionEntity, sellPercent: Int, reason: String, config: AgentConfig) {
     if (!pendingLiveSells.add(position.id)) return
+    var claimed = false
+    var transactionSubmitted = false
     try {
+      claimed = repository.claimPositionForSell(position.id)
+      if (!claimed) return
       val apiKey = walletStore.apiKey()
       val walletAddress = walletStore.publicAddress()
       if (apiKey.isNullOrBlank() || walletAddress.isNullOrBlank()) {
@@ -1261,18 +1267,19 @@ class AgentOrchestrator(
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR, "LIGHTNING SELL failed: ${result.error}", position.contractAddress)
         return
       }
+      transactionSubmitted = true
       val signature = result.signature!!
       repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "LIGHTNING SELL submitted • ${signature.take(10)}…", position.contractAddress)
       val sellConfirmed = lightningClient.awaitConfirmation(signature)
       recentConfirmationLatencyMs = (System.currentTimeMillis() - submissionStartedAt).coerceAtLeast(0L)
       if (!sellConfirmed) {
-        repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position left open for verification", position.contractAddress)
+        repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position locked pending reconciliation to prevent duplicate SELL", position.contractAddress)
         return
       }
       val settlement = lightningClient.getWalletSettlement(signature, walletAddress, position.contractAddress)
       if (settlement == null) {
         repository.addLog(AgentType.RISK, LogLevel.ERROR,
-          "SELL CONFIRMED BUT SETTLEMENT UNAVAILABLE • position left open for manual reconciliation",
+          "SELL CONFIRMED BUT SETTLEMENT UNAVAILABLE • position locked pending manual reconciliation",
           position.contractAddress)
         return
       }
@@ -1316,8 +1323,9 @@ class AgentOrchestrator(
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
         position.contractAddress)
-      processClosedPosition(position, realizedNetPnlPct, realizedNetPnlSol, fraction, reason, config)
+      processClosedPosition(position, realizedNetPnlPct, realizedNetPnlSol, fraction, reason, config, alreadyClaimed = true)
     } finally {
+      if (claimed && !transactionSubmitted) repository.releasePositionSellClaim(position.id)
       pendingLiveSells.remove(position.id)
     }
   }
@@ -1363,7 +1371,9 @@ class AgentOrchestrator(
   private suspend fun pollOpenPositions() {
     val baseConfig = _currentConfig.value
     val isPaper = !baseConfig.isLiveMode
+    // PENDING_SELL positions are locked until settlement/reconciliation; never poll or sell them again.
     val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
+      .filter { it.status == "OPEN" }
     if (activePositions.isEmpty()) return
 
     // One universal Jupiter Tokens V2 batch covers up to 50 active mints.
@@ -1457,31 +1467,47 @@ class AgentOrchestrator(
         "LIQUIDITY COLLAPSE • ${updated.symbol} • drop ${String.format(Locale.US, "%.1f", liquidityAssessment.dropPct)}% • liquidity ${formatCompact(liquidityUsd)} • emergency full exit requested",
         updated.contractAddress)
     }
-    val triggerReason: String? = when {
-      liquidityAssessment.collapsed -> "LIQUIDITY_COLLAPSE"
-      updated.pnlPct >= config.takeProfitPct -> "TP"
-      updated.pnlPct <= -config.stopLossPct -> "SL"
-      updated.peakMarketCapUsd > updated.entryMarketCapUsd &&
-        drawdownFromPeakPct >= config.trailingStopPct -> "TRAILING_STOP"
-      else -> null
-    }
+    val (exitFeatures, _) = marketContextForMint(updated.contractAddress)
+    val exitPlan = DynamicExitPolicy.evaluate(
+      pnlPct = updated.pnlPct,
+      drawdownFromPeakPct = drawdownFromPeakPct,
+      peakAboveEntry = updated.peakMarketCapUsd > updated.entryMarketCapUsd,
+      liquidityCollapsed = liquidityAssessment.collapsed,
+      stopLossPct = config.stopLossPct,
+      maxDrawdownPct = config.maxDrawdownPct,
+      trailingStopPct = config.trailingStopPct,
+      takeProfitPct = config.takeProfitPct,
+      takeProfitAlreadyTaken = updated.closeReason == "TP",
+      configuredTakeProfitSellPct = config.sellPercentagePerSignal,
+      momentumPct = exitFeatures.momentumPct,
+      volatilityPct = exitFeatures.volatilityPct,
+      liquidityDropPct = liquidityAssessment.dropPct
+    )
 
-    if (triggerReason != null) {
+    if (exitPlan != null) {
+      val triggerReason = when (exitPlan.trigger) {
+        DynamicExitTrigger.LIQUIDITY_COLLAPSE -> "LIQUIDITY_COLLAPSE"
+        DynamicExitTrigger.MAX_DRAWDOWN -> "MAX_DRAWDOWN"
+        DynamicExitTrigger.STOP_LOSS -> "SL"
+        DynamicExitTrigger.TRAILING_STOP -> "TRAILING_STOP"
+        DynamicExitTrigger.TAKE_PROFIT -> "TP"
+      }
+      val sellPercent = exitPlan.sellPercent
+      val fraction = sellPercent / 100.0
       repository.addLog(
         AgentType.RISK,
         LogLevel.EXEC,
-        "$triggerReason triggered on ${updated.symbol} (${formatSignedPct(updated.pnlPct)}) • $aggregateRiskSummary",
+        "$triggerReason triggered on ${updated.symbol} • dynamic sell $sellPercent% • ${formatSignedPct(updated.pnlPct)} • $aggregateRiskSummary",
         updated.contractAddress
       )
       if (!updated.isPaper) {
-        val sellPercent = if (triggerReason == "LIQUIDITY_COLLAPSE") 100 else config.sellPercentagePerSignal.toInt().coerceIn(10, 100)
         executeLiveSell(updated, sellPercent, triggerReason, config)
       } else {
         processClosedPosition(
           position = updated,
           exitPnlPct = updated.pnlPct,
-          exitPnlSol = updated.pnlSol * (if (triggerReason == "LIQUIDITY_COLLAPSE") 1.0 else config.sellPercentagePerSignal / 100.0),
-          sellFraction = if (triggerReason == "LIQUIDITY_COLLAPSE") 1.0 else config.sellPercentagePerSignal / 100.0,
+          exitPnlSol = updated.pnlSol * fraction,
+          sellFraction = fraction,
           reason = triggerReason,
           config = config
         )
@@ -1495,8 +1521,11 @@ class AgentOrchestrator(
     exitPnlSol: Double,
     sellFraction: Double,
     reason: String,
-    config: AgentConfig
+    config: AgentConfig,
+    alreadyClaimed: Boolean = false
   ) {
+    val claimedHere = !alreadyClaimed && repository.claimPositionForSell(position.id)
+    if (!alreadyClaimed && !claimedHere) return
     // Paper settlement is calculated once and reused by both the position ledger
     // and execution event, so the SELL fee cannot diverge or be deducted twice.
     val fractionForPolicy = sellFraction.coerceIn(0.05, 1.0)
@@ -1530,7 +1559,10 @@ class AgentOrchestrator(
       sellFraction = sellFraction,
       reason = reason,
       solPriceUsd = config.solPriceUsd
-    ) ?: return
+    ) ?: run {
+      if (claimedHere) repository.releasePositionSellClaim(position.id)
+      return
+    }
 
     if (closed.status == "CLOSED") {
       repository.resolvePrediction(position.predictionId, closed.pnlPct)
