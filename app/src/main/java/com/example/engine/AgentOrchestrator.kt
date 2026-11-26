@@ -199,7 +199,7 @@ class AgentOrchestrator(
         val waitMs = nextPending?.let { (it.nextRetryAtMs - now).coerceAtLeast(1L) }
         if (waitMs == null) {
           val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-          scope.launch { beginJupiterCandidate(candidate, _currentConfig.value) }
+          beginJupiterCandidate(candidate, _currentConfig.value)
         } else {
           // Re-check the priority queue frequently while waiting so a fresh migration
           // is never held behind a sleeping pending-token timer.
