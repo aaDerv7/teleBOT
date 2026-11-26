@@ -486,6 +486,7 @@ private fun ClosedPositionRow(
         if (snapshot == null) {
           Text("No lifecycle market snapshot was stored for this trade.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
         } else {
+          ForensicMetric("Snapshot event", snapshot.eventType)
           ForensicMetric("Data status", snapshot.dataStatus)
           ForensicMetric("Market time", snapshot.marketTimestampMillis?.let { timeFormatter.format(Date(it)) } ?: "N/A")
           ForensicMetric("Captured", timeFormatter.format(Date(snapshot.capturedAtMillis)))
