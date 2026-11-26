@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Index
@@ -14,7 +15,7 @@ data class PositionEntity(
   val currentMarketCapUsd: Double,
   val peakMarketCapUsd: Double,
   val investedSol: Double,
-  val originalInvestedSol: Double = investedSol,
+  @ColumnInfo(defaultValue = "0") val originalInvestedSol: Double = investedSol,
   val principalSol: Double = investedSol,
   val realizedPnlSol: Double = 0.0,
   val currentValueSol: Double,
