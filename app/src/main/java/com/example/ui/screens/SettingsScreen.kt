@@ -385,7 +385,8 @@ fun SettingsScreen(
             TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.weight(1f))
             TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.weight(1f))
           }
-          TerminalNumberField(label = "Maximum Drawdown (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.fillMaxWidth())
+          TerminalNumberField(label = "Maximum Drawdown Hard Ceiling (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, enabled = true, modifier = Modifier.fillMaxWidth())
+          Text("QUANT dynamically selects a tighter or wider peak drawdown trigger using momentum, volatility, liquidity deterioration and confirmed harvested %. This setting is the absolute ceiling; it is never exceeded. Set 50% to allow a runner more room.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalSwitchRow(label = "Emergency Exit", checked = emergencyExit, onCheckedChange = { emergencyExit = it }, enabled = !fullAutoMode && !riskAuto)
         }
       }
