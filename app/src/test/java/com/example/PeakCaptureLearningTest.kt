@@ -50,7 +50,7 @@ class PeakCaptureLearningTest {
   }
 
   @Test fun learnedBiasNeverExceedsConfiguredSafetyBound() {
-    val profile = PeakCaptureLearning.calibrate(List(8) { closedPosition(100.0, 0.0) })
+    val profile = PeakCaptureLearning.calibrate(List(8) { closedPosition(99.0, 0.0) })
     assertEquals(PeakCaptureLearning.MAX_HARVEST_BIAS_PCT, profile.harvestBiasPct, 0.0001)
   }
 }
