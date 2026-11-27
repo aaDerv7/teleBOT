@@ -508,7 +508,8 @@ class AgentOrchestrator(
         marketCapUsd = jupiter.marketCapUsd,
         liquidityUsd = jupiter.liquidityUsd
       ))
-    }    val history = repository.getMarketTicks(candidate.contractAddress)
+    }
+    val history = repository.getMarketTicks(candidate.contractAddress)
     val features = MarketIntelligenceEngine.analyze(history.map {
       MarketTick(
         timestampMillis = it.timestampMillis,
@@ -763,7 +764,8 @@ class AgentOrchestrator(
         "RE-ENTRY SKIPPED • Net EV is negative ${String.format(Locale.US, "%.2f", report.expectedNetReturnPct)}%",
         report.mint)
       return
-    }    val active = repository.getActivePositionsOnce(isPaper = isPaper)
+    }
+    val active = repository.getActivePositionsOnce(isPaper = isPaper)
     val balanceForCapacity = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(balanceForCapacity, inputConfig)
     val capitalProfile = capitalProfileName(balanceForCapacity, inputConfig)
@@ -1012,7 +1014,8 @@ class AgentOrchestrator(
       )
       if (!result.isSuccess) {
         repository.addLog(AgentType.SNIPER, LogLevel.ERROR,
-          "LIGHTNING BUY failed: ${result.error}", report.mint)        return
+          "LIGHTNING BUY failed: ${result.error}", report.mint)
+        return
       }
       val signature = result.signature!!
       repository.addLog(AgentType.SNIPER, LogLevel.EXEC,
