@@ -19,6 +19,13 @@ class DynamicHarvestPolicyTest {
     assertEquals(0.40, higher.sellFractionOfRemaining, 0.0001)
   }
 
+  @Test fun learnedPeakCaptureBiasRaisesCumulativeHarvestTarget() {
+    val baseline = DynamicHarvestPolicy.evaluate(100.0, 100.0, 0.0, 0.0, 0.0, 100.0, 0.0, 100.0, 0.0, 0.0)!!
+    val learned = DynamicHarvestPolicy.evaluate(100.0, 100.0, 0.0, 0.0, 0.0, 100.0, 0.0, 100.0, 0.0, 0.0, 10.0)!!
+    assertEquals(45.0, baseline.targetCumulativePct, 0.0001)
+    assertEquals(55.0, learned.targetCumulativePct, 0.0001)
+  }
+
   @Test fun missingInitialTokenAmountBlocksDynamicHarvest() {
     assertNull(DynamicHarvestPolicy.evaluate(100.0, 50.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
   }

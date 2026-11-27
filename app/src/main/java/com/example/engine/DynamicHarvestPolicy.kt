@@ -25,13 +25,15 @@ object DynamicHarvestPolicy {
     confirmedSoldTokenAmount: Double,
     remainingTokenAmount: Double,
     cumulativeSoldPct: Double,
-    lastQuantSellTargetPct: Double
+    lastQuantSellTargetPct: Double,
+    learnedHarvestBiasPct: Double = 0.0
   ): DynamicHarvestDecision? {
     if (!pnlPct.isFinite() || !takeProfitPct.isFinite() || takeProfitPct <= 0.0 || pnlPct < takeProfitPct) return null
     if (!initialTokenAmount.isFinite() || initialTokenAmount <= 0.0) return null
     if (!confirmedSoldTokenAmount.isFinite() || confirmedSoldTokenAmount < 0.0) return null
     if (!remainingTokenAmount.isFinite() || remainingTokenAmount <= 0.0) return null
-    if (!momentumPct.isFinite() || !volatilityPct.isFinite() || !liquidityDropPct.isFinite()) return null
+    if (!momentumPct.isFinite() || !volatilityPct.isFinite() || !liquidityDropPct.isFinite() ||
+      !learnedHarvestBiasPct.isFinite()) return null
 
     val tolerance = maxOf(initialTokenAmount * 0.001, 1e-9)
     val remainingFromAmounts = (initialTokenAmount - confirmedSoldTokenAmount).coerceAtLeast(0.0)
@@ -46,7 +48,10 @@ object DynamicHarvestPolicy {
     val volatilityRisk = (volatilityPct * 0.45).coerceIn(0.0, 25.0)
     val liquidityRisk = (liquidityDropPct * 0.5).coerceIn(0.0, 30.0)
     val profitProgress = ((profitMultiple - 1.0).coerceAtLeast(0.0) * 8.0).coerceAtMost(24.0)
-    val marketTarget = (45.0 + momentumRisk + volatilityRisk + liquidityRisk + profitProgress)
+    // Historical peak-capture feedback only increases protection; it never overrides
+    // current market evidence or reduces the cumulative target already selected.
+    val marketTarget = (45.0 + momentumRisk + volatilityRisk + liquidityRisk + profitProgress +
+      learnedHarvestBiasPct.coerceIn(0.0, 15.0))
       .roundToInt().toDouble().coerceIn(10.0, 100.0)
     val target = maxOf(
       marketTarget,

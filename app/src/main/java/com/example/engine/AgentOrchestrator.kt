@@ -733,6 +733,13 @@ class AgentOrchestrator(
     marketRefresh: Deferred<JupiterMarketData?>? = null,
   ) {
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
+    val isPaper = !inputConfig.isLiveMode
+    if (repository.hasTerminalExitForMint(initialReport.mint, isPaper)) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "BUY BLOCKED • ${initialReport.symbol} • mint permanently locked after STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE",
+        initialReport.mint)
+      return
+    }
     var report = refreshReentryMarketIfReady(initialReport, marketRefresh, mode)
     if (initialReport.isReentryQuant &&
       (report.expectedNetReturnPct ?: 0.0) < 0.0) {
@@ -741,7 +748,6 @@ class AgentOrchestrator(
         report.mint)
       return
     }
-    val isPaper = !inputConfig.isLiveMode
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
     val balanceForCapacity = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(balanceForCapacity, inputConfig)
@@ -771,9 +777,9 @@ class AgentOrchestrator(
         "SEQUENCE COMPLETE • ${report.symbol} • max entries reached ($completedEntries/$mintLimit)", report.mint)
       return
     }
-    if (repository.hasStopLossForMint(report.mint, isPaper)) {
+    if (repository.hasTerminalExitForMint(report.mint, isPaper)) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "SEQUENCE HALTED • ${report.symbol} • previous Stop Loss", report.mint)
+        "SEQUENCE HALTED • ${report.symbol} • previous terminal exit (STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE)", report.mint)
       return
     }
     if (completedEntries > 0) {
@@ -832,6 +838,11 @@ class AgentOrchestrator(
         if (report.predictionId != initialReport.predictionId) {
           calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
         }
+      }
+      if (repository.hasTerminalExitForMint(report.mint, isPaper)) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "PAPER BUY CANCELLED • mint terminal lock became active before execution", report.mint)
+        return
       }
       val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) return
@@ -975,6 +986,11 @@ class AgentOrchestrator(
     var releaseReservation = true
     try {
       val submissionStartedAt = System.currentTimeMillis()
+      if (repository.hasTerminalExitForMint(report.mint, isPaper = false)) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "LIVE BUY CANCELLED • mint terminal lock became active before execution", report.mint)
+        return
+      }
       val result = lightningClient.trade(
         allocation.apiKey, "buy", report.mint, allocation.entrySizeSol, true,
         allocation.slippagePct, allocation.priorityFeeSol, pumpPortalPool(pool)
@@ -1602,6 +1618,9 @@ class AgentOrchestrator(
     }
 
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
+    val peakLearning = PeakCaptureLearning.calibrate(
+      repository.getClosedPositionsOnce(updated.isPaper)
+    )
     val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4) DynamicHarvestPolicy.evaluate(
       pnlPct = updated.pnlPct,
       takeProfitPct = config.takeProfitPct,
@@ -1612,7 +1631,8 @@ class AgentOrchestrator(
       confirmedSoldTokenAmount = updated.confirmedSoldTokenAmount,
       remainingTokenAmount = updated.remainingTokenAmount ?: 0.0,
       cumulativeSoldPct = updated.cumulativeSoldPct,
-      lastQuantSellTargetPct = updated.lastQuantSellTargetPct
+      lastQuantSellTargetPct = updated.lastQuantSellTargetPct,
+      learnedHarvestBiasPct = peakLearning.harvestBiasPct
     ) else null
     if (harvest != null) {
       val sellPercentOfRemainder = (harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
@@ -1624,7 +1644,7 @@ class AgentOrchestrator(
       }
       repository.addLog(
         AgentType.ANALYST, LogLevel.EXEC,
-        "DYNAMIC HARVEST • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • remaining ${String.format(Locale.US, "%.2f", updated.remainingPct)}% • next sell ${sellPercentOfRemainder}% of actual remainder",
+        "DYNAMIC HARVEST • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • remaining ${String.format(Locale.US, "%.2f", updated.remainingPct)}% • next sell ${sellPercentOfRemainder}% of actual remainder • Peak Learning n=${peakLearning.sampleCount} bias +${String.format(Locale.US, "%.1f", peakLearning.harvestBiasPct)}pp",
         updated.contractAddress
       )
       if (!updated.isPaper) {
@@ -1773,7 +1793,8 @@ class AgentOrchestrator(
 
     // Re-entry stays inside Sniper: use the last confirmed SELL snapshot as the
     // historical anchor, then refresh only current market conditions. No Analyst rerun.
-    if (closed.status == "CLOSED" && closed.realizedPnlSol > 0.0 && reason != "SL") {
+    if (closed.status == "CLOSED" && closed.realizedPnlSol > 0.0 &&
+      !isTerminalReentryExit(reason) && !repository.hasTerminalExitForMint(closed.contractAddress, closed.isPaper)) {
       val latestConfig = _currentConfig.value
       if (latestConfig.engineEnabled) {
         dispatchReentryToSniper(closed, latestConfig)
@@ -1781,7 +1802,17 @@ class AgentOrchestrator(
     }
   }
 
+  private fun isTerminalReentryExit(reason: String?): Boolean =
+    reason?.uppercase(Locale.US) in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE")
+
   private suspend fun dispatchReentryToSniper(position: PositionEntity, config: AgentConfig) {
+    if (isTerminalReentryExit(position.closeReason) ||
+      repository.hasTerminalExitForMint(position.contractAddress, position.isPaper)) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "RE-ENTRY PERMANENTLY BLOCKED • ${position.symbol} • terminal exit ${position.closeReason}",
+        position.contractAddress)
+      return
+    }
     val mode = if (position.isPaper) "PAPER" else "LIVE"
     val sellAnchor = repository.getLatestLifecycleSnapshot(position.contractAddress, mode, "SELL")
     if (sellAnchor == null) {
