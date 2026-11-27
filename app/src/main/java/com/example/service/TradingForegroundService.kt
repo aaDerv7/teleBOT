@@ -89,7 +89,7 @@ class TradingForegroundService : Service() {
       preferencesBoot(app)
       combine(app.preferences.agentConfigFlow, app.orchestrator.status) { cfg, orch ->
         val mode = if (cfg.isLiveMode) "LIVE" else "PAPER"
-        "$mode • PumpPortal Lightning • ${orch.runningCount}/5 agents active"
+        "$mode • PumpAPI data • PumpPortal Lightning execution • ${orch.runningCount}/5 agents active"
       }.collect {
         getSystemService(NotificationManager::class.java)
           .notify(NOTIFICATION_ID, buildNotification())
