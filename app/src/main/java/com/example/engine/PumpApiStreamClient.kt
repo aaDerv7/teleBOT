@@ -233,10 +233,10 @@ class PumpApiStreamClient private constructor() {
       val mint = root.optString("mint").trim().ifBlank { root.optString("baseMint").trim() }
       val pool = root.optString("pool").trim().ifBlank { root.optString("platform").trim() }
       val isMigration = action == "migrate" && pool.contains("pump", ignoreCase = true)
-      if (mint.isBlank() || (action !in setOf(
-          "buy", "sell", "migrate", "createpool", "addliquidity", "removeliquidity",
-          "add", "remove", "liquidity"
-        )) || (!isMigration && !watchedMints.contains(mint))) {
+      val recognizedAction = action in setOf(
+        "buy", "sell", "migrate", "createpool", "add", "remove"
+      ) || action.contains("liquidity")
+      if (mint.isBlank() || !recognizedAction || (!isMigration && !watchedMints.contains(mint))) {
         updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1) }
         return
       }
