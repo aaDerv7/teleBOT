@@ -114,7 +114,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       takeProfitPct = prefs[Keys.TAKE_PROFIT_PCT] ?: 100.0,
       stopLossPct = prefs[Keys.STOP_LOSS_PCT] ?: 30.0,
       trailingStopPct = prefs[Keys.TRAILING_STOP_PCT] ?: 15.0,
-      maxDrawdownPct = prefs[Keys.MAX_DRAWDOWN_PCT] ?: 25.0,
+      maxDrawdownPct = prefs[Keys.MAX_DRAWDOWN_PCT] ?: 50.0,
       emergencyExitEnabled = prefs[Keys.EMERGENCY_EXIT_ENABLED] ?: true,
       autoHarvestEnabled = prefs[Keys.AUTO_HARVEST_ENABLED] ?: true,
       sellPercentagePerSignal = prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] ?: 100.0,
