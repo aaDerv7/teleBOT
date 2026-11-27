@@ -192,19 +192,23 @@ class PumpApiStreamClient private constructor() {
       }
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-        socketConnected = false
-        updateStatus {
-          it.copy(state = "CONNECTION ERROR", lastError = (t.message ?: t.javaClass.simpleName).take(180))
+        if (attempt == generation && running) {
+          socketConnected = false
+          updateStatus {
+            it.copy(state = "CONNECTION ERROR", lastError = (t.message ?: t.javaClass.simpleName).take(180))
+          }
+          scheduleReconnect(webSocket, attempt)
         }
-        scheduleReconnect(webSocket, attempt)
       }
 
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-        socketConnected = false
-        updateStatus {
-          it.copy(state = "DISCONNECTED", lastError = "WebSocket closed: $code $reason".take(180))
+        if (attempt == generation && running) {
+          socketConnected = false
+          updateStatus {
+            it.copy(state = "DISCONNECTED", lastError = "WebSocket closed: $code $reason".take(180))
+          }
+          scheduleReconnect(webSocket, attempt)
         }
-        scheduleReconnect(webSocket, attempt)
       }
     })
   }
@@ -234,7 +238,7 @@ class PumpApiStreamClient private constructor() {
       val pool = root.optString("pool").trim().ifBlank { root.optString("platform").trim() }
       val isMigration = action == "migrate" && pool.contains("pump", ignoreCase = true)
       val recognizedAction = action in setOf(
-        "buy", "sell", "migrate", "createpool", "add", "remove"
+        "buy", "sell", "trade", "migrate", "createpool", "add", "remove"
       ) || action.contains("liquidity")
       if (mint.isBlank() || !recognizedAction || (!isMigration && !watchedMints.contains(mint))) {
         updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1) }
