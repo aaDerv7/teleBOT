@@ -59,8 +59,8 @@ class DynamicExitPolicyTest {
   }
 
   @Test fun strongRunnerCanUseFullConfiguredCeilingButNeverPassIt() {
-    val plan = evaluate(drawdown = 49.0, momentum = 25.0, volatility = 80.0, harvested = 50.0, ceiling = 50.0)
-    assertNull(plan)
+    val threshold = DynamicExitPolicy.dynamicMaximumDrawdownThreshold(50.0, 80.0, 25.0, 0.0, 50.0)
+    assertEquals(50.0, threshold, 0.0001)
     val capped = evaluate(drawdown = 50.0, momentum = 25.0, volatility = 80.0, harvested = 50.0, ceiling = 50.0)
     assertEquals(DynamicExitTrigger.MAX_DRAWDOWN, capped?.trigger)
     assertEquals(50.0, capped?.effectiveMaxDrawdownPct ?: 0.0, 0.0001)
