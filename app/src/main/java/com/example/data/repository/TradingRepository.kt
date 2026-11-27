@@ -428,7 +428,7 @@ class TradingRepository(private val database: AppDatabase) {
           currentValueSol = returnedSol,
           closedAtMillis = System.currentTimeMillis(),
           closeReason = when {
-            pos.closeReason?.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> pos.closeReason
+            pos.closeReason?.uppercase()?.let { it in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") } == true -> pos.closeReason
             reason.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> reason
             else -> reason
           },
@@ -458,7 +458,7 @@ class TradingRepository(private val database: AppDatabase) {
             )
           } else 0.0,
           closeReason = when {
-            pos.closeReason?.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> pos.closeReason
+            pos.closeReason?.uppercase()?.let { it in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") } == true -> pos.closeReason
             reason.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> reason
             else -> pos.closeReason ?: reason
           },
