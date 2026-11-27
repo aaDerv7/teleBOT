@@ -16,8 +16,9 @@ data class DynamicHarvestDecision(
 
 object DynamicHarvestPolicy {
   /**
-   * pnlPct must be NET of estimated exit costs. A positive net result is the only
-   * profit gate; the Settings Take Profit value is deliberately not an activation gate.
+   * pnlPct is the remaining position's gross PnL percentage. The caller separately
+   * validates the exact proposed tranche after estimated SELL costs. Settings Take Profit
+   * is deliberately not an activation gate.
    */
   fun evaluate(
     pnlPct: Double,
