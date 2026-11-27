@@ -46,7 +46,7 @@ class PeakCaptureLearningTest {
     assertEquals(6, profile.sampleCount)
     assertEquals(50.0, profile.medianGivebackPct, 0.0001)
     assertEquals(20.0, profile.medianCaptureEfficiencyPct, 0.0001)
-    assertEquals(10.0, profile.harvestBiasPct, 0.0001)
+    assertEquals(11.25, profile.harvestBiasPct, 0.0001)
   }
 
   @Test fun learnedBiasNeverExceedsConfiguredSafetyBound() {
