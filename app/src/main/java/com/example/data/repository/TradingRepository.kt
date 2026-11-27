@@ -135,6 +135,10 @@ class TradingRepository(private val database: AppDatabase) {
   suspend fun hasStopLossForMint(ca: String, isPaper: Boolean): Boolean =
     positionDao.countStopLossByContract(ca, isPaper) > 0
 
+  /** Durable mint-level re-entry lock derived from the full position history. */
+  suspend fun hasTerminalExitForMint(ca: String, isPaper: Boolean): Boolean =
+    positionDao.countTerminalExitByContract(ca, isPaper) > 0
+
   suspend fun getWalletOnce(isPaper: Boolean): WalletBalanceEntity =
     walletDao.getWalletOnce(walletId(isPaper)) ?: defaultWallet(isPaper)
 
@@ -205,8 +209,8 @@ class TradingRepository(private val database: AppDatabase) {
       if (completedEntries >= mintLimit) {
         return@withTransaction Result.failure(IllegalStateException("Max sequential entries reached ($completedEntries/$mintLimit)"))
       }
-      if (positionDao.countStopLossByContract(contractAddress, isPaper) > 0) {
-        return@withTransaction Result.failure(IllegalStateException("Sequential entry halted after Stop Loss"))
+      if (positionDao.countTerminalExitByContract(contractAddress, isPaper) > 0) {
+        return@withTransaction Result.failure(IllegalStateException("Mint sequence permanently halted after terminal exit (Stop Loss / Max Drawdown / Liquidity Collapse)"))
       }
       if (completedEntries > 0) {
         val previous = positionDao.getLatestByContract(contractAddress, isPaper)
@@ -423,7 +427,11 @@ class TradingRepository(private val database: AppDatabase) {
           realizedPnlSol = cumulativeRealizedPnl,
           currentValueSol = returnedSol,
           closedAtMillis = System.currentTimeMillis(),
-          closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else reason,
+          closeReason = when {
+            pos.closeReason?.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> pos.closeReason
+            reason.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> reason
+            else -> reason
+          },
           confirmedSoldTokenAmount = harvestState?.get(0) ?: pos.confirmedSoldTokenAmount,
           remainingTokenAmount = harvestState?.get(1) ?: pos.remainingTokenAmount,
           cumulativeSoldPct = harvestState?.get(2) ?: pos.cumulativeSoldPct,
@@ -449,7 +457,11 @@ class TradingRepository(private val database: AppDatabase) {
               originalBasis
             )
           } else 0.0,
-          closeReason = if (pos.closeReason == "SL" || reason == "SL") "SL" else (pos.closeReason ?: reason),
+          closeReason = when {
+            pos.closeReason?.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> pos.closeReason
+            reason.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> reason
+            else -> pos.closeReason ?: reason
+          },
           confirmedSoldTokenAmount = harvestState?.get(0) ?: pos.confirmedSoldTokenAmount,
           remainingTokenAmount = harvestState?.get(1) ?: pos.remainingTokenAmount,
           cumulativeSoldPct = harvestState?.get(2) ?: pos.cumulativeSoldPct,
