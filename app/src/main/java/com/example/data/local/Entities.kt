@@ -109,7 +109,7 @@ data class MarketTickEntity(
   val priceUsd: Double? = null,
   val marketCapUsd: Double,
   val liquidityUsd: Double,
-  // Jupiter token search does not provide reliable live buy/sell flow; these stay zero until a verified trade feed is connected.
+  // Per-event trade flow is populated from the PumpAPI stream; unknown flow remains zero.
   val buyVolumeUsd: Double = 0.0,
   val sellVolumeUsd: Double = 0.0,
   val buyCount: Int = 0,

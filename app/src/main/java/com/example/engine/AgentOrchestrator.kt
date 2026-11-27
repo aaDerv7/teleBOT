@@ -274,6 +274,7 @@ class AgentOrchestrator(
 
     repository.recordMarketTick(com.example.data.local.MarketTickEntity(
       mint = event.mint,
+      timestampMillis = event.timestampMillis,
       priceUsd = if (event.priceUpdated) market.priceUsd else null,
       marketCapUsd = riskMarketCap,
       liquidityUsd = riskLiquidity,
