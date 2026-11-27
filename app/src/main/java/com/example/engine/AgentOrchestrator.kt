@@ -1617,32 +1617,20 @@ class AgentOrchestrator(
       return
     }
 
-    // Dynamic Harvest activates on positive estimated NET PnL, not the Settings TP threshold.
-    // Estimate the cost of exiting the remaining position using the same adaptive execution model
-    // used by SELL, including PumpPortal's 1% service fee, base network fee and priority fee.
-    val harvestExecutionQuote = AdaptiveExecutionPolicy.quote(
-      config.slippagePct, config.priorityFeeSol, updated.currentValueSol,
-      liquidityUsd = liquidityUsd, volatilityPct = exitFeatures.volatilityPct,
-      urgency = 0.65, networkCongestion = networkCongestionEstimate()
-    )
-    val harvestFeeConfig = config.copy(priorityFeeSol = harvestExecutionQuote.priorityFeeSol)
-    val estimatedExitFeeSol = estimatedSideFeeSol(harvestFeeConfig, updated.currentValueSol)
-    val originalCostBasisSol = updated.originalInvestedSol.takeIf { it.isFinite() && it > 0.0 }
-      ?: updated.investedSol.takeIf { it.isFinite() && it > 0.0 }
-      ?: updated.principalSol
-    val estimatedNetPnlPct = DynamicHarvestPolicy.netProfitPctAfterExitFee(
-      grossPnlSol = updated.pnlSol,
-      estimatedExitFeeSol = estimatedExitFeeSol,
-      originalInvestedSol = originalCostBasisSol
-    )
+    // Dynamic Harvest activates from positive remaining-position PnL, not the Settings TP threshold.
+    // Fee viability is checked against the exact proposed tranche after QUANT selects its target.
+    val remainingCostBasisSol = updated.investedSol.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    val remainingGrossPnlPct = if (remainingCostBasisSol > 0.0 && updated.currentValueSol.isFinite()) {
+      (updated.currentValueSol - remainingCostBasisSol) / remainingCostBasisSol * 100.0
+    } else null
 
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
     val peakLearning = PeakCaptureLearning.calibrate(
       repository.getClosedPositionsOnce(updated.isPaper)
     )
-    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4 && estimatedNetPnlPct != null) {
+    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4 && remainingGrossPnlPct != null) {
       DynamicHarvestPolicy.evaluate(
-        pnlPct = estimatedNetPnlPct,
+        pnlPct = remainingGrossPnlPct,
         momentumPct = exitFeatures.momentumPct,
         volatilityPct = exitFeatures.volatilityPct,
         liquidityDropPct = liquidityAssessment.dropPct,
@@ -1662,9 +1650,31 @@ class AgentOrchestrator(
           updated.contractAddress)
         return
       }
+      val proposedSellFraction = harvest.sellFractionOfRemaining
+      val proposedSellValueSol = updated.currentValueSol * proposedSellFraction
+      val proposedExecutionQuote = AdaptiveExecutionPolicy.quote(
+        config.slippagePct, config.priorityFeeSol, proposedSellValueSol,
+        liquidityUsd = liquidityUsd, volatilityPct = exitFeatures.volatilityPct,
+        urgency = 0.65, networkCongestion = networkCongestionEstimate()
+      )
+      val proposedFeeConfig = config.copy(priorityFeeSol = proposedExecutionQuote.priorityFeeSol)
+      val estimatedExitFeeSol = estimatedSideFeeSol(proposedFeeConfig, proposedSellValueSol)
+      val proposedCostBasisSol = remainingCostBasisSol * proposedSellFraction
+      val proposedGrossPnlSol = (updated.currentValueSol - remainingCostBasisSol) * proposedSellFraction
+      val proposedNetPnlPct = DynamicHarvestPolicy.netProfitPctAfterExitFee(
+        grossPnlSol = proposedGrossPnlSol,
+        estimatedExitFeeSol = estimatedExitFeeSol,
+        originalInvestedSol = proposedCostBasisSol
+      )
+      if (proposedNetPnlPct == null || proposedNetPnlPct <= 0.0) {
+        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+          "DYNAMIC HARVEST WAIT • proposed tranche is not net-profitable after estimated SELL fee/priority fee",
+          updated.contractAddress)
+        return
+      }
       repository.addLog(
         AgentType.ANALYST, LogLevel.EXEC,
-        "DYNAMIC NET HARVEST • net PnL +${String.format(Locale.US, "%.2f", estimatedNetPnlPct)}% after est. exit fee ${String.format(Locale.US, "%.6f", estimatedExitFeeSol)} SOL • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • next sell ${sellPercentOfRemainder}% of remaining • Peak Learning n=${peakLearning.sampleCount}",
+        "DYNAMIC NET HARVEST • tranche net PnL +${String.format(Locale.US, "%.2f", proposedNetPnlPct)}% • est. SELL costs ${String.format(Locale.US, "%.6f", estimatedExitFeeSol)} SOL • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • next sell ${sellPercentOfRemainder}% of remaining • Peak Learning n=${peakLearning.sampleCount}",
         updated.contractAddress
       )
       if (!updated.isPaper) {
