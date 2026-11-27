@@ -263,9 +263,7 @@ class AgentOrchestrator(
     val walletBalance = repository.getWalletOnce(isPaper).solBalance.coerceAtLeast(0.0)
     val riskConfig = applyCapitalProfile(walletBalance, config)
     val previousLiquidity = repository.getMarketTicks(event.mint, 1).lastOrNull()?.liquidityUsd ?: 0.0
-    val riskLiquidity = if (event.liquidityUpdated && market.liquidityKnown) {
-      market.liquidityUsd
-    } else previousLiquidity
+    val riskLiquidity = if (market.liquidityKnown) market.liquidityUsd else previousLiquidity
     val referenceMarketCap = activePositions.first().currentMarketCapUsd
     val riskMarketCap = if (event.marketCapUpdated && market.marketCapUsd > 0.0) {
       market.marketCapUsd
