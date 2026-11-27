@@ -31,7 +31,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
@@ -87,9 +89,14 @@ class AgentOrchestrator(
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
+  // Bounded parallel Analyst workers prevent one slow RugCheck call from blocking all new migrations.
+  private val analystInFlightMints = ConcurrentHashMap.newKeySet<String>()
+  private val analystWorkerSemaphore = Semaphore(4)
   // Pending PumpAPI market stream queue is lower priority than every newly migrated pair.
   private val pendingPumpApiCandidates = LinkedHashMap<String, PendingPumpApiCandidate>()
   private val resolvingPumpApiCandidates = ConcurrentHashMap.newKeySet<String>()
+  // Only OPEN-position mints are routed into the RISK database/evaluation path.
+  private val riskOpenMints = ConcurrentHashMap.newKeySet<String>()
   private val nativeAnalyst = NativeAnalystClient(pumpApi)
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
@@ -170,11 +177,19 @@ class AgentOrchestrator(
         handlePumpApiEvent(event, _currentConfig.value)
       }
     }
+    // RISK receives the same normalized upstream events through a separate collector.
+    val pumpApiRiskEventsJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      pumpApi.events.collect { event ->
+        handlePumpApiRiskEvent(event, _currentConfig.value)
+      }
+    }
     pumpApi.setSolPriceUsd(cfg.solPriceUsd)
     val pumpApiStartJob = scope.launch {
-      repository.getActivePositionsOnce(isPaper = !cfg.isLiveMode)
+      val openMints = repository.getActivePositionsOnce(isPaper = !cfg.isLiveMode)
         .filter { it.status == "OPEN" }
-        .forEach { pumpApi.watchMint(it.contractAddress) }
+        .map { it.contractAddress }
+      riskOpenMints.addAll(openMints)
+      pumpApi.watchMints(openMints)
       if (_status.value.isRunning) pumpApi.start()
     }
 
@@ -183,11 +198,20 @@ class AgentOrchestrator(
     val analystDispatcherJob = scope.launch {
       while (isActive) {
         val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-        beginPumpApiCandidate(candidate, _currentConfig.value)
+        if (!analystInFlightMints.add(candidate.contractAddress)) continue
+        scope.launch {
+          try {
+            analystWorkerSemaphore.withPermit {
+              beginPumpApiCandidate(candidate, _currentConfig.value)
+            }
+          } finally {
+            analystInFlightMints.remove(candidate.contractAddress)
+          }
+        }
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpApiDiagnosticsJob, pumpApiEventsJob, analystDispatcherJob, pumpApiStartJob)
+    pipelineJobs = listOf(configListenerJob, pumpApiDiagnosticsJob, pumpApiEventsJob, pumpApiRiskEventsJob, analystDispatcherJob, pumpApiStartJob)
   }
 
   fun stop() {
@@ -237,9 +261,10 @@ class AgentOrchestrator(
     )
   }
 
+  // Discovery/Analyst routing has its own collector and cannot be blocked by RISK database work.
   private suspend fun handlePumpApiEvent(event: PumpApiStreamEvent, config: AgentConfig) {
     if (event.isMigration) handlePumpApiMigration(event, config)
-    val market = event.market ?: return
+    if (event.market == null) return
 
     val pending = synchronized(pendingPumpApiCandidates) {
       pendingPumpApiCandidates.remove(event.mint)
@@ -247,14 +272,19 @@ class AgentOrchestrator(
     if (pending != null && resolvingPumpApiCandidates.add(event.mint)) {
       scope.launch {
         try {
-          retryPendingPumpApiCandidate(pending, config)
+          retryPendingPumpApiCandidate(pending, config, event.market)
         } finally {
           resolvingPumpApiCandidates.remove(event.mint)
         }
       }
     }
+  }
 
-    if (!event.marketCapUpdated && !event.liquidityUpdated) return
+  // Independent RISK consumer: price-only, market-cap and liquidity updates all reach exit evaluation.
+  private suspend fun handlePumpApiRiskEvent(event: PumpApiStreamEvent, config: AgentConfig) {
+    val market = event.market ?: return
+    if (!event.priceUpdated && !event.marketCapUpdated && !event.liquidityUpdated) return
+    if (!riskOpenMints.contains(event.mint)) return
     val isPaper = !config.isLiveMode
     val activePositions = repository.getActivePositionsOnce(isPaper)
       .filter { it.status == "OPEN" && it.contractAddress.equals(event.mint, ignoreCase = true) }
@@ -387,7 +417,8 @@ class AgentOrchestrator(
 
   private suspend fun retryPendingPumpApiCandidate(
     pending: PendingPumpApiCandidate,
-    config: AgentConfig
+    config: AgentConfig,
+    eventMarket: PumpApiMarketData
   ) {
     val candidate = pending.candidate
     val ageMs = System.currentTimeMillis() - pending.firstSeenAtMs
@@ -416,9 +447,13 @@ class AgentOrchestrator(
       return
     }
 
-    val market = runCatching {
-      nativeAnalyst.fetchPumpApiMarketPublic(candidate.contractAddress, candidate.pool)
-    }.getOrNull()?.takeIf { it.priceUsd?.let { price -> price.isFinite() && price > 0.0 } == true && it.marketCapUsd > 0.0 && it.liquidityKnown && it.liquidityUsd > 0.0 }
+    // Use the normalized payload already delivered by the shared stream; do not re-read cache.
+    val market = eventMarket.takeIf {
+      it.priceUsd?.let { price -> price.isFinite() && price > 0.0 } == true &&
+        it.marketCapUsd > 0.0 && it.liquidityKnown && it.liquidityUsd > 0.0
+    }?.let {
+      if (it.pool.isBlank() || it.pool.equals("Unknown", true)) it.copy(pool = candidate.pool) else it
+    }
     if (market != null) {
       val verificationAgeMs = pending.verificationSnapshotCheckedAtMs?.let {
         System.currentTimeMillis() - it
@@ -891,6 +926,8 @@ class AgentOrchestrator(
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
+        riskOpenMints.add(report.mint)
+        pumpApi.watchMint(report.mint)
         repository.initializePositionHarvest(opened.id, 1.0) // Paper uses one synthetic whole-position unit; percentages remain exact.
         repository.attachPredictionToPosition(report.predictionId, opened.id)
         repository.recordExecution(TradeExecutionEntity(
@@ -1048,6 +1085,8 @@ class AgentOrchestrator(
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
+        riskOpenMints.add(report.mint)
+        pumpApi.watchMint(report.mint)
         // Live harvest is enabled only when the confirmed BUY transaction supplied an actual token delta.
         repository.initializePositionHarvest(opened.id, settlement?.tokenAmountDelta?.takeIf { it > 0.0 }?.let { kotlin.math.abs(it) })
         repository.attachPredictionToPosition(report.predictionId, opened.id)
