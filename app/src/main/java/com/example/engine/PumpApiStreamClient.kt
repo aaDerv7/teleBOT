@@ -23,6 +23,7 @@ import org.json.JSONObject
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
 data class PumpApiStreamEvent(
@@ -96,6 +97,8 @@ class PumpApiStreamClient private constructor() {
   val connectionStatus: StateFlow<PumpApiConnectionStatus> = _connectionStatus.asStateFlow()
 
   private val watchedMints = ConcurrentHashMap.newKeySet<String>()
+  private val receivedMessageCounter = AtomicLong(0L)
+  private val ignoredMessageCounter = AtomicLong(0L)
   private val markets = object : LinkedHashMap<String, CachedMarket>(256, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedMarket>?): Boolean =
       size > MAX_MARKET_CACHE_ENTRIES
@@ -230,7 +233,10 @@ class PumpApiStreamClient private constructor() {
   }
 
   private fun handleMessage(raw: String) {
-    updateStatus { it.copy(receivedMessages = it.receivedMessages + 1) }
+    val received = receivedMessageCounter.incrementAndGet()
+    if (received % 250L == 0L) {
+      updateStatus { it.copy(receivedMessages = received, ignoredMessages = ignoredMessageCounter.get()) }
+    }
     try {
       val root = JSONObject(raw)
       val action = root.optString("action").trim().lowercase()
@@ -241,7 +247,7 @@ class PumpApiStreamClient private constructor() {
         "buy", "sell", "trade", "migrate", "createpool", "add", "remove"
       ) || action.contains("liquidity")
       if (mint.isBlank() || !recognizedAction || (!isMigration && !watchedMints.contains(mint))) {
-        updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1) }
+        recordIgnoredMessage()
         return
       }
 
@@ -258,7 +264,7 @@ class PumpApiStreamClient private constructor() {
           }
         }
         if (duplicate) {
-          updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1) }
+          recordIgnoredMessage()
           return
         }
       }
@@ -266,7 +272,7 @@ class PumpApiStreamClient private constructor() {
         val priorOrder = lastOrderByMint[mint]
         if (priorOrder != null &&
           (block < priorOrder.first || (block == priorOrder.first && txIndex < priorOrder.second))) {
-          updateStatus { it.copy(ignoredMessages = it.ignoredMessages + 1) }
+          recordIgnoredMessage()
           return
         }
         if (priorOrder == null || block > priorOrder.first ||
@@ -351,6 +357,8 @@ class PumpApiStreamClient private constructor() {
       val emitted = _events.tryEmit(event)
       updateStatus {
         it.copy(
+          receivedMessages = receivedMessageCounter.get(),
+          ignoredMessages = ignoredMessageCounter.get(),
           migrationEvents = it.migrationEvents + if (isMigration) 1 else 0,
           marketEvents = it.marketEvents + if (isMigration) 0 else 1,
           droppedEvents = it.droppedEvents + if (emitted) 0 else 1,
@@ -360,9 +368,11 @@ class PumpApiStreamClient private constructor() {
         )
       }
     } catch (error: Exception) {
+      val ignored = ignoredMessageCounter.incrementAndGet()
       updateStatus {
         it.copy(
-          ignoredMessages = it.ignoredMessages + 1,
+          receivedMessages = receivedMessageCounter.get(),
+          ignoredMessages = ignored,
           lastEventType = "PARSE ERROR",
           lastError = (error.message ?: error.javaClass.simpleName).take(180)
         )
@@ -407,6 +417,15 @@ class PumpApiStreamClient private constructor() {
     val buyCount: Int,
     val sellCount: Int
   )
+
+  private fun recordIgnoredMessage() {
+    val ignored = ignoredMessageCounter.incrementAndGet()
+    if (ignored % 250L == 0L) {
+      updateStatus {
+        it.copy(receivedMessages = receivedMessageCounter.get(), ignoredMessages = ignored)
+      }
+    }
+  }
 
   private fun updateStatus(transform: (PumpApiConnectionStatus) -> PumpApiConnectionStatus) {
     _connectionStatus.value = transform(_connectionStatus.value)
