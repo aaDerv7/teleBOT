@@ -14,21 +14,24 @@ class DynamicExitPolicyTest {
     tpTaken: Boolean = false,
     momentum: Double = 0.0,
     volatility: Double = 0.0,
-    liquidityDrop: Double = 0.0
+    liquidityDrop: Double = 0.0,
+    harvested: Double = 0.0,
+    ceiling: Double = 25.0
   ) = DynamicExitPolicy.evaluate(
     pnlPct = pnl,
     drawdownFromPeakPct = drawdown,
     peakAboveEntry = true,
     liquidityCollapsed = collapsed,
     stopLossPct = 30.0,
-    maxDrawdownPct = 25.0,
+    maxDrawdownPct = ceiling,
     trailingStopPct = 25.0,
     takeProfitPct = 100.0,
     takeProfitAlreadyTaken = tpTaken,
     configuredTakeProfitSellPct = 50.0,
     momentumPct = momentum,
     volatilityPct = volatility,
-    liquidityDropPct = liquidityDrop
+    liquidityDropPct = liquidityDrop,
+    cumulativeSoldPct = harvested
   )
 
   @Test fun emergencyExitAlwaysSellsAllRemainingTokens() {
@@ -36,9 +39,36 @@ class DynamicExitPolicyTest {
     assertEquals(DynamicExitTrigger.LIQUIDITY_COLLAPSE, evaluate(collapsed = true)?.trigger)
   }
 
-  @Test fun maximumDrawdownIsEnforcedAsFullExit() {
-    val plan = evaluate(drawdown = 25.0)
+  @Test fun maxDrawdownIsAdaptiveButNeverExceedsHardCeiling() {
+    val neutral = DynamicExitPolicy.dynamicMaximumDrawdownThreshold(50.0, 0.0, 0.0, 0.0, 0.0)
+    val runner = DynamicExitPolicy.dynamicMaximumDrawdownThreshold(50.0, 80.0, 25.0, 0.0, 50.0)
+    val weak = DynamicExitPolicy.dynamicMaximumDrawdownThreshold(50.0, 0.0, -30.0, 0.0, 0.0)
+    val liquidityStress = DynamicExitPolicy.dynamicMaximumDrawdownThreshold(50.0, 0.0, -30.0, 40.0, 0.0)
+    assertEquals(45.0, neutral, 0.0001)
+    assertEquals(50.0, runner, 0.0001)
+    assertEquals(35.0, weak, 0.0001)
+    assertEquals(17.5, liquidityStress, 0.0001)
+    assertEquals(50.0, runner.coerceAtMost(50.0), 0.0001)
+  }
+
+  @Test fun maxDrawdownUsesDynamicThresholdAndClosesRemainingPosition() {
+    val plan = evaluate(drawdown = 22.5, ceiling = 25.0)
     assertEquals(DynamicExitTrigger.MAX_DRAWDOWN, plan?.trigger)
+    assertEquals(100, plan?.sellPercent)
+    assertEquals(22.5, plan?.effectiveMaxDrawdownPct ?: 0.0, 0.0001)
+  }
+
+  @Test fun strongRunnerCanUseFullConfiguredCeilingButNeverPassIt() {
+    val plan = evaluate(drawdown = 49.0, momentum = 25.0, volatility = 80.0, harvested = 50.0, ceiling = 50.0)
+    assertNull(plan)
+    val capped = evaluate(drawdown = 50.0, momentum = 25.0, volatility = 80.0, harvested = 50.0, ceiling = 50.0)
+    assertEquals(DynamicExitTrigger.MAX_DRAWDOWN, capped?.trigger)
+    assertEquals(50.0, capped?.effectiveMaxDrawdownPct ?: 0.0, 0.0001)
+  }
+
+  @Test fun emergencyLiquidityCollapseOverridesAdaptiveDrawdown() {
+    val plan = evaluate(drawdown = 1.0, collapsed = true)
+    assertEquals(DynamicExitTrigger.LIQUIDITY_COLLAPSE, plan?.trigger)
     assertEquals(100, plan?.sellPercent)
   }
 
