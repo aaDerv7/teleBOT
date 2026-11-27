@@ -89,6 +89,7 @@ class AgentOrchestrator(
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
   // Pending PumpAPI market stream queue is lower priority than every newly migrated pair.
   private val pendingPumpApiCandidates = LinkedHashMap<String, PendingPumpApiCandidate>()
+  private val resolvingPumpApiCandidates = ConcurrentHashMap.newKeySet<String>()
   private val nativeAnalyst = NativeAnalystClient(pumpApi)
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
@@ -240,7 +241,15 @@ class AgentOrchestrator(
     val pending = synchronized(pendingPumpApiCandidates) {
       pendingPumpApiCandidates.remove(event.mint)
     }
-    if (pending != null) retryPendingPumpApiCandidate(pending, config)
+    if (pending != null && resolvingPumpApiCandidates.add(event.mint)) {
+      scope.launch {
+        try {
+          retryPendingPumpApiCandidate(pending, config)
+        } finally {
+          resolvingPumpApiCandidates.remove(event.mint)
+        }
+      }
+    }
 
     if (!event.marketCapUpdated && !event.liquidityUpdated) return
     val isPaper = !config.isLiveMode

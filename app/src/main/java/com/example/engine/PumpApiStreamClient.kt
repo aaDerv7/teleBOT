@@ -106,13 +106,14 @@ class PumpApiStreamClient private constructor() {
   private val lock = Any()
   @Volatile private var socket: WebSocket? = null
   @Volatile private var running = false
+  @Volatile private var socketConnected = false
   @Volatile private var solPriceUsd = 150.0
   private var reconnectJob: Job? = null
   private var generation = 0L
   private var reconnectAttempts = 0
 
   val isConnected: Boolean
-    get() = _connectionStatus.value.state == "CONNECTED"
+    get() = socketConnected
 
   fun setSolPriceUsd(value: Double) {
     if (value.isFinite() && value > 1.0) solPriceUsd = value
@@ -159,6 +160,7 @@ class PumpApiStreamClient private constructor() {
   fun stop() {
     synchronized(lock) {
       running = false
+      socketConnected = false
       generation++
       reconnectJob?.cancel()
       reconnectJob = null
@@ -181,6 +183,7 @@ class PumpApiStreamClient private constructor() {
             return
           }
           socket = webSocket
+          socketConnected = true
           reconnectAttempts = 0
           reconnectJob?.cancel()
           reconnectJob = null
@@ -197,6 +200,7 @@ class PumpApiStreamClient private constructor() {
       }
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        socketConnected = false
         updateStatus {
           it.copy(state = "CONNECTION ERROR", lastError = (t.message ?: t.javaClass.simpleName).take(180))
         }
@@ -204,6 +208,7 @@ class PumpApiStreamClient private constructor() {
       }
 
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        socketConnected = false
         updateStatus {
           it.copy(state = "DISCONNECTED", lastError = "WebSocket closed: $code $reason".take(180))
         }
@@ -354,7 +359,7 @@ class PumpApiStreamClient private constructor() {
           marketEvents = it.marketEvents + if (isMigration) 0 else 1,
           droppedEvents = it.droppedEvents + if (emitted) 0 else 1,
           lastEventType = action,
-          state = if (emitted) "CONNECTED" else "EVENT BUFFER FULL",
+          state = "CONNECTED",
           lastError = if (emitted) null else "Event buffer full; stream consumer is behind"
         )
       }
