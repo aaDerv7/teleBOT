@@ -31,7 +31,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
@@ -87,6 +89,9 @@ class AgentOrchestrator(
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
+  // Bounded parallel Analyst workers prevent one slow RugCheck call from blocking all new migrations.
+  private val analystInFlightMints = ConcurrentHashMap.newKeySet<String>()
+  private val analystWorkerSemaphore = Semaphore(4)
   // Pending PumpAPI market stream queue is lower priority than every newly migrated pair.
   private val pendingPumpApiCandidates = LinkedHashMap<String, PendingPumpApiCandidate>()
   private val resolvingPumpApiCandidates = ConcurrentHashMap.newKeySet<String>()
@@ -193,7 +198,16 @@ class AgentOrchestrator(
     val analystDispatcherJob = scope.launch {
       while (isActive) {
         val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-        beginPumpApiCandidate(candidate, _currentConfig.value)
+        if (!analystInFlightMints.add(candidate.contractAddress)) continue
+        scope.launch {
+          try {
+            analystWorkerSemaphore.withPermit {
+              beginPumpApiCandidate(candidate, _currentConfig.value)
+            }
+          } finally {
+            analystInFlightMints.remove(candidate.contractAddress)
+          }
+        }
       }
     }
 
@@ -258,7 +272,7 @@ class AgentOrchestrator(
     if (pending != null && resolvingPumpApiCandidates.add(event.mint)) {
       scope.launch {
         try {
-          retryPendingPumpApiCandidate(pending, config)
+          retryPendingPumpApiCandidate(pending, config, event.market)
         } finally {
           resolvingPumpApiCandidates.remove(event.mint)
         }
@@ -403,7 +417,8 @@ class AgentOrchestrator(
 
   private suspend fun retryPendingPumpApiCandidate(
     pending: PendingPumpApiCandidate,
-    config: AgentConfig
+    config: AgentConfig,
+    eventMarket: PumpApiMarketData
   ) {
     val candidate = pending.candidate
     val ageMs = System.currentTimeMillis() - pending.firstSeenAtMs
@@ -432,9 +447,13 @@ class AgentOrchestrator(
       return
     }
 
-    val market = runCatching {
-      nativeAnalyst.fetchPumpApiMarketPublic(candidate.contractAddress, candidate.pool)
-    }.getOrNull()?.takeIf { it.priceUsd?.let { price -> price.isFinite() && price > 0.0 } == true && it.marketCapUsd > 0.0 && it.liquidityKnown && it.liquidityUsd > 0.0 }
+    // Use the normalized payload already delivered by the shared stream; do not re-read cache.
+    val market = eventMarket.takeIf {
+      it.priceUsd?.let { price -> price.isFinite() && price > 0.0 } == true &&
+        it.marketCapUsd > 0.0 && it.liquidityKnown && it.liquidityUsd > 0.0
+    }?.let {
+      if (it.pool.isBlank() || it.pool.equals("Unknown", true)) it.copy(pool = candidate.pool) else it
+    }
     if (market != null) {
       val verificationAgeMs = pending.verificationSnapshotCheckedAtMs?.let {
         System.currentTimeMillis() - it
