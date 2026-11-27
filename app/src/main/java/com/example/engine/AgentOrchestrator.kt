@@ -907,6 +907,8 @@ class AgentOrchestrator(
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
+        riskOpenMints.add(report.mint)
+        pumpApi.watchMint(report.mint)
         repository.initializePositionHarvest(opened.id, 1.0) // Paper uses one synthetic whole-position unit; percentages remain exact.
         repository.attachPredictionToPosition(report.predictionId, opened.id)
         repository.recordExecution(TradeExecutionEntity(
@@ -1064,6 +1066,8 @@ class AgentOrchestrator(
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
+        riskOpenMints.add(report.mint)
+        pumpApi.watchMint(report.mint)
         // Live harvest is enabled only when the confirmed BUY transaction supplied an actual token delta.
         repository.initializePositionHarvest(opened.id, settlement?.tokenAmountDelta?.takeIf { it > 0.0 }?.let { kotlin.math.abs(it) })
         repository.attachPredictionToPosition(report.predictionId, opened.id)
