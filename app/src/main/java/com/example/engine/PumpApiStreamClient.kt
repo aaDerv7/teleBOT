@@ -86,7 +86,7 @@ class PumpApiStreamClient private constructor() {
   private data class CachedMarket(val value: PumpApiMarketData, val receivedAtMs: Long)
 
   private val http = OkHttpClient.Builder()
-    .pingInterval(20, TimeUnit.SECONDS)
+    .pingInterval(0, TimeUnit.SECONDS)
     .connectTimeout(12, TimeUnit.SECONDS)
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
@@ -115,6 +115,8 @@ class PumpApiStreamClient private constructor() {
   @Volatile private var socketConnected = false
   @Volatile private var solPriceUsd = 150.0
   private var reconnectJob: Job? = null
+  private var idleWatchdogJob: Job? = null
+  private val lastInboundMessageAtMs = AtomicLong(0L)
   private var generation = 0L
   private var reconnectAttempts = 0
 
@@ -159,6 +161,8 @@ class PumpApiStreamClient private constructor() {
       generation++
       reconnectJob?.cancel()
       reconnectJob = null
+      idleWatchdogJob?.cancel()
+      idleWatchdogJob = null
       socket?.close(1000, "Engine stopped")
       socket = null
       updateStatus { it.copy(state = "STOPPED") }
@@ -179,24 +183,30 @@ class PumpApiStreamClient private constructor() {
           }
           socket = webSocket
           socketConnected = true
+          lastInboundMessageAtMs.set(System.currentTimeMillis())
           reconnectAttempts = 0
           reconnectJob?.cancel()
           reconnectJob = null
+          startIdleWatchdogLocked(webSocket, attempt)
         }
         updateStatus { it.copy(state = "CONNECTED", lastError = null) }
       }
 
       override fun onMessage(webSocket: WebSocket, text: String) {
+        recordInboundMessage(webSocket, attempt)
         handleMessage(text)
       }
 
       override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+        recordInboundMessage(webSocket, attempt)
         handleMessage(bytes.utf8())
       }
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         if (attempt == generation && running) {
           socketConnected = false
+          idleWatchdogJob?.cancel()
+          idleWatchdogJob = null
           updateStatus {
             it.copy(state = "CONNECTION ERROR", lastError = (t.message ?: t.javaClass.simpleName).take(180))
           }
@@ -207,6 +217,8 @@ class PumpApiStreamClient private constructor() {
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
         if (attempt == generation && running) {
           socketConnected = false
+          idleWatchdogJob?.cancel()
+          idleWatchdogJob = null
           updateStatus {
             it.copy(state = "DISCONNECTED", lastError = "WebSocket closed: $code $reason".take(180))
           }
@@ -214,6 +226,50 @@ class PumpApiStreamClient private constructor() {
         }
       }
     })
+  }
+
+  /**
+   * Detect a stalled inbound stream without client-generated WebSocket pings.
+   * 15s without application data is diagnostic only; reconnect at 30s to avoid
+   * treating a short quiet period as a dead connection.
+   */
+  private fun startIdleWatchdogLocked(webSocket: WebSocket, attempt: Long) {
+    idleWatchdogJob?.cancel()
+    idleWatchdogJob = scope.launch {
+      while (isActive && running && socketConnected && attempt == generation && socket === webSocket) {
+        delay(5_000L)
+        if (!running || !socketConnected || attempt != generation || socket !== webSocket) break
+        val idleMs = (System.currentTimeMillis() - lastInboundMessageAtMs.get()).coerceAtLeast(0L)
+        when {
+          idleMs >= 30_000L -> {
+            updateStatus {
+              it.copy(state = "IDLE TIMEOUT", lastError = "No inbound WebSocket data for ${idleMs / 1_000L}s; reconnecting")
+            }
+            webSocket.close(4000, "Inbound data idle timeout")
+            break
+          }
+          idleMs >= 15_000L -> {
+            updateStatus {
+              if (it.state == "IDLE SUSPECT") it
+              else it.copy(state = "IDLE SUSPECT", lastError = "No inbound WebSocket data for ${idleMs / 1_000L}s")
+            }
+          }
+          else -> {
+            if (_connectionStatus.value.state == "IDLE SUSPECT") {
+              updateStatus { it.copy(state = "CONNECTED", lastError = null) }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private fun recordInboundMessage(webSocket: WebSocket, attempt: Long) {
+    if (attempt != generation || socket !== webSocket) return
+    lastInboundMessageAtMs.set(System.currentTimeMillis())
+    if (_connectionStatus.value.state == "IDLE SUSPECT") {
+      updateStatus { it.copy(state = "CONNECTED", lastError = null) }
+    }
   }
 
   private fun scheduleReconnect(failedSocket: WebSocket, attempt: Long) {
