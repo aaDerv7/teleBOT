@@ -1643,14 +1643,17 @@ class AgentOrchestrator(
       )
     } else null
     if (harvest != null) {
-      val sellPercentOfRemainder = (harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
+      // PumpPortal accepts integer percentages. Round UP so a confirmed sell does not
+      // stop short of QUANT's cumulative target and strand a tiny unsold target remainder.
+      val sellPercentOfRemainder = kotlin.math.ceil(harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
+      val executionSellFraction = sellPercentOfRemainder / 100.0
       if (sellPercentOfRemainder < 1) {
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
           "DYNAMIC HARVEST • target increment is below PumpPortal's 1% execution granularity; waiting for a larger target",
           updated.contractAddress)
         return
       }
-      val proposedSellFraction = harvest.sellFractionOfRemaining
+      val proposedSellFraction = executionSellFraction
       val proposedSellValueSol = updated.currentValueSol * proposedSellFraction
       val proposedExecutionQuote = AdaptiveExecutionPolicy.quote(
         config.slippagePct, config.priorityFeeSol, proposedSellValueSol,
@@ -1680,12 +1683,12 @@ class AgentOrchestrator(
       if (!updated.isPaper) {
         executeLiveSell(updated, sellPercentOfRemainder, "DYNAMIC_HARVEST", config, harvest.targetCumulativePct)
       } else {
-        val syntheticSold = (updated.remainingTokenAmount ?: 0.0) * harvest.sellFractionOfRemaining
+        val syntheticSold = (updated.remainingTokenAmount ?: 0.0) * executionSellFraction
         processClosedPosition(
           position = updated,
           exitPnlPct = updated.pnlPct,
-          exitPnlSol = updated.pnlSol * harvest.sellFractionOfRemaining,
-          sellFraction = harvest.sellFractionOfRemaining,
+          exitPnlSol = updated.pnlSol * executionSellFraction,
+          sellFraction = executionSellFraction,
           reason = "DYNAMIC_HARVEST",
           config = config,
           harvestSoldTokenAmount = syntheticSold,
