@@ -90,6 +90,8 @@ class AgentOrchestrator(
   // Pending PumpAPI market stream queue is lower priority than every newly migrated pair.
   private val pendingPumpApiCandidates = LinkedHashMap<String, PendingPumpApiCandidate>()
   private val resolvingPumpApiCandidates = ConcurrentHashMap.newKeySet<String>()
+  // Only OPEN-position mints are routed into the RISK database/evaluation path.
+  private val riskOpenMints = ConcurrentHashMap.newKeySet<String>()
   private val nativeAnalyst = NativeAnalystClient(pumpApi)
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
@@ -178,9 +180,11 @@ class AgentOrchestrator(
     }
     pumpApi.setSolPriceUsd(cfg.solPriceUsd)
     val pumpApiStartJob = scope.launch {
-      repository.getActivePositionsOnce(isPaper = !cfg.isLiveMode)
+      val openMints = repository.getActivePositionsOnce(isPaper = !cfg.isLiveMode)
         .filter { it.status == "OPEN" }
-        .forEach { pumpApi.watchMint(it.contractAddress) }
+        .map { it.contractAddress }
+      riskOpenMints.addAll(openMints)
+      pumpApi.watchMints(openMints)
       if (_status.value.isRunning) pumpApi.start()
     }
 
@@ -266,6 +270,7 @@ class AgentOrchestrator(
   private suspend fun handlePumpApiRiskEvent(event: PumpApiStreamEvent, config: AgentConfig) {
     val market = event.market ?: return
     if (!event.priceUpdated && !event.marketCapUpdated && !event.liquidityUpdated) return
+    if (!riskOpenMints.contains(event.mint)) return
     val isPaper = !config.isLiveMode
     val activePositions = repository.getActivePositionsOnce(isPaper)
       .filter { it.status == "OPEN" && it.contractAddress.equals(event.mint, ignoreCase = true) }
