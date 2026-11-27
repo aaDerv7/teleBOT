@@ -1617,45 +1617,78 @@ class AgentOrchestrator(
       return
     }
 
+    // Dynamic Harvest activates from positive remaining-position PnL, not the Settings TP threshold.
+    // Fee viability is checked against the exact proposed tranche after QUANT selects its target.
+    val remainingCostBasisSol = updated.investedSol.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    val remainingGrossPnlPct = if (remainingCostBasisSol > 0.0 && updated.currentValueSol.isFinite()) {
+      (updated.currentValueSol - remainingCostBasisSol) / remainingCostBasisSol * 100.0
+    } else null
+
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
     val peakLearning = PeakCaptureLearning.calibrate(
       repository.getClosedPositionsOnce(updated.isPaper)
     )
-    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4) DynamicHarvestPolicy.evaluate(
-      pnlPct = updated.pnlPct,
-      takeProfitPct = config.takeProfitPct,
-      momentumPct = exitFeatures.momentumPct,
-      volatilityPct = exitFeatures.volatilityPct,
-      liquidityDropPct = liquidityAssessment.dropPct,
-      initialTokenAmount = updated.initialTokenAmount ?: 0.0,
-      confirmedSoldTokenAmount = updated.confirmedSoldTokenAmount,
-      remainingTokenAmount = updated.remainingTokenAmount ?: 0.0,
-      cumulativeSoldPct = updated.cumulativeSoldPct,
-      lastQuantSellTargetPct = updated.lastQuantSellTargetPct,
-      learnedHarvestBiasPct = peakLearning.harvestBiasPct
-    ) else null
+    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4 && remainingGrossPnlPct != null) {
+      DynamicHarvestPolicy.evaluate(
+        pnlPct = remainingGrossPnlPct,
+        momentumPct = exitFeatures.momentumPct,
+        volatilityPct = exitFeatures.volatilityPct,
+        liquidityDropPct = liquidityAssessment.dropPct,
+        initialTokenAmount = updated.initialTokenAmount ?: 0.0,
+        confirmedSoldTokenAmount = updated.confirmedSoldTokenAmount,
+        remainingTokenAmount = updated.remainingTokenAmount ?: 0.0,
+        cumulativeSoldPct = updated.cumulativeSoldPct,
+        lastQuantSellTargetPct = updated.lastQuantSellTargetPct,
+        learnedHarvestBiasPct = peakLearning.harvestBiasPct
+      )
+    } else null
     if (harvest != null) {
-      val sellPercentOfRemainder = (harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
+      // PumpPortal accepts integer percentages. Round UP so a confirmed sell does not
+      // stop short of QUANT's cumulative target and strand a tiny unsold target remainder.
+      val sellPercentOfRemainder = kotlin.math.ceil(harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
+      val executionSellFraction = sellPercentOfRemainder / 100.0
       if (sellPercentOfRemainder < 1) {
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
           "DYNAMIC HARVEST • target increment is below PumpPortal's 1% execution granularity; waiting for a larger target",
           updated.contractAddress)
         return
       }
+      val proposedSellFraction = executionSellFraction
+      val proposedSellValueSol = updated.currentValueSol * proposedSellFraction
+      val proposedExecutionQuote = AdaptiveExecutionPolicy.quote(
+        config.slippagePct, config.priorityFeeSol, proposedSellValueSol,
+        liquidityUsd = liquidityUsd, volatilityPct = exitFeatures.volatilityPct,
+        urgency = 0.65, networkCongestion = networkCongestionEstimate()
+      )
+      val proposedFeeConfig = config.copy(priorityFeeSol = proposedExecutionQuote.priorityFeeSol)
+      val estimatedExitFeeSol = estimatedSideFeeSol(proposedFeeConfig, proposedSellValueSol)
+      val proposedCostBasisSol = remainingCostBasisSol * proposedSellFraction
+      val proposedGrossPnlSol = (updated.currentValueSol - remainingCostBasisSol) * proposedSellFraction
+      val proposedNetPnlPct = DynamicHarvestPolicy.netProfitPctAfterExitFee(
+        grossPnlSol = proposedGrossPnlSol,
+        estimatedExitFeeSol = estimatedExitFeeSol,
+        originalInvestedSol = proposedCostBasisSol
+      )
+      if (proposedNetPnlPct == null || proposedNetPnlPct <= 0.0) {
+        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+          "DYNAMIC HARVEST WAIT • proposed tranche is not net-profitable after estimated SELL fee/priority fee",
+          updated.contractAddress)
+        return
+      }
       repository.addLog(
         AgentType.ANALYST, LogLevel.EXEC,
-        "DYNAMIC HARVEST • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • remaining ${String.format(Locale.US, "%.2f", updated.remainingPct)}% • next sell ${sellPercentOfRemainder}% of actual remainder • Peak Learning n=${peakLearning.sampleCount} bias +${String.format(Locale.US, "%.1f", peakLearning.harvestBiasPct)}pp",
+        "DYNAMIC NET HARVEST • tranche net PnL +${String.format(Locale.US, "%.2f", proposedNetPnlPct)}% • est. SELL costs ${String.format(Locale.US, "%.6f", estimatedExitFeeSol)} SOL • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • next sell ${sellPercentOfRemainder}% of remaining • Peak Learning n=${peakLearning.sampleCount}",
         updated.contractAddress
       )
       if (!updated.isPaper) {
         executeLiveSell(updated, sellPercentOfRemainder, "DYNAMIC_HARVEST", config, harvest.targetCumulativePct)
       } else {
-        val syntheticSold = (updated.remainingTokenAmount ?: 0.0) * harvest.sellFractionOfRemaining
+        val syntheticSold = (updated.remainingTokenAmount ?: 0.0) * executionSellFraction
         processClosedPosition(
           position = updated,
           exitPnlPct = updated.pnlPct,
-          exitPnlSol = updated.pnlSol * harvest.sellFractionOfRemaining,
-          sellFraction = harvest.sellFractionOfRemaining,
+          exitPnlSol = updated.pnlSol * executionSellFraction,
+          sellFraction = executionSellFraction,
           reason = "DYNAMIC_HARVEST",
           config = config,
           harvestSoldTokenAmount = syntheticSold,

@@ -3,7 +3,7 @@ package com.example.engine
 import kotlin.math.roundToInt
 
 /**
- * Converts market conditions into a monotonic cumulative sell target.
+ * Converts fee-adjusted market conditions into a monotonic cumulative sell target.
  * Percentages always reference the original token quantity, never the remainder.
  */
 data class DynamicHarvestDecision(
@@ -15,9 +15,13 @@ data class DynamicHarvestDecision(
 )
 
 object DynamicHarvestPolicy {
+  /**
+   * pnlPct is the remaining position's gross PnL percentage. The caller separately
+   * validates the exact proposed tranche after estimated SELL costs. Settings Take Profit
+   * is deliberately not an activation gate.
+   */
   fun evaluate(
     pnlPct: Double,
-    takeProfitPct: Double,
     momentumPct: Double,
     volatilityPct: Double,
     liquidityDropPct: Double,
@@ -28,7 +32,7 @@ object DynamicHarvestPolicy {
     lastQuantSellTargetPct: Double,
     learnedHarvestBiasPct: Double = 0.0
   ): DynamicHarvestDecision? {
-    if (!pnlPct.isFinite() || !takeProfitPct.isFinite() || takeProfitPct <= 0.0 || pnlPct < takeProfitPct) return null
+    if (!pnlPct.isFinite() || pnlPct <= 0.0) return null
     if (!initialTokenAmount.isFinite() || initialTokenAmount <= 0.0) return null
     if (!confirmedSoldTokenAmount.isFinite() || confirmedSoldTokenAmount < 0.0) return null
     if (!remainingTokenAmount.isFinite() || remainingTokenAmount <= 0.0) return null
@@ -41,15 +45,15 @@ object DynamicHarvestPolicy {
     val soldFromAmounts = (confirmedSoldTokenAmount / initialTokenAmount * 100.0).coerceIn(0.0, 100.0)
     if (kotlin.math.abs(soldFromAmounts - cumulativeSoldPct.coerceIn(0.0, 100.0)) > 0.1) return null
     val soldPct = soldFromAmounts
-    val profitMultiple = pnlPct / takeProfitPct
-    // Continuous target: strong positive momentum lowers the harvest target;
-    // weakening momentum, volatility, liquidity deterioration and extended profit raise it.
+
+    // Profit progression is continuous and fee-adjusted. Even a small positive net
+    // profit can activate harvesting; stronger profit gradually raises protection.
+    val profitProgress = (pnlPct * 0.08).coerceIn(0.0, 24.0)
+    // Strong positive momentum lowers the target; weakening momentum, volatility and
+    // liquidity deterioration raise it. Learning adds a bounded protective bias.
     val momentumRisk = (-momentumPct * 0.9).coerceIn(-25.0, 35.0)
     val volatilityRisk = (volatilityPct * 0.45).coerceIn(0.0, 25.0)
     val liquidityRisk = (liquidityDropPct * 0.5).coerceIn(0.0, 30.0)
-    val profitProgress = ((profitMultiple - 1.0).coerceAtLeast(0.0) * 8.0).coerceAtMost(24.0)
-    // Historical peak-capture feedback only increases protection; it never overrides
-    // current market evidence or reduces the cumulative target already selected.
     val marketTarget = (45.0 + momentumRisk + volatilityRisk + liquidityRisk + profitProgress +
       learnedHarvestBiasPct.coerceIn(0.0, 15.0))
       .roundToInt().toDouble().coerceIn(10.0, 100.0)
@@ -69,6 +73,17 @@ object DynamicHarvestPolicy {
     val fraction = (additionalInitialPct / remainingPct).coerceIn(0.0, 1.0)
     if (fraction <= 0.0) return null
     return DynamicHarvestDecision(target, soldPct, additionalInitialPct, fraction, remainingPct)
+  }
+
+  /** Returns net PnL percent after estimated exit costs, or null for invalid inputs. */
+  fun netProfitPctAfterExitFee(
+    grossPnlSol: Double,
+    estimatedExitFeeSol: Double,
+    originalInvestedSol: Double
+  ): Double? {
+    if (!grossPnlSol.isFinite() || !estimatedExitFeeSol.isFinite() || estimatedExitFeeSol < 0.0 ||
+      !originalInvestedSol.isFinite() || originalInvestedSol <= 0.0) return null
+    return (grossPnlSol - estimatedExitFeeSol) / originalInvestedSol * 100.0
   }
 
   fun reconcile(
