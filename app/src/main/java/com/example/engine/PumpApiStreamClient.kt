@@ -74,7 +74,7 @@ class PumpApiStreamClient private constructor() {
 
     private const val WS_URL = "wss://stream.pumpapi.io/"
     private const val MAX_SEEN_EVENTS = 12_000
-    private const val MAX_WATCHED_MINTS = 5_000
+    private const val MAX_MARKET_CACHE_ENTRIES = 5_000
     private const val WSOL = "So11111111111111111111111111111111111111112"
     private val STABLE_MINTS = setOf(
       "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
@@ -96,7 +96,10 @@ class PumpApiStreamClient private constructor() {
   val connectionStatus: StateFlow<PumpApiConnectionStatus> = _connectionStatus.asStateFlow()
 
   private val watchedMints = ConcurrentHashMap.newKeySet<String>()
-  private val markets = ConcurrentHashMap<String, CachedMarket>()
+  private val markets = object : LinkedHashMap<String, CachedMarket>(256, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedMarket>?): Boolean =
+      size > MAX_MARKET_CACHE_ENTRIES
+  }
   private val lastOrderByMint = ConcurrentHashMap<String, Pair<Long, Long>>()
   private val seenEvents = object : LinkedHashMap<String, Boolean>(2_048, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
@@ -121,28 +124,17 @@ class PumpApiStreamClient private constructor() {
 
   fun watchMint(mint: String) {
     val normalized = mint.trim()
-    if (normalized.isBlank()) return
-    synchronized(watchedMints) {
-      watchedMints.add(normalized)
-      if (watchedMints.size > MAX_WATCHED_MINTS) {
-        val evicted = watchedMints.firstOrNull { it != normalized }
-        if (evicted != null) {
-          watchedMints.remove(evicted)
-          markets.remove(evicted)
-          lastOrderByMint.remove(evicted)
-        }
-      }
-    }
+    if (normalized.isNotBlank()) watchedMints.add(normalized)
   }
 
   fun watchMints(mints: Collection<String>) {
     mints.forEach(::watchMint)
   }
 
-  fun latestMarket(mint: String): PumpApiMarketData? = markets[mint]?.value
+  fun latestMarket(mint: String): PumpApiMarketData? = synchronized(markets) { markets[mint]?.value }
 
   fun cachedMarket(mint: String, maxAgeMs: Long = Long.MAX_VALUE): PumpApiMarketData? {
-    val cached = markets[mint] ?: return null
+    val cached = synchronized(markets) { markets[mint] } ?: return null
     val age = System.currentTimeMillis() - cached.receivedAtMs
     return cached.value.takeIf { age in 0..maxAgeMs }
   }
@@ -282,7 +274,7 @@ class PumpApiStreamClient private constructor() {
       if (isMigration) watchMint(mint)
       val timestampRaw = root.optLong("timestamp", System.currentTimeMillis())
       val timestampMs = if (timestampRaw in 1L..9_999_999_999L) timestampRaw * 1_000L else timestampRaw
-      val previous = markets[mint]?.value
+      val previous = synchronized(markets) { markets[mint]?.value }
       val incomingPrice = root.optDouble("priceUsd", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
       val incomingMarketCap = root.optDouble("marketCapUsd", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
       val priceUpdated = incomingPrice != null
@@ -327,7 +319,7 @@ class PumpApiStreamClient private constructor() {
         pool = poolLabel,
         fetchedAtMillis = timestampMs
       )
-      markets[mint] = CachedMarket(market, System.currentTimeMillis())
+      synchronized(markets) { markets[mint] = CachedMarket(market, System.currentTimeMillis()) }
 
       val (buyVolumeUsd, sellVolumeUsd, buyCount, sellCount) = parseFlow(root, action, quoteMint, quotePriceUsd)
       val event = PumpApiStreamEvent(

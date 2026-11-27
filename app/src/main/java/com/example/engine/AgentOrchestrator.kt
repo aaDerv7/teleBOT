@@ -143,6 +143,9 @@ class AgentOrchestrator(
       )
       preferences.agentConfigFlow.collect { updated ->
         pumpApi.setSolPriceUsd(updated.solPriceUsd)
+        repository.getActivePositionsOnce(isPaper = !updated.isLiveMode)
+          .filter { it.status == "OPEN" }
+          .forEach { pumpApi.watchMint(it.contractAddress) }
       }
     }
 
@@ -168,11 +171,11 @@ class AgentOrchestrator(
       }
     }
     pumpApi.setSolPriceUsd(cfg.solPriceUsd)
-    scope.launch {
+    val pumpApiStartJob = scope.launch {
       repository.getActivePositionsOnce(isPaper = !cfg.isLiveMode)
         .filter { it.status == "OPEN" }
         .forEach { pumpApi.watchMint(it.contractAddress) }
-      pumpApi.start()
+      if (_status.value.isRunning) pumpApi.start()
     }
 
     // New migrations enter ANALYST immediately; unresolved candidates wait for their next
@@ -184,7 +187,7 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpApiDiagnosticsJob, pumpApiEventsJob, analystDispatcherJob)
+    pipelineJobs = listOf(configListenerJob, pumpApiDiagnosticsJob, pumpApiEventsJob, analystDispatcherJob, pumpApiStartJob)
   }
 
   fun stop() {
