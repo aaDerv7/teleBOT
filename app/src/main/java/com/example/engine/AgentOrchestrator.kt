@@ -170,6 +170,12 @@ class AgentOrchestrator(
         handlePumpApiEvent(event, _currentConfig.value)
       }
     }
+    // RISK receives the same normalized upstream events through a separate collector.
+    val pumpApiRiskEventsJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      pumpApi.events.collect { event ->
+        handlePumpApiRiskEvent(event, _currentConfig.value)
+      }
+    }
     pumpApi.setSolPriceUsd(cfg.solPriceUsd)
     val pumpApiStartJob = scope.launch {
       repository.getActivePositionsOnce(isPaper = !cfg.isLiveMode)
@@ -187,7 +193,7 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpApiDiagnosticsJob, pumpApiEventsJob, analystDispatcherJob, pumpApiStartJob)
+    pipelineJobs = listOf(configListenerJob, pumpApiDiagnosticsJob, pumpApiEventsJob, pumpApiRiskEventsJob, analystDispatcherJob, pumpApiStartJob)
   }
 
   fun stop() {
@@ -237,9 +243,10 @@ class AgentOrchestrator(
     )
   }
 
+  // Discovery/Analyst routing has its own collector and cannot be blocked by RISK database work.
   private suspend fun handlePumpApiEvent(event: PumpApiStreamEvent, config: AgentConfig) {
     if (event.isMigration) handlePumpApiMigration(event, config)
-    val market = event.market ?: return
+    if (event.market == null) return
 
     val pending = synchronized(pendingPumpApiCandidates) {
       pendingPumpApiCandidates.remove(event.mint)
@@ -253,8 +260,12 @@ class AgentOrchestrator(
         }
       }
     }
+  }
 
-    if (!event.marketCapUpdated && !event.liquidityUpdated) return
+  // Independent RISK consumer: price-only, market-cap and liquidity updates all reach exit evaluation.
+  private suspend fun handlePumpApiRiskEvent(event: PumpApiStreamEvent, config: AgentConfig) {
+    val market = event.market ?: return
+    if (!event.priceUpdated && !event.marketCapUpdated && !event.liquidityUpdated) return
     val isPaper = !config.isLiveMode
     val activePositions = repository.getActivePositionsOnce(isPaper)
       .filter { it.status == "OPEN" && it.contractAddress.equals(event.mint, ignoreCase = true) }

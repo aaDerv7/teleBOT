@@ -116,6 +116,8 @@ class PumpApiStreamClient private constructor() {
   @Volatile private var solPriceUsd = 150.0
   private var reconnectJob: Job? = null
   private var idleWatchdogJob: Job? = null
+  private var stableConnectionJob: Job? = null
+  private val connectionOpenedAtMs = AtomicLong(0L)
   private val lastInboundMessageAtMs = AtomicLong(0L)
   private var generation = 0L
   private var reconnectAttempts = 0
@@ -163,6 +165,8 @@ class PumpApiStreamClient private constructor() {
       reconnectJob = null
       idleWatchdogJob?.cancel()
       idleWatchdogJob = null
+      stableConnectionJob?.cancel()
+      stableConnectionJob = null
       socket?.close(1000, "Engine stopped")
       socket = null
       updateStatus { it.copy(state = "STOPPED") }
@@ -184,7 +188,16 @@ class PumpApiStreamClient private constructor() {
           socket = webSocket
           socketConnected = true
           lastInboundMessageAtMs.set(System.currentTimeMillis())
-          reconnectAttempts = 0
+          connectionOpenedAtMs.set(System.currentTimeMillis())
+          stableConnectionJob?.cancel()
+          stableConnectionJob = scope.launch {
+            delay(60_000L)
+            synchronized(lock) {
+              if (running && attempt == generation && socket === webSocket && socketConnected) {
+                reconnectAttempts = 0
+              }
+            }
+          }
           reconnectJob?.cancel()
           reconnectJob = null
           startIdleWatchdogLocked(webSocket, attempt)
@@ -207,10 +220,20 @@ class PumpApiStreamClient private constructor() {
           socketConnected = false
           idleWatchdogJob?.cancel()
           idleWatchdogJob = null
-          updateStatus {
-            it.copy(state = "CONNECTION ERROR", lastError = (t.message ?: t.javaClass.simpleName).take(180))
-          }
+          stableConnectionJob?.cancel()
+          stableConnectionJob = null
+          val ageMs = (System.currentTimeMillis() - connectionOpenedAtMs.get()).coerceAtLeast(0L)
+          val cause = t.cause?.let { " | cause=${it.javaClass.simpleName}:${it.message}" }.orEmpty()
+          val handshake = response?.let { " | HTTP ${it.code}" }.orEmpty()
+          val detail = "${t.javaClass.simpleName}: ${t.message ?: "no message"}$cause$handshake | age=${ageMs}ms"
+          updateStatus { it.copy(state = "CONNECTION ERROR", lastError = detail.take(360)) }
           scheduleReconnect(webSocket, attempt)
+        }
+      }
+
+      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        if (attempt == generation && running) {
+          updateStatus { it.copy(lastError = "Server closing: $code $reason".take(360)) }
         }
       }
 
@@ -219,9 +242,10 @@ class PumpApiStreamClient private constructor() {
           socketConnected = false
           idleWatchdogJob?.cancel()
           idleWatchdogJob = null
-          updateStatus {
-            it.copy(state = "DISCONNECTED", lastError = "WebSocket closed: $code $reason".take(180))
-          }
+          stableConnectionJob?.cancel()
+          stableConnectionJob = null
+          val ageMs = (System.currentTimeMillis() - connectionOpenedAtMs.get()).coerceAtLeast(0L)
+          updateStatus { it.copy(state = "DISCONNECTED", lastError = "WebSocket closed: $code $reason | age=${ageMs}ms".take(360)) }
           scheduleReconnect(webSocket, attempt)
         }
       }
