@@ -10,7 +10,8 @@ enum class DynamicExitTrigger {
 
 data class DynamicExitPlan(
   val trigger: DynamicExitTrigger,
-  val sellPercent: Int
+  val sellPercent: Int,
+  val effectiveMaxDrawdownPct: Double? = null
 )
 
 /**
@@ -31,11 +32,22 @@ object DynamicExitPolicy {
     configuredTakeProfitSellPct: Double,
     momentumPct: Double,
     volatilityPct: Double,
-    liquidityDropPct: Double
+    liquidityDropPct: Double,
+    cumulativeSoldPct: Double = 0.0
   ): DynamicExitPlan? {
     if (liquidityCollapsed) return DynamicExitPlan(DynamicExitTrigger.LIQUIDITY_COLLAPSE, 100)
-    if (maxDrawdownPct > 0.0 && drawdownFromPeakPct >= maxDrawdownPct) {
-      return DynamicExitPlan(DynamicExitTrigger.MAX_DRAWDOWN, 100)
+
+    val dynamicMaxDrawdown = dynamicMaximumDrawdownThreshold(
+      hardCeilingPct = maxDrawdownPct,
+      volatilityPct = volatilityPct,
+      momentumPct = momentumPct,
+      liquidityDropPct = liquidityDropPct,
+      cumulativeSoldPct = cumulativeSoldPct
+    )
+    if (dynamicMaxDrawdown > 0.0 && drawdownFromPeakPct >= dynamicMaxDrawdown) {
+      return DynamicExitPlan(
+        DynamicExitTrigger.MAX_DRAWDOWN, 100, dynamicMaxDrawdown
+      )
     }
     if (pnlPct <= -stopLossPct) return DynamicExitPlan(DynamicExitTrigger.STOP_LOSS, 100)
 
@@ -54,6 +66,46 @@ object DynamicExitPolicy {
       )
     }
     return null
+  }
+
+  /**
+   * QUANT adapts the trigger below the user-configured hard ceiling.
+   * Strong momentum, volatility and already-realized harvest allow more room;
+   * deteriorating momentum/liquidity tighten protection. The threshold can
+   * never exceed the configured ceiling, and missing/non-finite features are neutral.
+   */
+  fun dynamicMaximumDrawdownThreshold(
+    hardCeilingPct: Double,
+    volatilityPct: Double,
+    momentumPct: Double,
+    liquidityDropPct: Double,
+    cumulativeSoldPct: Double
+  ): Double {
+    if (!hardCeilingPct.isFinite() || hardCeilingPct <= 0.0) return 0.0
+    val ceiling = hardCeilingPct.coerceIn(1.0, 100.0)
+    val volatility = volatilityPct.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
+    val momentum = momentumPct.takeIf { it.isFinite() } ?: 0.0
+    val liquidityDrop = liquidityDropPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+    val harvested = cumulativeSoldPct.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
+
+    val volatilityRoom = (volatility / 100.0) * 0.10
+    val momentumRoom = when {
+      momentum >= 20.0 -> 0.10
+      momentum >= 5.0 -> 0.05
+      momentum <= -25.0 -> -0.20
+      momentum <= -10.0 -> -0.05
+      else -> 0.0
+    }
+    val liquidityPenalty = when {
+      liquidityDrop >= 35.0 -> 0.35
+      liquidityDrop >= 20.0 -> 0.20
+      liquidityDrop >= 10.0 -> 0.10
+      else -> 0.0
+    }
+    val realizedHarvestRoom = (harvested / 100.0) * 0.10
+    val multiplier = (0.90 + volatilityRoom + momentumRoom + realizedHarvestRoom - liquidityPenalty)
+      .coerceIn(0.35, 1.0)
+    return (ceiling * multiplier).coerceIn(minOf(1.0, ceiling), ceiling)
   }
 
   fun dynamicTrailingThreshold(
