@@ -1558,7 +1558,8 @@ class AgentOrchestrator(
       configuredTakeProfitSellPct = config.sellPercentagePerSignal,
       momentumPct = exitFeatures.momentumPct,
       volatilityPct = exitFeatures.volatilityPct,
-      liquidityDropPct = liquidityAssessment.dropPct
+      liquidityDropPct = liquidityAssessment.dropPct,
+      cumulativeSoldPct = updated.cumulativeSoldPct
     )
 
     if (exitPlan != null) {
@@ -1573,7 +1574,9 @@ class AgentOrchestrator(
       val fraction = sellPercent / 100.0
       repository.addLog(
         AgentType.RISK, LogLevel.EXEC,
-        "$triggerReason triggered on ${updated.symbol} • full/legacy exit $sellPercent% • ${formatSignedPct(updated.pnlPct)} • $aggregateRiskSummary",
+        "$triggerReason triggered on ${updated.symbol} • full/legacy exit $sellPercent% • ${formatSignedPct(updated.pnlPct)}" +
+          (exitPlan.effectiveMaxDrawdownPct?.let { " • dynamic DD ${String.format(Locale.US, "%.1f", it)}% / hard cap ${String.format(Locale.US, "%.1f", config.maxDrawdownPct)}%" } ?: "") +
+          " • $aggregateRiskSummary",
         updated.contractAddress
       )
       if (!updated.isPaper) {
