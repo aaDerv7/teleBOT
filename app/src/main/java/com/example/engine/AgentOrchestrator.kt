@@ -1617,23 +1617,43 @@ class AgentOrchestrator(
       return
     }
 
+    // Dynamic Harvest activates on positive estimated NET PnL, not the Settings TP threshold.
+    // Estimate the cost of exiting the remaining position using the same adaptive execution model
+    // used by SELL, including PumpPortal's 1% service fee, base network fee and priority fee.
+    val harvestExecutionQuote = AdaptiveExecutionPolicy.quote(
+      config.slippagePct, config.priorityFeeSol, updated.currentValueSol,
+      liquidityUsd = liquidityUsd, volatilityPct = exitFeatures.volatilityPct,
+      urgency = 0.65, networkCongestion = networkCongestionEstimate()
+    )
+    val harvestFeeConfig = config.copy(priorityFeeSol = harvestExecutionQuote.priorityFeeSol)
+    val estimatedExitFeeSol = estimatedSideFeeSol(harvestFeeConfig, updated.currentValueSol)
+    val originalCostBasisSol = updated.originalInvestedSol.takeIf { it.isFinite() && it > 0.0 }
+      ?: updated.investedSol.takeIf { it.isFinite() && it > 0.0 }
+      ?: updated.principalSol
+    val estimatedNetPnlPct = DynamicHarvestPolicy.netProfitPctAfterExitFee(
+      grossPnlSol = updated.pnlSol,
+      estimatedExitFeeSol = estimatedExitFeeSol,
+      originalInvestedSol = originalCostBasisSol
+    )
+
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
     val peakLearning = PeakCaptureLearning.calibrate(
       repository.getClosedPositionsOnce(updated.isPaper)
     )
-    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4) DynamicHarvestPolicy.evaluate(
-      pnlPct = updated.pnlPct,
-      takeProfitPct = config.takeProfitPct,
-      momentumPct = exitFeatures.momentumPct,
-      volatilityPct = exitFeatures.volatilityPct,
-      liquidityDropPct = liquidityAssessment.dropPct,
-      initialTokenAmount = updated.initialTokenAmount ?: 0.0,
-      confirmedSoldTokenAmount = updated.confirmedSoldTokenAmount,
-      remainingTokenAmount = updated.remainingTokenAmount ?: 0.0,
-      cumulativeSoldPct = updated.cumulativeSoldPct,
-      lastQuantSellTargetPct = updated.lastQuantSellTargetPct,
-      learnedHarvestBiasPct = peakLearning.harvestBiasPct
-    ) else null
+    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4 && estimatedNetPnlPct != null) {
+      DynamicHarvestPolicy.evaluate(
+        pnlPct = estimatedNetPnlPct,
+        momentumPct = exitFeatures.momentumPct,
+        volatilityPct = exitFeatures.volatilityPct,
+        liquidityDropPct = liquidityAssessment.dropPct,
+        initialTokenAmount = updated.initialTokenAmount ?: 0.0,
+        confirmedSoldTokenAmount = updated.confirmedSoldTokenAmount,
+        remainingTokenAmount = updated.remainingTokenAmount ?: 0.0,
+        cumulativeSoldPct = updated.cumulativeSoldPct,
+        lastQuantSellTargetPct = updated.lastQuantSellTargetPct,
+        learnedHarvestBiasPct = peakLearning.harvestBiasPct
+      )
+    } else null
     if (harvest != null) {
       val sellPercentOfRemainder = (harvest.sellFractionOfRemaining * 100.0).toInt().coerceIn(0, 100)
       if (sellPercentOfRemainder < 1) {
@@ -1644,7 +1664,7 @@ class AgentOrchestrator(
       }
       repository.addLog(
         AgentType.ANALYST, LogLevel.EXEC,
-        "DYNAMIC HARVEST • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • remaining ${String.format(Locale.US, "%.2f", updated.remainingPct)}% • next sell ${sellPercentOfRemainder}% of actual remainder • Peak Learning n=${peakLearning.sampleCount} bias +${String.format(Locale.US, "%.1f", peakLearning.harvestBiasPct)}pp",
+        "DYNAMIC NET HARVEST • net PnL +${String.format(Locale.US, "%.2f", estimatedNetPnlPct)}% after est. exit fee ${String.format(Locale.US, "%.6f", estimatedExitFeeSol)} SOL • target ${String.format(Locale.US, "%.2f", harvest.targetCumulativePct)}% cumulative • sold ${String.format(Locale.US, "%.2f", harvest.alreadySoldPct)}% • next sell ${sellPercentOfRemainder}% of remaining • Peak Learning n=${peakLearning.sampleCount}",
         updated.contractAddress
       )
       if (!updated.isPaper) {
