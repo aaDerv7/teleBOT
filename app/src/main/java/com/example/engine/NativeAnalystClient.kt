@@ -3,6 +3,8 @@ package com.example.engine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -163,6 +165,8 @@ class NativeAnalystClient(
     .build()
 
   private val lastRugCheckKeyRequestAtMs = AtomicLong(0L)
+  private val rugCheckRetryIntervalMs = 1_050L
+  private val rugCheckKeyCooldownMs = 1_050L
 
   private suspend fun fetchRugCheckRequest(mint: String, apiKey: String?): RugCheckData? = withContext(Dispatchers.IO) {
     val requestBuilder = Request.Builder()
@@ -269,10 +273,24 @@ class NativeAnalystClient(
     // Fallback: API key, globally paced to at most 1 request per second.
     val apiKey = rugCheckApiKeyProvider()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val now = System.currentTimeMillis()
-    val waitMs = (1_000L - (now - lastRugCheckKeyRequestAtMs.get())).coerceAtLeast(0L)
+    val waitMs = (rugCheckKeyCooldownMs - (now - lastRugCheckKeyRequestAtMs.get())).coerceAtLeast(0L)
     if (waitMs > 0L) delay(waitMs)
     lastRugCheckKeyRequestAtMs.set(System.currentTimeMillis())
     return runCatching { fetchRugCheckRequest(mint, apiKey) }.getOrNull()
+  }
+
+  /**
+   * Independent RugCheck retry loop. Each cycle tries keyless first and uses
+   * the API key only as fallback. It exits on a usable audit or cancellation.
+   * This loop does not consume or wait for Jupiter market scheduler slots.
+   */
+  suspend fun fetchSecurityAuditWithRetry(mint: String): RugCheckData {
+    while (true) {
+      currentCoroutineContext().ensureActive()
+      val audit = fetchSecurityAudit(mint)
+      if (audit != null) return audit
+      delay(rugCheckRetryIntervalMs)
+    }
   }
 
   /**
