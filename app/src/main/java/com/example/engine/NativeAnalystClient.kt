@@ -289,15 +289,33 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
         val balanceMutable = enabled("balance_mutable_authority")
         val metadataMutable = enabled("metadata_mutable")
         val defaultState = token.optString("default_account_state").takeIf { it.isNotBlank() }
+        // GoPlus documents holder/creator percentages as fractions: 1.0 = 100%.
+        // Treat malformed or out-of-range values as UNKNOWN instead of silently counting them as zero.
+        fun fractionPercent(raw: Any?): Double? {
+          val value = when (raw) {
+            is Number -> raw.toDouble()
+            is String -> raw.trim().toDoubleOrNull()
+            else -> null
+          } ?: return null
+          return value.takeIf { it.isFinite() && it in 0.0..1.0 }?.times(100.0)
+        }
         val holders = token.optJSONArray("holders")
         val topTen = holders?.let { array ->
-          if (array.length() == 0) null else (0 until minOf(10, array.length())).sumOf { i ->
-            val pct = array.optJSONObject(i)?.optString("percent")?.toDoubleOrNull()
-            pct?.coerceAtLeast(0.0) ?: 0.0
-          } * 100.0
+          if (array.length() == 0) null else {
+            val count = minOf(10, array.length())
+            val percentages = (0 until count).map { i ->
+              val holder = array.optJSONObject(i) ?: return@let null
+              fractionPercent(holder.opt("percent")) ?: return@let null
+            }
+            percentages.sum().takeIf { it.isFinite() && it in 0.0..100.0 }
+          }
         }
+        // creator_percent is the documented creator holding field. owner_percent is
+        // retained only as a compatibility fallback for responses using the owner alias.
+        val creatorPct = fractionPercent(token.opt("creator_percent"))
+          ?: fractionPercent(token.opt("owner_percent"))
         val recognized = listOf(mintable, freezable, closable, balanceMutable, metadataMutable)
-          .any { it != null } || defaultState != null || topTen != null
+          .any { it != null } || defaultState != null || topTen != null || creatorPct != null
         if (!recognized) return@use null
 
         val risks = buildList {
@@ -310,14 +328,16 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
         }
         val metadata = token.optJSONObject("metadata")
         RugCheckData(
-          name = metadata?.optString("name").orEmpty(),
-          symbol = metadata?.optString("symbol").orEmpty(),
+          name = metadata?.optString("name")?.takeIf { it.isNotBlank() }
+            ?: token.optString("token_name").takeIf { it.isNotBlank() }.orEmpty(),
+          symbol = metadata?.optString("symbol")?.takeIf { it.isNotBlank() }
+            ?: token.optString("token_symbol").takeIf { it.isNotBlank() }.orEmpty(),
           riskLevel = if (risks.isNotEmpty()) "Danger" else "Partial",
           riskScore = null,
           mintDisabled = mintable?.not(),
           freezeDisabled = freezable?.not(),
           top10HoldersPct = topTen,
-          devHoldingPct = token.optString("owner_percent").toDoubleOrNull()?.times(100.0),
+          devHoldingPct = creatorPct,
           insiderPct = null,
           risks = risks,
           source = "GoPlus"
