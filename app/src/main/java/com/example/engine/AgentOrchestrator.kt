@@ -372,7 +372,7 @@ class AgentOrchestrator(
           "Analyzing ${candidate.symbol} • RugCheck + Jupiter market check", candidate.contractAddress)
       }
       scope.async {
-        runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull()
+        runCatching { nativeAnalyst.fetchSecurityAudit(candidate.contractAddress) }.getOrNull()
       }
     }
 
@@ -390,10 +390,10 @@ class AgentOrchestrator(
           candidate.contractAddress)
       }
       val rugCheck = rugDeferred.await()
-      val security = rugCheck ?: market.securityFallback
+      val security = rugCheck
       if (rugCheck == null && security != null) {
         repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-          "RUGCHECK UNAVAILABLE • Jupiter audit fallback used • partial fields remain UNKNOWN",
+          "RUGCHECK UNAVAILABLE • GoPlus fallback used • partial fields remain UNKNOWN",
           candidate.contractAddress)
       }
       evaluateAnalystCandidate(
@@ -465,10 +465,10 @@ class AgentOrchestrator(
           candidate.contractAddress)
       }
       val rugCheck = pending.rugCheck.await()
-      val security = rugCheck ?: market.securityFallback
+      val security = rugCheck
       if (rugCheck == null && security != null) {
         repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-          "RUGCHECK UNAVAILABLE • Jupiter audit fallback used • partial fields remain UNKNOWN",
+          "RUGCHECK UNAVAILABLE • GoPlus fallback used • partial fields remain UNKNOWN",
           candidate.contractAddress)
       }
       evaluateAnalystCandidate(
