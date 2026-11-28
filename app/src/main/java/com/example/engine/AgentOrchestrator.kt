@@ -14,6 +14,7 @@ import com.example.domain.model.TargetPool
 import com.example.engine.DynamicExitPolicy
 import com.example.engine.DynamicHarvestPolicy
 import com.example.engine.DynamicExitTrigger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -32,6 +33,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
@@ -44,6 +46,13 @@ private data class PendingJupiterCandidate(
   var verificationSnapshotCheckedAtMs: Long? = null,
   var retryCount: Int = 0,
   var nextRetryAtMs: Long = System.currentTimeMillis()
+)
+
+private data class ReentryRiskWatch(
+  val symbol: String,
+  val pool: String,
+  val queuedAtMillis: Long,
+  val deferred: CompletableDeferred<JupiterMarketData?>
 )
 
 private data class VerificationSnapshot(
@@ -97,6 +106,7 @@ class AgentOrchestrator(
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
+  private val reentryRiskWatchlist = ConcurrentHashMap<String, ReentryRiskWatch>()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
   private val analystAuditsLock = Any()
   val analystAudits: StateFlow<List<AnalystAuditRecord>> = _analystAudits.asStateFlow()
@@ -1463,17 +1473,25 @@ class AgentOrchestrator(
   private suspend fun pollOpenPositions() {
     val baseConfig = _currentConfig.value
     val isPaper = !baseConfig.isLiveMode
-    // PENDING_SELL positions are locked until settlement/reconciliation; never poll or sell them again.
     val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
       .filter { it.status == "OPEN" }
-    if (activePositions.isEmpty()) return
-
-    // One universal Jupiter Tokens V2 batch covers up to 50 active mints.
-    // Additional batches are serialized at 1,050 ms; there is no position-count cap.
-    val byMint = activePositions.distinctBy { it.contractAddress.lowercase() }
-    val snapshots = jupiterRisk.fetchMarkets(byMint.map { it.contractAddress })
+    val openByMint = activePositions.distinctBy { it.contractAddress.lowercase() }
+    val watchEntries = reentryRiskWatchlist.entries.filter { it.value.deferred.isActive }
+      .sortedBy { it.value.queuedAtMillis }
+    if (openByMint.isEmpty() && watchEntries.isEmpty()) return
+    // OPEN positions first; RE-ENTRY watchlist follows in the same serialized batch lane.
+    val prioritizedMints = (openByMint.map { it.contractAddress } + watchEntries.map { it.key })
+      .distinctBy { it.lowercase() }
+    val snapshots = jupiterRisk.fetchMarkets(prioritizedMints)
+    for ((mint, watch) in watchEntries) {
+      val snapshot = snapshots[mint.lowercase()] ?: continue
+      watch.deferred.complete(JupiterMarketData(
+        symbol = watch.symbol, liquidityUsd = snapshot.liquidityUsd,
+        marketCapUsd = snapshot.marketCapUsd, priceUsd = snapshot.priceUsd, pool = watch.pool
+      ))
+    }
     val now = System.currentTimeMillis()
-    val batchCount = (byMint.size + 49) / 50
+    val batchCount = (prioritizedMints.size + 49) / 50
     val maxSnapshotAgeMs = maxOf(5_000L, batchCount * RISK_POLL_INTERVAL_MS + 1_000L)
     val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(walletBalance, baseConfig)
@@ -1830,7 +1848,8 @@ class AgentOrchestrator(
       !isTerminalReentryExit(reason) && !repository.hasTerminalExitForMint(closed.contractAddress, closed.isPaper)) {
       val latestConfig = _currentConfig.value
       if (latestConfig.engineEnabled) {
-        dispatchReentryToSniper(closed, latestConfig)
+        // Let this RISK cycle finish; the next shared batch supplies the re-entry quote.
+        scope.launch { dispatchReentryToSniper(closed, latestConfig) }
       }
     }
   }
@@ -1856,12 +1875,6 @@ class AgentOrchestrator(
 
     // Start a low-priority Jupiter refresh immediately, but never await it here.
     // The shared scheduler always serves queued new migrations first.
-    val marketRefresh = scope.async {
-      nativeAnalyst.fetchJupiterMarket(
-        position.contractAddress, position.pool, JupiterRequestPriority.REENTRY
-      )
-    }
-
     // Re-entry is anchored to the immediately preceding confirmed SELL snapshot.
     // A fresh ledger tick is optional; never block a profitable re-entry waiting for Jupiter
     // or for another RISK polling cycle.
@@ -1987,7 +2000,17 @@ class AgentOrchestrator(
       quantConfidence = probability.confidence,
       orderFlowAvailable = features.buyPressurePct != null
     )
-    triggerSniper(report, report.pool, config, marketRefresh)
+    val marketRefresh = CompletableDeferred<JupiterMarketData?>()
+    val existingWatch = reentryRiskWatchlist.putIfAbsent(
+      position.contractAddress.lowercase(),
+      ReentryRiskWatch(position.symbol, position.pool, System.currentTimeMillis(), marketRefresh)
+    )
+    val queuedMarketRefresh = existingWatch?.deferred ?: marketRefresh
+    repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+      "RE-ENTRY WATCHLIST • ${position.symbol} • waiting for shared RISK batch",
+      position.contractAddress)
+
+    triggerSniper(report, report.pool, config, queuedMarketRefresh)
   }
 
   private suspend fun refreshReentryMarketIfReady(
@@ -1995,8 +2018,12 @@ class AgentOrchestrator(
     marketRefresh: Deferred<JupiterMarketData?>?,
     mode: String
   ): AnalystAuditRecord {
-    if (marketRefresh?.isCompleted != true) return report
-    val market = runCatching { marketRefresh.await() }.getOrNull() ?: return report
+    if (marketRefresh == null) return report
+    val market = try {
+      withTimeoutOrNull(15_000L) { marketRefresh.await() }
+    } finally {
+      reentryRiskWatchlist.remove(report.mint.lowercase())
+    } ?: return report
     if (market.marketCapUsd <= 0.0 || market.liquidityUsd <= 0.0) return report
 
     repository.recordMarketTick(com.example.data.local.MarketTickEntity(
