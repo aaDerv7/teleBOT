@@ -7,7 +7,7 @@ import com.example.data.repository.TradingRepository
 import com.example.engine.AgentOrchestrator
 import com.example.engine.LightningWalletStore
 import com.example.engine.PumpPortalLightningClient
-import com.example.engine.PumpApiStreamClient
+import com.example.engine.PumpPortalWebSocketClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,14 +23,14 @@ class SolBotApplication : Application() {
   val repository: TradingRepository by lazy { TradingRepository(database) }
   val lightningWalletStore: LightningWalletStore by lazy { LightningWalletStore(this) }
   val lightningClient: PumpPortalLightningClient by lazy { PumpPortalLightningClient() }
-  val pumpApiClient: PumpApiStreamClient by lazy { PumpApiStreamClient.getInstance() }
+  val pumpPortalClient: PumpPortalWebSocketClient by lazy { PumpPortalWebSocketClient.getInstance() }
   val orchestrator: AgentOrchestrator by lazy {
     AgentOrchestrator(
       lightningClient = lightningClient,
       walletStore = lightningWalletStore,
       repository = repository,
       preferences = preferences,
-      pumpApi = pumpApiClient
+      pumpPortal = pumpPortalClient
     )
   }
 

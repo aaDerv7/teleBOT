@@ -31,20 +31,19 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
-private data class PendingPumpApiCandidate(
+private data class PendingJupiterCandidate(
   val candidate: NewPairSignal,
   var rugCheck: Deferred<RugCheckData?>,
   val firstSeenAtMs: Long,
   var reuseVerificationSnapshot: Boolean = false,
   var verificationSnapshotCheckedAtMs: Long? = null,
   var retryCount: Int = 0,
+  var nextRetryAtMs: Long = System.currentTimeMillis()
 )
 
 private data class VerificationSnapshot(
@@ -72,11 +71,13 @@ class AgentOrchestrator(
   private val walletStore: LightningWalletStore,
   private val repository: TradingRepository,
   private val preferences: SettingsPreferencesRepository,
-  private val pumpApi: PumpApiStreamClient
+  private val pumpPortal: PumpPortalWebSocketClient
 ) {
   companion object {
+    private const val RISK_POLL_INTERVAL_MS = 1_050L
     private const val PENDING_MARKET_TTL_MS = 15 * 60_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
+    private const val JUPITER_RETRY_INTERVAL_MS = 2_000L
     private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
   }
@@ -89,15 +90,11 @@ class AgentOrchestrator(
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
-  // Bounded parallel Analyst workers prevent one slow RugCheck call from blocking all new migrations.
-  private val analystInFlightMints = ConcurrentHashMap.newKeySet<String>()
-  private val analystWorkerSemaphore = Semaphore(4)
-  // Pending PumpAPI market stream queue is lower priority than every newly migrated pair.
-  private val pendingPumpApiCandidates = LinkedHashMap<String, PendingPumpApiCandidate>()
-  private val resolvingPumpApiCandidates = ConcurrentHashMap.newKeySet<String>()
-  // Only OPEN-position mints are routed into the RISK database/evaluation path.
-  private val riskOpenMints = ConcurrentHashMap.newKeySet<String>()
-  private val nativeAnalyst = NativeAnalystClient(pumpApi)
+  // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
+  private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
+  private val nativeAnalyst = NativeAnalystClient { walletStore.jupiterApiKey() }
+  private val jupiterRisk = JupiterRiskClient { walletStore.jupiterApiKey() }
+  private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
@@ -146,78 +143,92 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.SCOUT,
         LogLevel.INFO,
-        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpAPI migration stream"
+        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal New Migrated Coin"
       )
-      preferences.agentConfigFlow.collect { updated ->
-        pumpApi.setSolPriceUsd(updated.solPriceUsd)
-        repository.getActivePositionsOnce(isPaper = !updated.isLiveMode)
-          .filter { it.status == "OPEN" }
-          .forEach { pumpApi.watchMint(it.contractAddress) }
-      }
     }
 
-    val pumpApiDiagnosticsJob = scope.launch {
+    val pumpPortalDiagnosticsJob = scope.launch {
       var lastLoggedState = ""
-      pumpApi.connectionStatus.collect { diagnostic ->
-        if (diagnostic.state != lastLoggedState) {
+      pumpPortal.connectionStatus.collect { diagnostic ->
+        val stateChanged = diagnostic.state != lastLoggedState
+        if (stateChanged) {
           lastLoggedState = diagnostic.state
           val detail = diagnostic.lastError?.let { " • $it" }.orEmpty()
           repository.addLog(
             AgentType.SCOUT,
             if (diagnostic.state.contains("ERROR") || diagnostic.state.contains("FAILED")) LogLevel.WARN else LogLevel.INFO,
-            "PumpAPI WS: ${diagnostic.state} • migrations ${diagnostic.migrationEvents} • market events ${diagnostic.marketEvents} • dropped ${diagnostic.droppedEvents}$detail"
+            "PumpPortal WS: ${diagnostic.state} • migrations ${diagnostic.migrationEvents} • messages ${diagnostic.receivedMessages}$detail"
           )
         }
       }
     }
 
-    // Attach the collector before opening the one shared PumpAPI WebSocket.
-    val pumpApiEventsJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-      pumpApi.events.collect { event ->
-        handlePumpApiEvent(event, _currentConfig.value)
+    // Attach the SharedFlow collector BEFORE opening the socket. With replay=0,
+    // a migration arriving in the connect/subscribe race would otherwise be dropped.
+    val pumpPortalJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      pumpPortal.newPairs.collect { migration ->
+        handlePumpPortalMigration(migration, _currentConfig.value)
       }
     }
-    // RISK receives the same normalized upstream events through a separate collector.
-    val pumpApiRiskEventsJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-      pumpApi.events.collect { event ->
-        handlePumpApiRiskEvent(event, _currentConfig.value)
-      }
-    }
-    pumpApi.setSolPriceUsd(cfg.solPriceUsd)
-    val pumpApiStartJob = scope.launch {
-      val openMints = repository.getActivePositionsOnce(isPaper = !cfg.isLiveMode)
-        .filter { it.status == "OPEN" }
-        .map { it.contractAddress }
-      riskOpenMints.addAll(openMints)
-      pumpApi.watchMints(openMints)
-      if (_status.value.isRunning) pumpApi.start()
-    }
+    pumpPortal.start()
 
-    // New migrations enter ANALYST immediately; unresolved candidates wait for their next
-    // PumpAPI market event instead of timer-based 2-second indexing retries.
+    // One scheduler owns token-discovery Jupiter calls. New migrations always win;
+    // pending tokens consume otherwise-idle request slots without retry bursts.
     val analystDispatcherJob = scope.launch {
       while (isActive) {
-        val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-        if (!analystInFlightMints.add(candidate.contractAddress)) continue
-        scope.launch {
-          try {
-            analystWorkerSemaphore.withPermit {
-              beginPumpApiCandidate(candidate, _currentConfig.value)
-            }
-          } finally {
-            analystInFlightMints.remove(candidate.contractAddress)
+        val newCandidate = analystIntakeQueue.tryReceive().getOrNull()
+        if (newCandidate != null) {
+          // One dispatcher owns the entire Analyst candidate pool. New migrations
+          // are serviced first; pending-index retries use only otherwise available turns.
+          beginJupiterCandidate(newCandidate, _currentConfig.value)
+          continue
+        }
+
+        val nextPending = synchronized(pendingJupiterCandidates) {
+          pendingJupiterCandidates.values.minByOrNull { it.nextRetryAtMs }
+        }
+        val now = System.currentTimeMillis()
+        if (nextPending != null && nextPending.nextRetryAtMs <= now) {
+          synchronized(pendingJupiterCandidates) {
+            pendingJupiterCandidates.remove(nextPending.candidate.contractAddress)
           }
+          retryPendingJupiterCandidate(nextPending, _currentConfig.value)
+          continue
+        }
+
+        val waitMs = nextPending?.let { (it.nextRetryAtMs - now).coerceAtLeast(1L) }
+        if (waitMs == null) {
+          val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
+          beginJupiterCandidate(candidate, _currentConfig.value)
+        } else {
+          // Re-check the priority queue frequently while waiting so a fresh migration
+          // is never held behind a sleeping pending-token timer.
+          delay(waitMs.coerceAtMost(100L))
         }
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpApiDiagnosticsJob, pumpApiEventsJob, pumpApiRiskEventsJob, analystDispatcherJob, pumpApiStartJob)
+    val riskPollJob = scope.launch {
+      // One global cadence for every open position. Slow cycles never overlap;
+      // missed ticks are skipped instead of triggering a burst of catch-up polls.
+      var nextPollAtMs = System.nanoTime() / 1_000_000L
+      while (isActive) {
+        val waitMs = (nextPollAtMs - System.nanoTime() / 1_000_000L).coerceAtLeast(0L)
+        if (waitMs > 0L) delay(waitMs)
+        pollOpenPositions()
+        val finishedAtMs = System.nanoTime() / 1_000_000L
+        nextPollAtMs += RISK_POLL_INTERVAL_MS
+        if (nextPollAtMs < finishedAtMs) nextPollAtMs = finishedAtMs
+      }
+    }
+
+    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, riskPollJob, analystDispatcherJob)
   }
 
   fun stop() {
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
-    pumpApi.stop()
+    pumpPortal.stop()
     _status.value = OrchestratorStatus(isRunning = false)
     scope.launch {
       repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Orchestrator paused")
@@ -233,87 +244,35 @@ class AgentOrchestrator(
     else processClosedPosition(position, position.pnlPct, position.pnlSol, 1.0, "PANIC_SELL", config)
   }
 
-  private suspend fun handlePumpApiMigration(
-    event: PumpApiStreamEvent,
+  private suspend fun handlePumpPortalMigration(
+    migration: PumpPortalNewPair,
     config: AgentConfig
   ) {
-    val market = event.market
-    val pool = market?.pool?.takeIf { it.isNotBlank() } ?: "PumpSwap"
-    val symbol = market?.symbol?.takeIf { it.isNotBlank() }
-      ?: market?.tokenName?.takeIf { it.isNotBlank() }
-      ?: event.mint.take(4)
-    pumpApi.watchMint(event.mint)
+    val pool = when {
+      migration.pool.contains("raydium", true) -> "Raydium"
+      migration.pool.contains("pump", true) -> "PumpSwap"
+      else -> "PumpSwap"
+    }
+    val symbol = migration.cachedSymbol?.takeIf { it.isNotBlank() }
+      ?: migration.cachedName?.takeIf { it.isNotBlank() }
+      ?: migration.mint.take(4)
     val signal = NewPairSignal(
-      contractAddress = event.mint,
+      contractAddress = migration.mint,
       symbol = symbol.uppercase(Locale.US),
-      liquidityUsd = market?.liquidityUsd ?: 0.0,
-      marketCapUsd = market?.marketCapUsd ?: 0.0,
+      liquidityUsd = 0.0,
+      marketCapUsd = 0.0,
       pool = pool,
-      firstSeenAtMs = event.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+      firstSeenAtMs = System.currentTimeMillis()
     )
+    // Publish the pair to the UI/Analyst queue before writing non-critical log rows.
     processScoutSignal(signal, config)
     repository.addLog(
       AgentType.SCOUT,
       LogLevel.INFO,
       "SCOUT NEW MIGRATED COIN • ${signal.symbol} • ${signal.pool}" +
-        if (event.signature.isNotBlank()) " • tx ${event.signature.take(8)}..." else "",
+        if (migration.signature.isNotBlank()) " • tx ${migration.signature.take(8)}..." else "",
       signal.contractAddress
     )
-  }
-
-  // Discovery/Analyst routing has its own collector and cannot be blocked by RISK database work.
-  private suspend fun handlePumpApiEvent(event: PumpApiStreamEvent, config: AgentConfig) {
-    if (event.isMigration) handlePumpApiMigration(event, config)
-    if (event.market == null) return
-
-    val pending = synchronized(pendingPumpApiCandidates) {
-      pendingPumpApiCandidates.remove(event.mint)
-    }
-    if (pending != null && resolvingPumpApiCandidates.add(event.mint)) {
-      scope.launch {
-        try {
-          retryPendingPumpApiCandidate(pending, config, event.market)
-        } finally {
-          resolvingPumpApiCandidates.remove(event.mint)
-        }
-      }
-    }
-  }
-
-  // Independent RISK consumer: price-only, market-cap and liquidity updates all reach exit evaluation.
-  private suspend fun handlePumpApiRiskEvent(event: PumpApiStreamEvent, config: AgentConfig) {
-    val market = event.market ?: return
-    if (!event.priceUpdated && !event.marketCapUpdated && !event.liquidityUpdated) return
-    if (!riskOpenMints.contains(event.mint)) return
-    val isPaper = !config.isLiveMode
-    val activePositions = repository.getActivePositionsOnce(isPaper)
-      .filter { it.status == "OPEN" && it.contractAddress.equals(event.mint, ignoreCase = true) }
-    if (activePositions.isEmpty()) return
-
-    val walletBalance = repository.getWalletOnce(isPaper).solBalance.coerceAtLeast(0.0)
-    val riskConfig = applyCapitalProfile(walletBalance, config)
-    val previousLiquidity = repository.getMarketTicks(event.mint, 1).lastOrNull()?.liquidityUsd ?: 0.0
-    val riskLiquidity = if (market.liquidityKnown) market.liquidityUsd else previousLiquidity
-    val referenceMarketCap = activePositions.first().currentMarketCapUsd
-    val riskMarketCap = if (event.marketCapUpdated && market.marketCapUsd > 0.0) {
-      market.marketCapUsd
-    } else referenceMarketCap
-    if (!riskMarketCap.isFinite() || riskMarketCap <= 0.0) return
-
-    repository.recordMarketTick(com.example.data.local.MarketTickEntity(
-      mint = event.mint,
-      timestampMillis = event.timestampMillis,
-      priceUsd = if (event.priceUpdated) market.priceUsd else null,
-      marketCapUsd = riskMarketCap,
-      liquidityUsd = riskLiquidity,
-      buyVolumeUsd = event.buyVolumeUsd,
-      sellVolumeUsd = event.sellVolumeUsd,
-      buyCount = event.buyCount,
-      sellCount = event.sellCount
-    ))
-    for (position in activePositions) {
-      evaluateRiskOnMarketUpdate(position, riskMarketCap, riskLiquidity, riskConfig)
-    }
   }
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig) {
@@ -350,10 +309,10 @@ class AgentOrchestrator(
   }
 
 
-  private suspend fun beginPumpApiCandidate(candidate: NewPairSignal, config: AgentConfig) {
+  private suspend fun beginJupiterCandidate(candidate: NewPairSignal, config: AgentConfig) {
     val isReentry = reentryCandidateMints.remove(candidate.contractAddress)
-    val alreadyPending = synchronized(pendingPumpApiCandidates) {
-      pendingPumpApiCandidates.containsKey(candidate.contractAddress)
+    val alreadyPending = synchronized(pendingJupiterCandidates) {
+      pendingJupiterCandidates.containsKey(candidate.contractAddress)
     }
     if (alreadyPending) return
 
@@ -377,7 +336,7 @@ class AgentOrchestrator(
           candidate.contractAddress)
       } else {
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-          "Analyzing ${candidate.symbol} • RugCheck + PumpAPI market check", candidate.contractAddress)
+          "Analyzing ${candidate.symbol} • RugCheck + Jupiter market check", candidate.contractAddress)
       }
       scope.async {
         runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull()
@@ -385,17 +344,16 @@ class AgentOrchestrator(
     }
 
     val cachedMarket = if (isReentry) {
-      nativeAnalyst.cachedPumpApiMarket(candidate.contractAddress, REENTRY_MARKET_SNAPSHOT_TTL_MS)
-        ?.takeIf { it.priceUsd?.let { price -> price.isFinite() && price > 0.0 } == true && it.marketCapUsd > 0.0 && it.liquidityKnown && it.liquidityUsd > 0.0 }
+      nativeAnalyst.cachedJupiterMarket(candidate.contractAddress, REENTRY_MARKET_SNAPSHOT_TTL_MS)
     } else null
     val market = cachedMarket ?: runCatching {
-      nativeAnalyst.fetchPumpApiMarket(candidate.contractAddress, candidate.pool)
-    }.getOrNull()?.takeIf { it.priceUsd?.let { price -> price.isFinite() && price > 0.0 } == true && it.marketCapUsd > 0.0 && it.liquidityKnown && it.liquidityUsd > 0.0 }
+      nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
+    }.getOrNull()
 
     if (market != null) {
       if (cachedMarket != null) {
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-          "MARKET SNAPSHOT REUSED • ${candidate.symbol} • age within 15s; PumpAPI request skipped",
+          "MARKET SNAPSHOT REUSED • ${candidate.symbol} • age within 15s; Jupiter request skipped",
           candidate.contractAddress)
       }
       evaluateAnalystCandidate(
@@ -405,20 +363,20 @@ class AgentOrchestrator(
       )
       return
     }
-    enqueuePendingPumpApi(PendingPumpApiCandidate(
+    enqueuePendingJupiter(PendingJupiterCandidate(
       candidate = candidate,
       rugCheck = rugDeferred,
       firstSeenAtMs = candidate.firstSeenAtMs,
       reuseVerificationSnapshot = reuseVerification,
       verificationSnapshotCheckedAtMs = cachedVerification?.checkedAtMs,
       retryCount = 0,
+      nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
     ))
   }
 
-  private suspend fun retryPendingPumpApiCandidate(
-    pending: PendingPumpApiCandidate,
-    config: AgentConfig,
-    eventMarket: PumpApiMarketData
+  private suspend fun retryPendingJupiterCandidate(
+    pending: PendingJupiterCandidate,
+    config: AgentConfig
   ) {
     val candidate = pending.candidate
     val ageMs = System.currentTimeMillis() - pending.firstSeenAtMs
@@ -436,24 +394,20 @@ class AgentOrchestrator(
         insiderPct = rug?.insiderPct,
         liquidityUsd = null,
         marketCapUsd = null,
-        reasons = listOf("PumpAPI market data did not arrive within 15 minutes"),
+        reasons = listOf("Jupiter market data not indexed within 15 minutes"),
         tokenName = rug?.name?.takeIf { it.isNotBlank() }
       )
       synchronized(analystAuditsLock) {
         _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
       }
       repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-        "SKIP ${candidate.symbol} • PumpAPI market-event timeout after 15 minutes", candidate.contractAddress)
+        "SKIP ${candidate.symbol} • Jupiter indexing timeout after 15 minutes", candidate.contractAddress)
       return
     }
 
-    // Use the normalized payload already delivered by the shared stream; do not re-read cache.
-    val market = eventMarket.takeIf {
-      it.priceUsd?.let { price -> price.isFinite() && price > 0.0 } == true &&
-        it.marketCapUsd > 0.0 && it.liquidityKnown && it.liquidityUsd > 0.0
-    }?.let {
-      if (it.pool.isBlank() || it.pool.equals("Unknown", true)) it.copy(pool = candidate.pool) else it
-    }
+    val market = runCatching {
+      nativeAnalyst.fetchJupiterMarketPublic(candidate.contractAddress, candidate.pool)
+    }.getOrNull()
     if (market != null) {
       val verificationAgeMs = pending.verificationSnapshotCheckedAtMs?.let {
         System.currentTimeMillis() - it
@@ -475,35 +429,36 @@ class AgentOrchestrator(
         refreshVerificationSnapshot = !pending.reuseVerificationSnapshot
       )
       repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-        "PUMPAPI MARKET READY • ${candidate.symbol} • pending resolved after ${pending.retryCount + 1} checks",
+        "JUPITER INDEXED • ${candidate.symbol} • pending resolved after ${pending.retryCount + 1} checks",
         candidate.contractAddress)
       return
     }
 
     pending.retryCount += 1
-    // Use the next globally available PumpAPI event; don't add a separate per-token backoff.
-    enqueuePendingPumpApi(pending)
+    // Use the next globally available Jupiter slot; don't add a separate per-token backoff.
+    pending.nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
+    enqueuePendingJupiter(pending)
   }
 
-  private suspend fun enqueuePendingPumpApi(pending: PendingPumpApiCandidate) {
+  private suspend fun enqueuePendingJupiter(pending: PendingJupiterCandidate) {
     val mint = pending.candidate.contractAddress
-    synchronized(pendingPumpApiCandidates) {
-      if (pendingPumpApiCandidates.containsKey(mint)) return
-      if (pendingPumpApiCandidates.size >= MAX_PENDING_MARKET_CANDIDATES) {
-        val oldest = pendingPumpApiCandidates.values.minByOrNull { it.firstSeenAtMs }
+    synchronized(pendingJupiterCandidates) {
+      if (pendingJupiterCandidates.containsKey(mint)) return
+      if (pendingJupiterCandidates.size >= MAX_PENDING_MARKET_CANDIDATES) {
+        val oldest = pendingJupiterCandidates.values.minByOrNull { it.firstSeenAtMs }
         if (oldest != null) {
-          pendingPumpApiCandidates.remove(oldest.candidate.contractAddress)
+          pendingJupiterCandidates.remove(oldest.candidate.contractAddress)
           oldest.rugCheck.cancel()
           scope.launch {
             repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-              "PENDING QUEUE FULL • dropped oldest PumpAPI wait candidate", oldest.candidate.contractAddress)
+              "PENDING QUEUE FULL • dropped oldest Jupiter wait candidate", oldest.candidate.contractAddress)
           }
         }
       }
-      pendingPumpApiCandidates[mint] = pending
+      pendingJupiterCandidates[mint] = pending
     }
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "PENDING PUMPAPI MARKET • retry ${pending.retryCount} queued behind new migrations",
+      "PENDING JUPITER INDEX • retry ${pending.retryCount} queued behind new migrations",
       mint)
     synchronized(analystAuditsLock) {
       val existing = _analystAudits.value.firstOrNull { it.mint == mint }
@@ -512,14 +467,14 @@ class AgentOrchestrator(
         symbol = existing?.symbol ?: pending.candidate.symbol,
         pool = pending.candidate.pool,
         decision = AnalystDecision.PENDING,
-        riskLevel = "Waiting for PumpAPI",
+        riskLevel = "Waiting for Jupiter",
         riskScore = existing?.riskScore,
         top10HoldersPct = existing?.top10HoldersPct,
         devHoldingPct = existing?.devHoldingPct,
         insiderPct = existing?.insiderPct,
         liquidityUsd = null,
         marketCapUsd = null,
-        reasons = listOf("Waiting for next PumpAPI market event"),
+        reasons = listOf("Waiting for Jupiter indexing • background retry"),
         tokenName = existing?.tokenName,
         imageUrl = existing?.imageUrl
       )
@@ -531,7 +486,7 @@ class AgentOrchestrator(
     candidate: NewPairSignal,
     config: AgentConfig,
     rug: RugCheckData?,
-    jupiter: PumpApiMarketData,
+    jupiter: JupiterMarketData,
     refreshVerificationSnapshot: Boolean = true,
     recordMarketTick: Boolean = true
   ) {
@@ -763,7 +718,7 @@ class AgentOrchestrator(
     report: AnalystAuditRecord,
     pool: String,
     config: AgentConfig,
-    marketRefresh: Deferred<PumpApiMarketData?>? = null,
+    marketRefresh: Deferred<JupiterMarketData?>? = null,
   ) {
     val mintMutex = mintEntryMutexes.computeIfAbsent(report.mint) { Mutex() }
     mintMutex.withLock {
@@ -775,16 +730,10 @@ class AgentOrchestrator(
     initialReport: AnalystAuditRecord,
     pool: String,
     inputConfig: AgentConfig,
-    marketRefresh: Deferred<PumpApiMarketData?>? = null,
+    marketRefresh: Deferred<JupiterMarketData?>? = null,
   ) {
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     val isPaper = !inputConfig.isLiveMode
-    if (!pumpApi.isConnected) {
-      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "BUY BLOCKED • PumpAPI market stream is disconnected; waiting for live market data",
-        initialReport.mint)
-      return
-    }
     if (repository.hasTerminalExitForMint(initialReport.mint, isPaper)) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "BUY BLOCKED • ${initialReport.symbol} • mint permanently locked after STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE",
@@ -883,7 +832,7 @@ class AgentOrchestrator(
         if (initialReport.isReentryQuant &&
           (report.expectedNetReturnPct ?: 0.0) < 0.0) {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-            "RE-ENTRY BUY CANCELLED • fresh PumpAPI Net EV is negative", report.mint)
+            "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
           return
         }
         if (report.predictionId != initialReport.predictionId) {
@@ -926,8 +875,6 @@ class AgentOrchestrator(
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
-        riskOpenMints.add(report.mint)
-        pumpApi.watchMint(report.mint)
         repository.initializePositionHarvest(opened.id, 1.0) // Paper uses one synthetic whole-position unit; percentages remain exact.
         repository.attachPredictionToPosition(report.predictionId, opened.id)
         repository.recordExecution(TradeExecutionEntity(
@@ -996,7 +943,7 @@ class AgentOrchestrator(
       if (initialReport.isReentryQuant &&
         (report.expectedNetReturnPct ?: 0.0) < 0.0) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "RE-ENTRY BUY CANCELLED • fresh PumpAPI Net EV is negative", report.mint)
+          "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
         return@withLock null
       }
       var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
@@ -1005,7 +952,7 @@ class AgentOrchestrator(
         if (initialReport.isReentryQuant &&
           (report.expectedNetReturnPct ?: 0.0) < 0.0) {
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-            "RE-ENTRY BUY CANCELLED • fresh PumpAPI Net EV is negative", report.mint)
+            "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
           return@withLock null
         }
         if (report.predictionId != initialReport.predictionId) {
@@ -1085,8 +1032,6 @@ class AgentOrchestrator(
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
-        riskOpenMints.add(report.mint)
-        pumpApi.watchMint(report.mint)
         // Live harvest is enabled only when the confirmed BUY transaction supplied an actual token delta.
         repository.initializePositionHarvest(opened.id, settlement?.tokenAmountDelta?.takeIf { it > 0.0 }?.let { kotlin.math.abs(it) })
         repository.attachPredictionToPosition(report.predictionId, opened.id)
@@ -1302,7 +1247,8 @@ class AgentOrchestrator(
       // Liquidity and per-coin exposure are applied once by the unified exposure ceiling.
       return sized
     }
-    if (config.tradeSizeSol > spendableSol) {      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+    if (config.tradeSizeSol > spendableSol) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "MANUAL BUY BLOCKED • requested ${String.format(Locale.US, "%.3f", config.tradeSizeSol)} SOL exceeds spendable ${String.format(Locale.US, "%.3f", spendableSol)} SOL",
         report.mint)
       return null
@@ -1512,6 +1458,72 @@ class AgentOrchestrator(
     pool.contains("pumpswap", true) -> "pump-amm"
     pool.contains("pump", true) -> "pump"
     else -> "auto"
+  }
+
+  private suspend fun pollOpenPositions() {
+    val baseConfig = _currentConfig.value
+    val isPaper = !baseConfig.isLiveMode
+    // PENDING_SELL positions are locked until settlement/reconciliation; never poll or sell them again.
+    val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
+      .filter { it.status == "OPEN" }
+    if (activePositions.isEmpty()) return
+
+    // One universal Jupiter Tokens V2 batch covers up to 50 active mints.
+    // Additional batches are serialized at 1,050 ms; there is no position-count cap.
+    val byMint = activePositions.distinctBy { it.contractAddress.lowercase() }
+    val snapshots = jupiterRisk.fetchMarkets(byMint.map { it.contractAddress })
+    val now = System.currentTimeMillis()
+    val batchCount = (byMint.size + 49) / 50
+    val maxSnapshotAgeMs = maxOf(5_000L, batchCount * RISK_POLL_INTERVAL_MS + 1_000L)
+    val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
+    val config = applyCapitalProfile(walletBalance, baseConfig)
+
+    for (position in activePositions) {
+      val market = snapshots[position.contractAddress.lowercase()]
+      if (market == null) {
+        val lastWarning = lastRiskDataWarningAt[position.contractAddress] ?: 0L
+        if (now - lastWarning >= 15_000L) {
+          lastRiskDataWarningAt[position.contractAddress] = now
+          repository.addLog(AgentType.RISK, LogLevel.WARN,
+            "RISK DATA UNAVAILABLE • ${position.symbol} • no valid Jupiter market snapshot; stale quote ignored",
+            position.contractAddress)
+        }
+        continue
+      }
+      val ageMs = now - market.fetchedAtMillis
+      if (ageMs < 0L || ageMs > maxSnapshotAgeMs) {
+        repository.addLog(AgentType.RISK, LogLevel.WARN,
+          "RISK DATA STALE • ${position.symbol} • age ${ageMs}ms; exit evaluation skipped",
+          position.contractAddress)
+        continue
+      }
+
+      repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+        mint = position.contractAddress,
+        priceUsd = market.priceUsd,
+        marketCapUsd = market.marketCapUsd,
+        liquidityUsd = market.liquidityUsd,
+        buyVolumeUsd = 0.0,
+        sellVolumeUsd = 0.0,
+        buyCount = market.buys5m,
+        sellCount = market.sells5m
+      ))
+      val history = repository.getMarketTicks(position.contractAddress)
+      val features = MarketIntelligenceEngine.analyze(history.map {
+        MarketTick(
+          timestampMillis = it.timestampMillis,
+          price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
+          liquidityUsd = it.liquidityUsd,
+          buyVolumeUsd = it.buyVolumeUsd,
+          sellVolumeUsd = it.sellVolumeUsd,
+          buyCount = it.buyCount,
+          sellCount = it.sellCount
+        )
+      })
+      // Do not emit a log on every 1.05s polling cycle. Logs are reserved for
+      // state transitions, warnings and execution decisions to keep forensic traces useful.
+      evaluateRiskOnMarketUpdate(position, market.marketCapUsd, market.liquidityUsd, config)
+    }
   }
 
   private suspend fun evaluateRiskOnMarketUpdate(
@@ -1735,7 +1747,8 @@ class AgentOrchestrator(
       reason = reason,
       solPriceUsd = config.solPriceUsd,
       harvestSoldTokenAmount = harvestSoldTokenAmount,
-      harvestTargetCumulativePct = harvestTargetCumulativePct,      harvestMarketCapUsd = harvestMarketCapUsd
+      harvestTargetCumulativePct = harvestTargetCumulativePct,
+      harvestMarketCapUsd = harvestMarketCapUsd
     ) ?: run {
       if (claimedHere) repository.releasePositionSellClaim(position.id)
       return
@@ -1841,16 +1854,16 @@ class AgentOrchestrator(
       return
     }
 
-    // Start a low-priority PumpAPI stream immediately, but never await it here.
+    // Start a low-priority Jupiter refresh immediately, but never await it here.
     // The shared scheduler always serves queued new migrations first.
     val marketRefresh = scope.async {
-      nativeAnalyst.fetchPumpApiMarket(
-        position.contractAddress, position.pool
+      nativeAnalyst.fetchJupiterMarket(
+        position.contractAddress, position.pool, JupiterRequestPriority.REENTRY
       )
     }
 
     // Re-entry is anchored to the immediately preceding confirmed SELL snapshot.
-    // A fresh ledger tick is optional; never block a profitable re-entry waiting for PumpAPI
+    // A fresh ledger tick is optional; never block a profitable re-entry waiting for Jupiter
     // or for another RISK polling cycle.
     val history = repository.getMarketTicks(position.contractAddress, 120)
     val latestTick = history.lastOrNull()
@@ -1963,7 +1976,7 @@ class AgentOrchestrator(
       riskLevel = "Prior verification snapshot", riskScore = null,
       top10HoldersPct = null, devHoldingPct = null, insiderPct = null,
       liquidityUsd = currentLiquidityUsd, marketCapUsd = currentMarketCapUsd,
-      reasons = listOf("Re-entry starts immediately from SELL snapshot; PumpAPI cache is read asynchronously"),
+      reasons = listOf("Re-entry starts immediately from SELL snapshot; Jupiter refresh runs asynchronously"),
       tokenName = position.tokenName,
       imageUrl = position.tokenImageUrl,
       predictionId = predictionId, isReentryQuant = true, momentumPct = momentumInput,
@@ -1979,12 +1992,13 @@ class AgentOrchestrator(
 
   private suspend fun refreshReentryMarketIfReady(
     report: AnalystAuditRecord,
-    marketRefresh: Deferred<PumpApiMarketData?>?,
+    marketRefresh: Deferred<JupiterMarketData?>?,
     mode: String
   ): AnalystAuditRecord {
     if (marketRefresh?.isCompleted != true) return report
     val market = runCatching { marketRefresh.await() }.getOrNull() ?: return report
     if (market.marketCapUsd <= 0.0 || market.liquidityUsd <= 0.0) return report
+
     repository.recordMarketTick(com.example.data.local.MarketTickEntity(
       mint = report.mint,
       priceUsd = market.priceUsd,
@@ -2101,7 +2115,7 @@ class AgentOrchestrator(
       .put("peakMarketCapUsd", peakMarketCapUsd ?: JSONObject.NULL)
       .put("profitCaptureEfficiencyPct", profitCaptureEfficiencyPct ?: JSONObject.NULL)
       .put("missedUpsideSol", missedUpsideSol ?: JSONObject.NULL)
-      .put("marketContextSource", "PumpAPI/last persisted market tick")
+      .put("marketContextSource", "Jupiter/last persisted market tick")
       .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")
     repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
       positionId = positionId, mint = mint, symbol = symbol, mode = mode,
