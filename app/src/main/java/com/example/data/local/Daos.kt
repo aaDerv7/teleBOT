@@ -1,0 +1,161 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface PositionDao {
+  @Query("SELECT * FROM positions WHERE isPaper = :isPaper AND status != 'CLOSED' ORDER BY openedAtMillis DESC")
+  fun observeActivePositions(isPaper: Boolean): Flow<List<PositionEntity>>
+
+  @Query("SELECT * FROM positions WHERE isPaper = :isPaper AND status != 'CLOSED' ORDER BY openedAtMillis DESC")
+  suspend fun getActivePositionsOnce(isPaper: Boolean): List<PositionEntity>
+
+  @Query("SELECT * FROM positions WHERE isPaper = :isPaper AND status = 'CLOSED' ORDER BY closedAtMillis DESC LIMIT 50")
+  fun observeClosedPositions(isPaper: Boolean): Flow<List<PositionEntity>>
+
+  @Query("SELECT * FROM positions WHERE isPaper = :isPaper AND status = 'CLOSED' ORDER BY closedAtMillis DESC LIMIT 500")
+  suspend fun getClosedPositionsOnce(isPaper: Boolean): List<PositionEntity>
+
+  @Query("SELECT * FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED' LIMIT 1")
+  suspend fun findActiveByContract(ca: String, isPaper: Boolean): PositionEntity?
+
+  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")
+  suspend fun countActiveByContract(ca: String, isPaper: Boolean): Int
+
+  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper")
+  suspend fun countAllByContract(ca: String, isPaper: Boolean): Int
+
+  @Query("SELECT * FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper ORDER BY openedAtMillis DESC, id DESC LIMIT 1")
+  suspend fun getLatestByContract(ca: String, isPaper: Boolean): PositionEntity?
+
+  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND UPPER(COALESCE(closeReason, '')) IN ('SL', 'STOP_LOSS', 'MAX_DRAWDOWN', 'LIQUIDITY_COLLAPSE')")
+  suspend fun countTerminalExitByContract(ca: String, isPaper: Boolean): Int
+
+  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND closeReason = 'SL'")
+  suspend fun countStopLossByContract(ca: String, isPaper: Boolean): Int
+
+  @Query("SELECT COALESCE(SUM(principalSol), 0) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")
+  suspend fun sumActiveExposureByContract(ca: String, isPaper: Boolean): Double
+
+  @Query("SELECT * FROM positions WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): PositionEntity?
+
+  @Query("UPDATE positions SET status = 'PENDING_SELL' WHERE id = :id AND status = 'OPEN'")
+  suspend fun claimForSell(id: Long): Int
+
+  @Query("UPDATE positions SET status = 'OPEN' WHERE id = :id AND status = 'PENDING_SELL'")
+  suspend fun releaseSellClaim(id: Long): Int
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(position: PositionEntity): Long
+
+  @Update
+  suspend fun update(position: PositionEntity)
+}
+
+@Dao
+interface PortfolioSnapshotDao {
+  @Query("SELECT * FROM portfolio_snapshots WHERE isPaper = :isPaper ORDER BY timestampMillis ASC")
+  fun observeSnapshots(isPaper: Boolean): Flow<List<PortfolioSnapshotEntity>>
+
+  @Query("SELECT COUNT(*) FROM portfolio_snapshots WHERE isPaper = :isPaper")
+  suspend fun countForMode(isPaper: Boolean): Int
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(snapshot: PortfolioSnapshotEntity)
+
+  @Query("DELETE FROM portfolio_snapshots WHERE isPaper = :isPaper")
+  suspend fun deleteAllForMode(isPaper: Boolean)
+}
+
+@Dao
+interface AgentLogDao {
+  @Query("SELECT * FROM agent_logs ORDER BY timestampMillis DESC, id DESC LIMIT 50")
+  fun observeLatestLogs(): Flow<List<AgentLogEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(log: AgentLogEntity)
+
+  @Query("DELETE FROM agent_logs WHERE id NOT IN (SELECT id FROM agent_logs ORDER BY timestampMillis DESC, id DESC LIMIT 200)")
+  suspend fun pruneOldLogs()
+
+  @Query("DELETE FROM agent_logs")
+  suspend fun clearAll()
+}
+
+@Dao
+interface WalletBalanceDao {
+  @Query("SELECT * FROM wallet_balances WHERE id = :id LIMIT 1")
+  fun observeWallet(id: String): Flow<WalletBalanceEntity?>
+
+  @Query("SELECT * FROM wallet_balances WHERE id = :id LIMIT 1")
+  suspend fun getWalletOnce(id: String): WalletBalanceEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(wallet: WalletBalanceEntity)
+}
+
+@Dao
+interface TradeExecutionDao {
+  @Query("SELECT * FROM trade_executions ORDER BY timestampMillis DESC, id DESC")
+  fun observeAll(): Flow<List<TradeExecutionEntity>>
+
+  @Query("SELECT * FROM trade_executions WHERE positionId = :positionId ORDER BY timestampMillis ASC, id ASC")
+  fun observeByPosition(positionId: Long): Flow<List<TradeExecutionEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insert(execution: TradeExecutionEntity): Long
+}
+
+
+@Dao
+interface MarketTickDao {
+  @Query("SELECT * FROM market_ticks WHERE mint = :mint ORDER BY timestampMillis DESC LIMIT :limit")
+  suspend fun recent(mint: String, limit: Int): List<MarketTickEntity>
+
+  @Query("SELECT * FROM market_ticks ORDER BY timestampMillis DESC LIMIT :limit")
+  suspend fun recentAll(limit: Int): List<MarketTickEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(tick: MarketTickEntity)
+
+  @Query("DELETE FROM market_ticks WHERE timestampMillis < :cutoffMillis")
+  suspend fun pruneBefore(cutoffMillis: Long)
+}
+
+
+@Dao
+interface TradePredictionDao {
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insert(prediction: TradePredictionEntity)
+
+  @Query("UPDATE prediction_records SET positionId = :positionId WHERE predictionId = :predictionId")
+  suspend fun attachPosition(predictionId: String, positionId: Long)
+
+  @Query("UPDATE prediction_records SET outcomeNetReturnPct = :outcomePct, resolvedAtMillis = :resolvedAtMillis WHERE predictionId = :predictionId")
+  suspend fun resolve(predictionId: String, outcomePct: Double, resolvedAtMillis: Long)
+
+  @Query("SELECT * FROM prediction_records ORDER BY createdAtMillis DESC LIMIT :limit")
+  suspend fun recent(limit: Int): List<TradePredictionEntity>
+}
+
+
+@Dao
+interface TradeLifecycleSnapshotDao {
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(snapshot: TradeLifecycleSnapshotEntity): Long
+
+  @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode AND eventType = :eventType ORDER BY timestampMillis DESC, id DESC LIMIT 1")
+  suspend fun latest(mint: String, mode: String, eventType: String): TradeLifecycleSnapshotEntity?
+
+  @Query("SELECT * FROM trade_lifecycle_snapshots WHERE positionId = :positionId ORDER BY timestampMillis DESC, id DESC LIMIT 1")
+  suspend fun latestForPosition(positionId: Long): TradeLifecycleSnapshotEntity?
+
+  @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode ORDER BY timestampMillis DESC, id DESC LIMIT :limit")
+  suspend fun history(mint: String, mode: String, limit: Int): List<TradeLifecycleSnapshotEntity>
+}
