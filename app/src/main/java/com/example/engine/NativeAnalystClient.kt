@@ -5,7 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -133,6 +135,8 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
   private val marketSnapshots = ConcurrentHashMap<String, CachedMarket>()
   private val securitySnapshots = ConcurrentHashMap<String, Pair<RugCheckData, Long>>()
   private val securityLocks = ConcurrentHashMap<String, Mutex>()
+  // Independent serialized audit lane; never shares Jupiter's request scheduler.
+  private val securityAuditSemaphore = Semaphore(permits = 1)
   private val SECURITY_CACHE_TTL_MS = 10 * 60_000L
 
   /** Returns a recent Jupiter snapshot without consuming an API request slot. */
@@ -249,10 +253,12 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
       securitySnapshots[mint]?.let { (data, fetchedAt) ->
         if (checkedAt - fetchedAt in 0..SECURITY_CACHE_TTL_MS) return@withLock data
       }
-      val primary = runCatching { fetchRugCheck(mint) }.getOrNull()
-      val result = primary ?: runCatching { fetchGoPlusPublic(mint) }.getOrNull()
-      if (result != null) securitySnapshots[mint] = result to System.currentTimeMillis()
-      result
+      securityAuditSemaphore.withPermit {
+        val primary = runCatching { fetchRugCheck(mint) }.getOrNull()
+        val result = primary ?: runCatching { fetchGoPlusPublic(mint) }.getOrNull()
+        if (result != null) securitySnapshots[mint] = result to System.currentTimeMillis()
+        result
+      }
     }
   }
 
