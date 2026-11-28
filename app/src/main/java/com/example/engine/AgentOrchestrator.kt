@@ -389,9 +389,16 @@ class AgentOrchestrator(
           "MARKET SNAPSHOT REUSED • ${candidate.symbol} • age within 15s; Jupiter request skipped",
           candidate.contractAddress)
       }
+      val rugCheck = rugDeferred.await()
+      val security = rugCheck ?: market.securityFallback
+      if (rugCheck == null && security != null) {
+        repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+          "RUGCHECK UNAVAILABLE • Jupiter audit fallback used • partial fields remain UNKNOWN",
+          candidate.contractAddress)
+      }
       evaluateAnalystCandidate(
-        candidate, config, rugDeferred.await(), market,
-        refreshVerificationSnapshot = !reuseVerification,
+        candidate, config, security, market,
+        refreshVerificationSnapshot = !reuseVerification && security?.source == "RugCheck",
         recordMarketTick = cachedMarket == null
       )
       return
@@ -457,9 +464,16 @@ class AgentOrchestrator(
           "VERIFICATION SNAPSHOT EXPIRED • ${candidate.symbol} • refreshing RugCheck before re-entry",
           candidate.contractAddress)
       }
+      val rugCheck = pending.rugCheck.await()
+      val security = rugCheck ?: market.securityFallback
+      if (rugCheck == null && security != null) {
+        repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+          "RUGCHECK UNAVAILABLE • Jupiter audit fallback used • partial fields remain UNKNOWN",
+          candidate.contractAddress)
+      }
       evaluateAnalystCandidate(
-        candidate, config, pending.rugCheck.await(), market,
-        refreshVerificationSnapshot = !pending.reuseVerificationSnapshot
+        candidate, config, security, market,
+        refreshVerificationSnapshot = !pending.reuseVerificationSnapshot && security?.source == "RugCheck"
       )
       repository.addLog(AgentType.ANALYST, LogLevel.PASS,
         "JUPITER INDEXED • ${candidate.symbol} • pending resolved after ${pending.retryCount + 1} checks",
@@ -548,7 +562,8 @@ class AgentOrchestrator(
     val symbol = jupiter.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
     val liquidity = jupiter.liquidityUsd
     val marketCap = jupiter.marketCapUsd
-    if (rug == null) reasons += "RugCheck report unavailable"
+    if (rug == null) reasons += "RugCheck and Jupiter security audit unavailable"
+    else if (rug.source == "Jupiter") reasons += "Jupiter security fallback • RugCheck unavailable"
 
     var decision = AnalystDecision.PENDING
     if (rug != null) {
@@ -570,11 +585,11 @@ class AgentOrchestrator(
       else if (rug.top10HoldersPct > config.maxTop10HoldersPct) reasons += "Top 10 holders ${formatPct(rug.top10HoldersPct)}% > ${formatPct(config.maxTop10HoldersPct)}%"
       if (rug.devHoldingPct == null) reasons += "Creator holding data unavailable"
       else if (rug.devHoldingPct > config.maxDevHoldingPct) reasons += "Dev holding ${formatPct(rug.devHoldingPct)}% > ${formatPct(config.maxDevHoldingPct)}%"
-      if (rug.insiderPct == null) reasons += "Insider cluster data unavailable"
+      if (rug.insiderPct == null) reasons += if (rug.source == "Jupiter") "Insider cluster data unavailable from Jupiter • manual review required" else "Insider cluster data unavailable"
       else if (rug.insiderPct > config.maxInsiderBundlePct) reasons += "Insider holding ${formatPct(rug.insiderPct)}% > ${formatPct(config.maxInsiderBundlePct)}%"
       if (rug.riskLevel.equals("Danger", true)) reasons += "RugCheck risk level: Danger"
       if (rug.riskLevel.equals("Warn", true)) reasons += "RugCheck risk level: Warn — manual review required"
-      if (rug.riskLevel.equals("Unknown", true)) reasons += "RugCheck risk classification unavailable"
+      if (rug.riskLevel.equals("Unknown", true) || rug.riskLevel.equals("Partial", true)) reasons += "${rug.source} security audit is partial • missing fields remain UNKNOWN"
       if (config.targetPool != TargetPool.ALL) {
         val resolvedPool = jupiter.pool
         val poolKnown = resolvedPool.isNotBlank() && !resolvedPool.equals("unknown", true)
@@ -616,7 +631,7 @@ class AgentOrchestrator(
       decision = decision, riskLevel = riskLevel, riskScore = rug?.riskScore,
       top10HoldersPct = rug?.top10HoldersPct, devHoldingPct = rug?.devHoldingPct,
       insiderPct = rug?.insiderPct, liquidityUsd = liquidity, marketCapUsd = marketCap,
-      reasons = reasons.ifEmpty { listOf("RugCheck Good • configured security and market checks passed") },
+      reasons = reasons.ifEmpty { listOf("${rug?.source ?: "Security"} audit • configured security and market checks passed") },
       tokenName = jupiter.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
       imageUrl = jupiter.imageUrl,
       predictionId = null,
@@ -640,7 +655,7 @@ class AgentOrchestrator(
           _analystAudits.value = listOf(quantAudit) + _analystAudits.value.filterNot { it.mint == quantAudit.mint }
         }
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-          "LOLOS ${quantAudit.symbol} • RugCheck ${quantAudit.riskLevel} • Top10 ${formatPct(quantAudit.top10HoldersPct ?: 0.0)}% • Liq ${formatCompact(liquidity)} • MC ${formatCompact(marketCap)} • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}% • confidence ${String.format(Locale.US, "%.1f", (quantAudit.quantConfidence ?: 0.0) * 100)}%",
+          "LOLOS ${quantAudit.symbol} • ${rug?.source ?: "Security"} ${quantAudit.riskLevel} • Top10 ${formatPct(quantAudit.top10HoldersPct ?: 0.0)}% • Liq ${formatCompact(liquidity)} • MC ${formatCompact(marketCap)} • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}% • confidence ${String.format(Locale.US, "%.1f", (quantAudit.quantConfidence ?: 0.0) * 100)}%",
           quantAudit.mint)
         // Initial-entry QUANT is observational/calibrative only: no EV/Kelly gate.
         triggerSniper(quantAudit, quantAudit.pool, config)
@@ -650,7 +665,7 @@ class AgentOrchestrator(
       AnalystDecision.PENDING -> {
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
           "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
-        val warnAutoEntry = rug?.riskLevel.equals("Warn", true) &&
+        val warnAutoEntry = rug?.source == "RugCheck" && rug.riskLevel.equals("Warn", true) &&
           liquidity > 0.0 &&
           marketCap > 0.0 &&
           !reasons.any { it.contains("active", true) || it.contains(" > ") ||
