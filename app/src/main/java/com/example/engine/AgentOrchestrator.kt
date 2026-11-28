@@ -467,9 +467,7 @@ class AgentOrchestrator(
       }
       pendingJupiterCandidates[mint] = pending
     }
-    repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "PENDING JUPITER INDEX • retry ${pending.retryCount} queued behind new migrations",
-      mint)
+    // Pending Jupiter indexing stays internal; keep Logs focused on actionable events.
     synchronized(analystAuditsLock) {
       val existing = _analystAudits.value.firstOrNull { it.mint == mint }
       val waiting = AnalystAuditRecord(
@@ -1526,18 +1524,7 @@ class AgentOrchestrator(
         buyCount = market.buys5m,
         sellCount = market.sells5m
       ))
-      val history = repository.getMarketTicks(position.contractAddress)
-      val features = MarketIntelligenceEngine.analyze(history.map {
-        MarketTick(
-          timestampMillis = it.timestampMillis,
-          price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
-          liquidityUsd = it.liquidityUsd,
-          buyVolumeUsd = it.buyVolumeUsd,
-          sellVolumeUsd = it.sellVolumeUsd,
-          buyCount = it.buyCount,
-          sellCount = it.sellCount
-        )
-      })
+      // Price/PnL refresh must not wait for an unused second feature-analysis pass.
       // Do not emit a log on every 1.05s polling cycle. Logs are reserved for
       // state transitions, warnings and execution decisions to keep forensic traces useful.
       evaluateRiskOnMarketUpdate(position, market.marketCapUsd, market.liquidityUsd, config)
