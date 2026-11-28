@@ -84,7 +84,7 @@ class AgentOrchestrator(
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 1_050L
-    private const val PENDING_MARKET_TTL_MS = 15 * 60_000L
+    private const val PENDING_MARKET_TTL_MS = 15_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
     private const val JUPITER_RETRY_INTERVAL_MS = 2_000L
     private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
@@ -101,7 +101,10 @@ class AgentOrchestrator(
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
   // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
   private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
-  private val nativeAnalyst = NativeAnalystClient { walletStore.jupiterApiKey() }
+  private val nativeAnalyst = NativeAnalystClient(
+    jupiterApiKeyProvider = { walletStore.jupiterApiKey() },
+    rugCheckApiKeyProvider = { walletStore.rugCheckApiKey() }
+  )
   private val jupiterRisk = JupiterRiskClient { walletStore.jupiterApiKey() }
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
@@ -403,6 +406,10 @@ class AgentOrchestrator(
       )
       return
     }
+    if (System.currentTimeMillis() - candidate.firstSeenAtMs >= PENDING_MARKET_TTL_MS) {
+      skipUnindexedJupiterCandidate(candidate, rugDeferred)
+      return
+    }
     enqueuePendingJupiter(PendingJupiterCandidate(
       candidate = candidate,
       rugCheck = rugDeferred,
@@ -421,27 +428,7 @@ class AgentOrchestrator(
     val candidate = pending.candidate
     val ageMs = System.currentTimeMillis() - pending.firstSeenAtMs
     if (ageMs >= PENDING_MARKET_TTL_MS) {
-      val rug = runCatching { pending.rugCheck.await() }.getOrNull()
-      val skipped = AnalystAuditRecord(
-        mint = candidate.contractAddress,
-        symbol = rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol,
-        pool = candidate.pool,
-        decision = AnalystDecision.SKIPPED,
-        riskLevel = rug?.riskLevel ?: "Unavailable",
-        riskScore = rug?.riskScore,
-        top10HoldersPct = rug?.top10HoldersPct,
-        devHoldingPct = rug?.devHoldingPct,
-        insiderPct = rug?.insiderPct,
-        liquidityUsd = null,
-        marketCapUsd = null,
-        reasons = listOf("Jupiter market data not indexed within 15 minutes"),
-        tokenName = rug?.name?.takeIf { it.isNotBlank() }
-      )
-      synchronized(analystAuditsLock) {
-        _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
-      }
-      repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-        "SKIP ${candidate.symbol} • Jupiter indexing timeout after 15 minutes", candidate.contractAddress)
+      skipUnindexedJupiterCandidate(candidate, pending.rugCheck)
       return
     }
 
@@ -485,6 +472,38 @@ class AgentOrchestrator(
     // Use the next globally available Jupiter slot; don't add a separate per-token backoff.
     pending.nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
     enqueuePendingJupiter(pending)
+  }
+
+  private suspend fun skipUnindexedJupiterCandidate(
+    candidate: NewPairSignal,
+    rugCheck: Deferred<RugCheckData?>
+  ) {
+    val rug = withTimeoutOrNull(150L) { runCatching { rugCheck.await() }.getOrNull() }
+    if (rug == null) rugCheck.cancel()
+    val skipped = AnalystAuditRecord(
+      mint = candidate.contractAddress,
+      symbol = rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol,
+      pool = candidate.pool,
+      decision = AnalystDecision.SKIPPED,
+      riskLevel = rug?.riskLevel ?: "Unavailable",
+      riskScore = rug?.riskScore,
+      top10HoldersPct = rug?.top10HoldersPct,
+      devHoldingPct = rug?.devHoldingPct,
+      insiderPct = rug?.insiderPct,
+      liquidityUsd = null,
+      marketCapUsd = null,
+      reasons = listOf("Jupiter market data not indexed within 15 seconds"),
+      tokenName = rug?.name?.takeIf { it.isNotBlank() }
+    )
+    synchronized(analystAuditsLock) {
+      _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
+    }
+    repository.addLog(
+      AgentType.ANALYST,
+      LogLevel.WARN,
+      "SKIP ${candidate.symbol} • Jupiter indexing timeout after 15 seconds",
+      candidate.contractAddress
+    )
   }
 
   private suspend fun enqueuePendingJupiter(pending: PendingJupiterCandidate) {

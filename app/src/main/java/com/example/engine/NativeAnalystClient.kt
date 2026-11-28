@@ -126,7 +126,10 @@ private class JupiterPriorityScheduler(private val minIntervalMs: Long = 1_050L)
 }
 
 /** Native market/security data client. Missing fields remain unknown; they are never treated as safe. */
-class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { null }) {
+class NativeAnalystClient(
+  private val jupiterApiKeyProvider: () -> String? = { null },
+  private val rugCheckApiKeyProvider: () -> String? = { null }
+) {
   private data class CachedMarket(val data: JupiterMarketData, val fetchedAtMs: Long)
 
   // All Analyst discovery, pending-index retries and re-entry refreshes share one
@@ -160,10 +163,13 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
     .build()
 
   suspend fun fetchRugCheck(mint: String): RugCheckData? = withContext(Dispatchers.IO) {
-    val request = Request.Builder()
+    val requestBuilder = Request.Builder()
       .url("https://api.rugcheck.xyz/v1/tokens/$mint/report")
       .header("Accept", "application/json")
-      .build()
+    rugCheckApiKeyProvider()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+      requestBuilder.header("X-API-KEY", it)
+    }
+    val request = requestBuilder.build()
     runCatching {
       securityHttp.newCall(request).execute().use { response ->
         if (!response.isSuccessful) return@use null

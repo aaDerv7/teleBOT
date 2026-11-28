@@ -110,6 +110,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
   val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
   val configState by viewModel.configState.collectAsStateWithLifecycle()
   val jupiterApiKeySaved by viewModel.jupiterApiKeySaved.collectAsStateWithLifecycle()
+  val rugCheckApiKeySaved by viewModel.rugCheckApiKeySaved.collectAsStateWithLifecycle()
   val walletState by viewModel.walletUiState.collectAsStateWithLifecycle()
   val liveActivePositions by viewModel.liveActivePositionsState.collectAsStateWithLifecycle()
   val logsState by viewModel.logsState.collectAsStateWithLifecycle()
@@ -261,6 +262,8 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             onShowFeedback = showFeedback,
             jupiterApiKeySaved = jupiterApiKeySaved,
             onSaveJupiterApiKey = viewModel::saveJupiterApiKey,
+            rugCheckApiKeySaved = rugCheckApiKeySaved,
+            onSaveRugCheckApiKey = viewModel::saveRugCheckApiKey,
           )
         }
         composable<AppRoute.Positions> {

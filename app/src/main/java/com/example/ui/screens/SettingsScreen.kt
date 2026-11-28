@@ -72,6 +72,8 @@ fun SettingsScreen(
   onShowFeedback: (String) -> Unit,
   jupiterApiKeySaved: Boolean,
   onSaveJupiterApiKey: (String) -> Unit,
+  rugCheckApiKeySaved: Boolean,
+  onSaveRugCheckApiKey: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
   // Local form states synchronized when DataStore updates
@@ -117,6 +119,7 @@ fun SettingsScreen(
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
   var jupiterApiKeyInput by remember { mutableStateOf("") }
+  var rugCheckApiKeyInput by remember { mutableStateOf("") }
 
   LaunchedEffect(config) {
     fullAutoMode = config.fullAutoModeEnabled
@@ -503,6 +506,47 @@ fun SettingsScreen(
               style = MaterialTheme.typography.labelLarge
             )
           }
+        }
+      }
+
+      item {
+        AgentConfigSection(title = "RUGCHECK API • SECURITY AUDIT", accentColor = AnalystTint) {
+          Text(
+            text = if (rugCheckApiKeySaved) "Free-plan API key saved securely on this device" else "No RugCheck API key saved • public access remains available",
+            color = if (rugCheckApiKeySaved) ProfitGreen else TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
+          OutlinedTextField(
+            value = rugCheckApiKeyInput,
+            onValueChange = { rugCheckApiKeyInput = it },
+            label = { Text("RugCheck API Key (Free)") },
+            placeholder = { Text(if (rugCheckApiKeySaved) "Enter a new key to replace saved key" else "Paste RugCheck API key") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
+            colors = terminalTextFieldColors(),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+          )
+          Button(
+            onClick = {
+              val key = rugCheckApiKeyInput.trim()
+              if (key.isNotBlank()) {
+                onSaveRugCheckApiKey(key)
+                rugCheckApiKeyInput = ""
+                onShowFeedback("RugCheck Free API key saved securely")
+              }
+            },
+            enabled = rugCheckApiKeyInput.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
+          ) { Text("Save RugCheck API Key") }
+          Text(
+            text = "Stored encrypted with Android Keystore and sent in the X-API-KEY header. Free plan remains cached and keeps its Free-plan rate limit.",
+            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
         }
       }
 
