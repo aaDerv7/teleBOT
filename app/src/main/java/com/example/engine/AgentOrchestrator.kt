@@ -375,7 +375,7 @@ class AgentOrchestrator(
           "Analyzing ${candidate.symbol} • RugCheck + Jupiter market check", candidate.contractAddress)
       }
       scope.async {
-        runCatching { nativeAnalyst.fetchSecurityAudit(candidate.contractAddress) }.getOrNull()
+        nativeAnalyst.fetchSecurityAuditWithRetry(candidate.contractAddress)
       }
     }
 
@@ -438,7 +438,7 @@ class AgentOrchestrator(
         (verificationAgeMs == null || verificationAgeMs !in 0..VERIFICATION_SNAPSHOT_TTL_MS)) {
         pending.rugCheck.cancel()
         pending.rugCheck = scope.async {
-          runCatching { nativeAnalyst.fetchRugCheck(candidate.contractAddress) }.getOrNull()
+          nativeAnalyst.fetchSecurityAuditWithRetry(candidate.contractAddress)
         }
         pending.reuseVerificationSnapshot = false
         pending.verificationSnapshotCheckedAtMs = null
