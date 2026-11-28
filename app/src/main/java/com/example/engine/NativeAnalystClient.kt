@@ -4,6 +4,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -130,6 +132,9 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
   // serialized keyless lane, paced at a minimum 2.050 seconds between requests.
   private val publicJupiterScheduler = JupiterPriorityScheduler(2_050L)
   private val marketSnapshots = ConcurrentHashMap<String, CachedMarket>()
+  private val securitySnapshots = ConcurrentHashMap<String, Pair<RugCheckData, Long>>()
+  private val securityLocks = ConcurrentHashMap<String, Mutex>()
+  private val SECURITY_CACHE_TTL_MS = 10 * 60_000L
 
   /** Returns a recent Jupiter snapshot without consuming an API request slot. */
   fun cachedJupiterMarket(mint: String, maxAgeMs: Long): JupiterMarketData? {
@@ -138,10 +143,17 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
     return cached.data.takeIf { ageMs in 0..maxAgeMs }
   }
 
+  // Market traffic and security audits must not share an OkHttp dispatcher/pool.
   private val http = OkHttpClient.Builder()
     .connectTimeout(7, TimeUnit.SECONDS)
     .readTimeout(9, TimeUnit.SECONDS)
     .callTimeout(10, TimeUnit.SECONDS)
+    .build()
+
+  private val securityHttp = OkHttpClient.Builder()
+    .connectTimeout(3, TimeUnit.SECONDS)
+    .readTimeout(4, TimeUnit.SECONDS)
+    .callTimeout(5, TimeUnit.SECONDS)
     .build()
 
   suspend fun fetchRugCheck(mint: String): RugCheckData? = withContext(Dispatchers.IO) {
@@ -150,7 +162,7 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
       .header("Accept", "application/json")
       .build()
     runCatching {
-      http.newCall(request).execute().use { response ->
+      securityHttp.newCall(request).execute().use { response ->
         if (!response.isSuccessful) return@use null
         val root = JSONObject(response.body?.string().orEmpty())
         val token = root.optJSONObject("token") ?: JSONObject()
@@ -217,6 +229,93 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
           devHoldingPct = devPct,
           insiderPct = insiderPct,
           risks = risks
+        )
+      }
+    }.getOrNull()
+  }
+
+  /**
+   * RugCheck primary with GoPlus public/keyless fallback. Audits are cached per mint
+   * and serialized per mint so concurrent Analyst paths never duplicate provider calls.
+   * Any provider failure remains UNKNOWN; it is never interpreted as a clean audit.
+   */
+  suspend fun fetchSecurityAudit(mint: String): RugCheckData? {
+    val now = System.currentTimeMillis()
+    securitySnapshots[mint]?.let { (data, fetchedAt) ->
+      if (now - fetchedAt in 0..SECURITY_CACHE_TTL_MS) return data
+    }
+    val lock = securityLocks.getOrPut(mint) { Mutex() }
+    return lock.withLock {
+      val checkedAt = System.currentTimeMillis()
+      securitySnapshots[mint]?.let { (data, fetchedAt) ->
+        if (checkedAt - fetchedAt in 0..SECURITY_CACHE_TTL_MS) return@withLock data
+      }
+      val primary = runCatching { fetchRugCheck(mint) }.getOrNull()
+      val result = primary ?: runCatching { fetchGoPlusPublic(mint) }.getOrNull()
+      if (result != null) securitySnapshots[mint] = result to System.currentTimeMillis()
+      result
+    }
+  }
+
+  private suspend fun fetchGoPlusPublic(mint: String): RugCheckData? = withContext(Dispatchers.IO) {
+    val request = Request.Builder()
+      .url("https://api.gopluslabs.io/api/v1/solana/token_security?contract_addresses=$mint")
+      .header("Accept", "application/json")
+      .build()
+    runCatching {
+      securityHttp.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) return@use null
+        val envelope = JSONObject(response.body?.string().orEmpty())
+        if (envelope.optString("code") != "1") return@use null
+        val result = envelope.optJSONObject("result") ?: return@use null
+        val token = result.optJSONObject(mint) ?: result.optJSONObject(mint.lowercase(Locale.US))
+          ?: if (result.length() == 1) result.optJSONObject(result.keys().next()) else null
+          ?: return@use null
+
+        fun status(name: String): String? {
+          val item = token.optJSONObject(name) ?: return null
+          return item.optString("status").takeIf { it == "0" || it == "1" }
+        }
+        fun enabled(name: String): Boolean? = status(name)?.let { it == "1" }
+
+        val mintable = enabled("mintable")
+        val freezable = enabled("freezable")
+        val closable = enabled("closable")
+        val balanceMutable = enabled("balance_mutable_authority")
+        val metadataMutable = enabled("metadata_mutable")
+        val defaultState = token.optString("default_account_state").takeIf { it.isNotBlank() }
+        val holders = token.optJSONArray("holders")
+        val topTen = holders?.let { array ->
+          if (array.length() == 0) null else (0 until minOf(10, array.length())).sumOf { i ->
+            val pct = array.optJSONObject(i)?.optString("percent")?.toDoubleOrNull()
+            pct?.coerceAtLeast(0.0) ?: 0.0
+          } * 100.0
+        }
+        val recognized = listOf(mintable, freezable, closable, balanceMutable, metadataMutable)
+          .any { it != null } || defaultState != null || topTen != null
+        if (!recognized) return@use null
+
+        val risks = buildList {
+          if (mintable == true) add("GoPlus: mint authority/function active")
+          if (freezable == true) add("GoPlus: freeze authority/function active")
+          if (closable == true) add("GoPlus: token close function active")
+          if (balanceMutable == true) add("GoPlus: holder balance may be mutable")
+          if (metadataMutable == true) add("GoPlus: metadata is mutable")
+          if (defaultState == "2") add("GoPlus: default account state is frozen")
+        }
+        val metadata = token.optJSONObject("metadata")
+        RugCheckData(
+          name = metadata?.optString("name").orEmpty(),
+          symbol = metadata?.optString("symbol").orEmpty(),
+          riskLevel = if (risks.isNotEmpty()) "Danger" else "Partial",
+          riskScore = null,
+          mintDisabled = mintable?.not(),
+          freezeDisabled = freezable?.not(),
+          top10HoldersPct = topTen,
+          devHoldingPct = token.optString("owner_percent").toDoubleOrNull()?.times(100.0),
+          insiderPct = null,
+          risks = risks,
+          source = "GoPlus"
         )
       }
     }.getOrNull()
