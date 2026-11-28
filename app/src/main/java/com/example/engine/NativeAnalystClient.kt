@@ -55,7 +55,8 @@ data class RugCheckData(
   val top10HoldersPct: Double?,
   val devHoldingPct: Double?,
   val insiderPct: Double?,
-  val risks: List<String>
+  val risks: List<String>,
+  val source: String = "RugCheck"
 )
 
 data class JupiterMarketData(
@@ -65,7 +66,8 @@ data class JupiterMarketData(
   val liquidityUsd: Double,
   val marketCapUsd: Double,
   val priceUsd: Double?,
-  val pool: String
+  val pool: String,
+  val securityFallback: RugCheckData? = null
 )
 
 enum class JupiterRequestPriority(val rank: Int) {
@@ -253,6 +255,40 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
           val liquidity = data.optDouble("liquidity", 0.0).coerceAtLeast(0.0)
           val marketCap = data.optDouble("mcap", Double.NaN)
           if (liquidity <= 0.0 || !marketCap.isFinite() || marketCap <= 0.0) return@use null
+          val audit = data.optJSONObject("audit")
+          val mintDisabled = audit?.takeIf { it.has("mintAuthorityDisabled") && !it.isNull("mintAuthorityDisabled") }
+            ?.optBoolean("mintAuthorityDisabled")
+          val freezeDisabled = audit?.takeIf { it.has("freezeAuthorityDisabled") && !it.isNull("freezeAuthorityDisabled") }
+            ?.optBoolean("freezeAuthorityDisabled")
+          val topHoldersPct = audit?.optDouble("topHoldersPercentage", Double.NaN)
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+          val devHoldingPct = audit?.optDouble("devBalancePercentage", Double.NaN)
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+          val isSus = audit?.optBoolean("isSus", false) == true
+          val hasJupiterAudit = audit != null && (
+            isSus || mintDisabled != null || freezeDisabled != null ||
+              topHoldersPct != null || devHoldingPct != null
+          )
+          val securityFallback = if (hasJupiterAudit) {
+            val auditRisks = buildList {
+              if (isSus) add("Jupiter flagged token as suspicious")
+              if (mintDisabled == false) add("Mint authority active")
+              if (freezeDisabled == false) add("Freeze authority active")
+            }
+            RugCheckData(
+              name = data.optString("name"),
+              symbol = data.optString("symbol"),
+              riskLevel = if (auditRisks.isNotEmpty()) "Danger" else "Partial",
+              riskScore = null,
+              mintDisabled = mintDisabled,
+              freezeDisabled = freezeDisabled,
+              top10HoldersPct = topHoldersPct,
+              devHoldingPct = devHoldingPct,
+              insiderPct = null,
+              risks = auditRisks,
+              source = "Jupiter"
+            )
+          } else null
           JupiterMarketData(
             symbol = data.optString("symbol"),
             tokenName = data.optString("name").takeIf { it.isNotBlank() },
@@ -260,7 +296,8 @@ class NativeAnalystClient(private val jupiterApiKeyProvider: () -> String? = { n
             liquidityUsd = liquidity,
             marketCapUsd = marketCap,
             priceUsd = data.optDouble("usdPrice", Double.NaN).takeIf { it.isFinite() },
-            pool = fallbackPool.ifBlank { "Unknown" }
+            pool = fallbackPool.ifBlank { "Unknown" },
+            securityFallback = securityFallback
           )
         }
       }.getOrNull()
