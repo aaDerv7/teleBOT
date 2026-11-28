@@ -162,11 +162,13 @@ class NativeAnalystClient(
     .callTimeout(5, TimeUnit.SECONDS)
     .build()
 
-  suspend fun fetchRugCheck(mint: String): RugCheckData? = withContext(Dispatchers.IO) {
+  private val lastRugCheckKeyRequestAtMs = AtomicLong(0L)
+
+  private suspend fun fetchRugCheckRequest(mint: String, apiKey: String?): RugCheckData? = withContext(Dispatchers.IO) {
     val requestBuilder = Request.Builder()
       .url("https://api.rugcheck.xyz/v1/tokens/$mint/report")
       .header("Accept", "application/json")
-    rugCheckApiKeyProvider()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+    apiKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
       requestBuilder.header("X-API-KEY", it)
     }
     val request = requestBuilder.build()
@@ -227,7 +229,7 @@ class NativeAnalystClient(
             else -> "Unknown"
           }
         }
-        RugCheckData(
+        val parsed = RugCheckData(
           name = meta.optString("name"),
           symbol = meta.optString("symbol"),
           riskLevel = riskLevelRaw,
@@ -239,14 +241,42 @@ class NativeAnalystClient(
           insiderPct = insiderPct,
           risks = risks
         )
+        val hasUsableAuditData = meta.optString("name").isNotBlank() ||
+          meta.optString("symbol").isNotBlank() ||
+          normalized.isFinite() ||
+          mintDisabled != null ||
+          freezeDisabled != null ||
+          topTen != null ||
+          devPct != null ||
+          insiderPct != null ||
+          risks.isNotEmpty()
+        if (hasUsableAuditData) parsed else null
       }
     }.getOrNull()
   }
 
   /**
-   * RugCheck primary with GoPlus public/keyless fallback. Audits are cached per mint
-   * and serialized per mint so concurrent Analyst paths never duplicate provider calls.
-   * Any provider failure remains UNKNOWN; it is never interpreted as a clean audit.
+   * RugCheck API-key primary with keyless fallback.
+   * Keyed requests are paced at >= 1 second; one keyless fallback is attempted
+   * only when the keyed request fails or returns no usable audit data.
+   * Missing individual fields remain UNKNOWN and never become PASS.
+   */
+  suspend fun fetchRugCheck(mint: String): RugCheckData? {
+    val apiKey = rugCheckApiKeyProvider()?.trim()?.takeIf { it.isNotEmpty() }
+    if (apiKey != null) {
+      val now = System.currentTimeMillis()
+      val waitMs = (1_000L - (now - lastRugCheckKeyRequestAtMs.get())).coerceAtLeast(0L)
+      if (waitMs > 0L) delay(waitMs)
+      lastRugCheckKeyRequestAtMs.set(System.currentTimeMillis())
+      val keyedResult = runCatching { fetchRugCheckRequest(mint, apiKey) }.getOrNull()
+      if (keyedResult != null) return keyedResult
+    }
+    return runCatching { fetchRugCheckRequest(mint, null) }.getOrNull()
+  }
+
+  /**
+   * Audits are cached per mint and serialized so concurrent Analyst paths
+   * cannot duplicate provider calls. RugCheck is the only security provider.
    */
   suspend fun fetchSecurityAudit(mint: String): RugCheckData? {
     val now = System.currentTimeMillis()
@@ -260,96 +290,11 @@ class NativeAnalystClient(
         if (checkedAt - fetchedAt in 0..SECURITY_CACHE_TTL_MS) return@withLock data
       }
       securityAuditSemaphore.withPermit {
-        val primary = runCatching { fetchRugCheck(mint) }.getOrNull()
-        val result = primary ?: runCatching { fetchGoPlusPublic(mint) }.getOrNull()
+        val result = runCatching { fetchRugCheck(mint) }.getOrNull()
         if (result != null) securitySnapshots[mint] = result to System.currentTimeMillis()
         result
       }
     }
-  }
-
-  private suspend fun fetchGoPlusPublic(mint: String): RugCheckData? = withContext(Dispatchers.IO) {
-    val request = Request.Builder()
-      .url("https://api.gopluslabs.io/api/v1/solana/token_security?contract_addresses=$mint")
-      .header("Accept", "application/json")
-      .build()
-    runCatching {
-      securityHttp.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) return@use null
-        val envelope = JSONObject(response.body?.string().orEmpty())
-        if (envelope.optString("code") != "1") return@use null
-        val result = envelope.optJSONObject("result") ?: return@use null
-        val token = result.optJSONObject(mint) ?: result.optJSONObject(mint.lowercase(Locale.US))
-          ?: if (result.length() == 1) result.optJSONObject(result.keys().next()) else null
-          ?: return@use null
-
-        fun status(name: String): String? {
-          val item = token.optJSONObject(name) ?: return null
-          return item.optString("status").takeIf { it == "0" || it == "1" }
-        }
-        fun enabled(name: String): Boolean? = status(name)?.let { it == "1" }
-
-        val mintable = enabled("mintable")
-        val freezable = enabled("freezable")
-        val closable = enabled("closable")
-        val balanceMutable = enabled("balance_mutable_authority")
-        val metadataMutable = enabled("metadata_mutable")
-        val defaultState = token.optString("default_account_state").takeIf { it.isNotBlank() }
-        // GoPlus documents holder/creator percentages as fractions: 1.0 = 100%.
-        // Treat malformed or out-of-range values as UNKNOWN instead of silently counting them as zero.
-        fun fractionPercent(raw: Any?): Double? {
-          val value = when (raw) {
-            is Number -> raw.toDouble()
-            is String -> raw.trim().toDoubleOrNull()
-            else -> null
-          } ?: return null
-          return value.takeIf { it.isFinite() && it in 0.0..1.0 }?.times(100.0)
-        }
-        val holders = token.optJSONArray("holders")
-        val topTen = holders?.let { array ->
-          if (array.length() == 0) null else {
-            val count = minOf(10, array.length())
-            val percentages = (0 until count).map { i ->
-              val holder = array.optJSONObject(i) ?: return@let null
-              fractionPercent(holder.opt("percent")) ?: return@let null
-            }
-            percentages.sum().takeIf { it.isFinite() && it in 0.0..100.0 }
-          }
-        }
-        // creator_percent is the documented creator holding field. owner_percent is
-        // retained only as a compatibility fallback for responses using the owner alias.
-        val creatorPct = fractionPercent(token.opt("creator_percent"))
-          ?: fractionPercent(token.opt("owner_percent"))
-        val recognized = listOf(mintable, freezable, closable, balanceMutable, metadataMutable)
-          .any { it != null } || defaultState != null || topTen != null || creatorPct != null
-        if (!recognized) return@use null
-
-        val risks = buildList {
-          if (mintable == true) add("GoPlus: mint authority/function active")
-          if (freezable == true) add("GoPlus: freeze authority/function active")
-          if (closable == true) add("GoPlus: token close function active")
-          if (balanceMutable == true) add("GoPlus: holder balance may be mutable")
-          if (metadataMutable == true) add("GoPlus: metadata is mutable")
-          if (defaultState == "2") add("GoPlus: default account state is frozen")
-        }
-        val metadata = token.optJSONObject("metadata")
-        RugCheckData(
-          name = metadata?.optString("name")?.takeIf { it.isNotBlank() }
-            ?: token.optString("token_name").takeIf { it.isNotBlank() }.orEmpty(),
-          symbol = metadata?.optString("symbol")?.takeIf { it.isNotBlank() }
-            ?: token.optString("token_symbol").takeIf { it.isNotBlank() }.orEmpty(),
-          riskLevel = if (risks.isNotEmpty()) "Danger" else "Partial",
-          riskScore = null,
-          mintDisabled = mintable?.not(),
-          freezeDisabled = freezable?.not(),
-          top10HoldersPct = topTen,
-          devHoldingPct = creatorPct,
-          insiderPct = null,
-          risks = risks,
-          source = "GoPlus"
-        )
-      }
-    }.getOrNull()
   }
 
   suspend fun fetchJupiterMarket(

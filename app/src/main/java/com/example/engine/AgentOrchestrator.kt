@@ -394,11 +394,6 @@ class AgentOrchestrator(
       }
       val rugCheck = rugDeferred.await()
       val security = rugCheck
-      if (rugCheck == null && security != null) {
-        repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-          "RUGCHECK UNAVAILABLE • GoPlus fallback used • partial fields remain UNKNOWN",
-          candidate.contractAddress)
-      }
       evaluateAnalystCandidate(
         candidate, config, security, market,
         refreshVerificationSnapshot = !reuseVerification && security?.source == "RugCheck",
@@ -453,11 +448,6 @@ class AgentOrchestrator(
       }
       val rugCheck = pending.rugCheck.await()
       val security = rugCheck
-      if (rugCheck == null && security != null) {
-        repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-          "RUGCHECK UNAVAILABLE • GoPlus fallback used • partial fields remain UNKNOWN",
-          candidate.contractAddress)
-      }
       evaluateAnalystCandidate(
         candidate, config, security, market,
         refreshVerificationSnapshot = !pending.reuseVerificationSnapshot && security?.source == "RugCheck"
@@ -581,7 +571,7 @@ class AgentOrchestrator(
     val symbol = jupiter.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
     val liquidity = jupiter.liquidityUsd
     val marketCap = jupiter.marketCapUsd
-    if (rug == null) reasons += "RugCheck and GoPlus security audit unavailable"
+    if (rug == null) reasons += "RugCheck API-key and keyless audit unavailable"
 
     var decision = AnalystDecision.PENDING
     if (rug != null) {
