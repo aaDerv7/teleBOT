@@ -1477,9 +1477,11 @@ class AgentOrchestrator(
     val watchEntries = reentryRiskWatchlist.entries.filter { it.value.deferred.isActive }
       .sortedBy { it.value.queuedAtMillis }
     if (openByMint.isEmpty() && watchEntries.isEmpty()) return
-    // OPEN positions first; RE-ENTRY watchlist follows in the same serialized batch lane.
+    // One request per RISK cycle: OPEN positions first, then re-entry watches,
+    // with a hard cap of 50 total mints. Excess candidates are omitted this cycle.
     val prioritizedMints = (openByMint.map { it.contractAddress } + watchEntries.map { it.key })
       .distinctBy { it.lowercase() }
+      .take(50)
     val snapshots = jupiterRisk.fetchMarkets(prioritizedMints)
     for ((mint, watch) in watchEntries) {
       val snapshot = snapshots[mint.lowercase()] ?: continue
@@ -1489,8 +1491,7 @@ class AgentOrchestrator(
       ))
     }
     val now = System.currentTimeMillis()
-    val batchCount = (prioritizedMints.size + 49) / 50
-    val maxSnapshotAgeMs = maxOf(5_000L, batchCount * RISK_POLL_INTERVAL_MS + 1_000L)
+    val maxSnapshotAgeMs = 5_000L
     val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(walletBalance, baseConfig)
 
