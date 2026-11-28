@@ -262,16 +262,17 @@ class NativeAnalystClient(
    * Missing individual fields remain UNKNOWN and never become PASS.
    */
   suspend fun fetchRugCheck(mint: String): RugCheckData? {
-    val apiKey = rugCheckApiKeyProvider()?.trim()?.takeIf { it.isNotEmpty() }
-    if (apiKey != null) {
-      val now = System.currentTimeMillis()
-      val waitMs = (1_000L - (now - lastRugCheckKeyRequestAtMs.get())).coerceAtLeast(0L)
-      if (waitMs > 0L) delay(waitMs)
-      lastRugCheckKeyRequestAtMs.set(System.currentTimeMillis())
-      val keyedResult = runCatching { fetchRugCheckRequest(mint, apiKey) }.getOrNull()
-      if (keyedResult != null) return keyedResult
-    }
-    return runCatching { fetchRugCheckRequest(mint, null) }.getOrNull()
+    // Primary: keyless RugCheck. Keep the API-key quota for fallback only.
+    val keylessResult = runCatching { fetchRugCheckRequest(mint, null) }.getOrNull()
+    if (keylessResult != null) return keylessResult
+
+    // Fallback: API key, globally paced to at most 1 request per second.
+    val apiKey = rugCheckApiKeyProvider()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val now = System.currentTimeMillis()
+    val waitMs = (1_000L - (now - lastRugCheckKeyRequestAtMs.get())).coerceAtLeast(0L)
+    if (waitMs > 0L) delay(waitMs)
+    lastRugCheckKeyRequestAtMs.set(System.currentTimeMillis())
+    return runCatching { fetchRugCheckRequest(mint, apiKey) }.getOrNull()
   }
 
   /**
