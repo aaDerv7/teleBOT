@@ -219,16 +219,39 @@ class AgentOrchestrator(
     }
 
     val riskPollJob = scope.launch {
-      // One global cadence for every open position. Slow cycles never overlap;
-      // missed ticks are skipped instead of triggering a burst of catch-up polls.
+      // Fixed-rate monotonic schedule: target starts are anchored to 1,050ms slots.
+      // A slow cycle never overlaps the next one; missed slots are skipped, not queued.
       var nextPollAtMs = System.nanoTime() / 1_000_000L
+      var lastFailureLogAtMs = 0L
       while (isActive) {
         val waitMs = (nextPollAtMs - System.nanoTime() / 1_000_000L).coerceAtLeast(0L)
         if (waitMs > 0L) delay(waitMs)
-        pollOpenPositions()
+
+        try {
+          pollOpenPositions()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+          throw cancelled
+        } catch (error: Exception) {
+          val nowMs = System.nanoTime() / 1_000_000L
+          if (nowMs - lastFailureLogAtMs >= 15_000L) {
+            lastFailureLogAtMs = nowMs
+            runCatching {
+              repository.addLog(
+                AgentType.RISK,
+                LogLevel.WARN,
+                "RISK POLL CYCLE FAILED • ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}"
+              )
+            }
+          }
+        }
+
         val finishedAtMs = System.nanoTime() / 1_000_000L
         nextPollAtMs += RISK_POLL_INTERVAL_MS
-        if (nextPollAtMs < finishedAtMs) nextPollAtMs = finishedAtMs
+        if (nextPollAtMs <= finishedAtMs) {
+          // Skip every elapsed slot and resume on the next fixed-rate boundary.
+          val missedSlots = ((finishedAtMs - nextPollAtMs) / RISK_POLL_INTERVAL_MS) + 1L
+          nextPollAtMs += missedSlots * RISK_POLL_INTERVAL_MS
+        }
       }
     }
 
