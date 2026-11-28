@@ -562,8 +562,7 @@ class AgentOrchestrator(
     val symbol = jupiter.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
     val liquidity = jupiter.liquidityUsd
     val marketCap = jupiter.marketCapUsd
-    if (rug == null) reasons += "RugCheck and Jupiter security audit unavailable"
-    else if (rug.source == "Jupiter") reasons += "Jupiter security fallback • RugCheck unavailable"
+    if (rug == null) reasons += "RugCheck and GoPlus security audit unavailable"
 
     var decision = AnalystDecision.PENDING
     if (rug != null) {
