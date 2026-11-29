@@ -627,9 +627,6 @@ class AgentOrchestrator(
       if (rug.devHoldingPct == null) reasons += "Creator holding data unavailable"
       else if (rug.devHoldingPct > config.maxDevHoldingPct) reasons += "Dev holding ${formatPct(rug.devHoldingPct)}% > ${formatPct(config.maxDevHoldingPct)}%"
       // Insider/bundler detection is explicitly outside this first QuickNode release.
-      if (rug.insiderPct != null && rug.insiderPct > config.maxInsiderBundlePct) {
-        reasons += "Insider holding ${formatPct(rug.insiderPct)}% > ${formatPct(config.maxInsiderBundlePct)}%"
-      }
       if (rug.riskLevel.equals("Danger", true)) reasons += "QuickNode security level: Danger"
       if (rug.riskLevel.equals("Warn", true)) reasons += "QuickNode security warning — manual review required"
       if (rug.riskLevel.equals("Unknown", true) || rug.riskLevel.equals("Partial", true)) reasons += "${rug.source} security audit is partial • missing fields remain UNKNOWN"
