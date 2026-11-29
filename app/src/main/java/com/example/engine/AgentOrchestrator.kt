@@ -40,7 +40,7 @@ import org.json.JSONObject
 
 private data class PendingQuickNodeCandidate(
   val candidate: NewPairSignal,
-  var rugCheck: Deferred<AnalystSecurityData?>,
+  var securityAudit: Deferred<AnalystSecurityData?>,
   val firstSeenAtMs: Long,
   var reuseVerificationSnapshot: Boolean = false,
   var verificationSnapshotCheckedAtMs: Long? = null,
@@ -56,7 +56,7 @@ private data class ReentryRiskWatch(
 )
 
 private data class VerificationSnapshot(
-  val rugCheck: AnalystSecurityData,
+  val securityAudit: AnalystSecurityData,
   val pool: String,
   val checkedAtMs: Long
 )
@@ -99,7 +99,7 @@ class AgentOrchestrator(
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
-  // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
+  // Pending QuickNode pool validation queue is lower priority than every newly migrated pair.
   private val pendingQuickNodeCandidates = LinkedHashMap<String, PendingQuickNodeCandidate>()
   private val quickNodeRpc = QuickNodeRpcClient(
     endpointProvider = { walletStore.quickNodeEndpoint() },
@@ -187,7 +187,7 @@ class AgentOrchestrator(
     }
     pumpPortal.start()
 
-    // One scheduler owns token-discovery Jupiter calls. New migrations always win;
+    // One scheduler owns token-discovery QuickNode RPC calls. New migrations always win;
     // pending tokens consume otherwise-idle request slots without retry bursts.
     val analystDispatcherJob = scope.launch {
       while (isActive) {
@@ -374,7 +374,7 @@ class AgentOrchestrator(
       } else {
         enqueuePendingQuickNode(PendingQuickNodeCandidate(
           candidate = candidate,
-          rugCheck = noAudit,
+          securityAudit = noAudit,
           firstSeenAtMs = candidate.firstSeenAtMs,
           retryCount = 0,
           nextRetryAtMs = System.currentTimeMillis() + QUICKNODE_RETRY_INTERVAL_MS
@@ -385,7 +385,7 @@ class AgentOrchestrator(
 
     val reuseVerification = cachedVerification != null
     val securityDeferred = if (cachedVerification != null) {
-      scope.async { cachedVerification.rugCheck }
+      scope.async { cachedVerification.securityAudit }
     } else {
       scope.async { quickNodeSecurity.auditWithRetry(candidate.contractAddress, market) }
     }
@@ -413,7 +413,7 @@ class AgentOrchestrator(
     val candidate = pending.candidate
     val ageMs = System.currentTimeMillis() - pending.firstSeenAtMs
     if (ageMs >= PENDING_MARKET_TTL_MS) {
-      skipUnresolvedQuickNodeCandidate(candidate, pending.rugCheck)
+      skipUnresolvedQuickNodeCandidate(candidate, pending.securityAudit)
       return
     }
 
@@ -427,7 +427,7 @@ class AgentOrchestrator(
       return
     }
 
-    pending.rugCheck.cancel()
+    pending.securityAudit.cancel()
     pending.rugCheck = scope.async {
       quickNodeSecurity.auditWithRetry(candidate.contractAddress, market)
     }
@@ -452,7 +452,7 @@ class AgentOrchestrator(
     candidate: NewPairSignal,
     rugCheck: Deferred<AnalystSecurityData?>
   ) {
-    val rug = withTimeoutOrNull(150L) { runCatching { rugCheck.await() }.getOrNull() }
+    val rug = withTimeoutOrNull(150L) { runCatching { securityAudit.await() }.getOrNull() }
     if (rug == null) rugCheck.cancel()
     val skipped = AnalystAuditRecord(
       mint = candidate.contractAddress,
@@ -540,7 +540,7 @@ class AgentOrchestrator(
         candidate = candidate,
         config = config,
         rug = rug,
-        jupiter = market,
+        market = market,
         refreshVerificationSnapshot = refreshVerificationSnapshot && rug != null,
         recordMarketTick = recordMarketTick,
         securityAuditTimedOut = rug == null
@@ -560,7 +560,7 @@ class AgentOrchestrator(
     candidate: NewPairSignal,
     config: AgentConfig,
     rug: AnalystSecurityData?,
-    jupiter: QuickNodeMarketData,
+    market: QuickNodeMarketData,
     refreshVerificationSnapshot: Boolean = true,
     recordMarketTick: Boolean = true,
     securityAuditTimedOut: Boolean = false
@@ -568,7 +568,7 @@ class AgentOrchestrator(
     if (recordMarketTick) {
       repository.recordMarketTick(com.example.data.local.MarketTickEntity(
         mint = candidate.contractAddress,
-        priceUsd = jupiter.priceUsd,
+        priceUsd = market.priceUsd,
         marketCapUsd = jupiter.marketCapUsd,
         liquidityUsd = jupiter.liquidityUsd
       ))
