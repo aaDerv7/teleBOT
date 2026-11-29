@@ -50,17 +50,17 @@ jobs:
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew testDebugUnitTest --no-daemon --refresh-dependencies --no-configuration-cache
+            ./gradlew testDebugUnitTest --no-daemon --no-configuration-cache
           else
-            gradle testDebugUnitTest --no-daemon --refresh-dependencies --no-configuration-cache
+            gradle testDebugUnitTest --no-daemon --no-configuration-cache
           fi
 
       - name: Build Debug APK
         run: |
           if [ -f "./gradlew" ]; then
-            ./gradlew assembleDebug --no-daemon --refresh-dependencies --no-configuration-cache
+            ./gradlew assembleDebug --no-daemon --no-configuration-cache
           else
-            gradle assembleDebug --no-daemon --refresh-dependencies --no-configuration-cache
+            gradle assembleDebug --no-daemon --no-configuration-cache
           fi
 
       - name: Publish latest Debug APK to GitHub Releases
