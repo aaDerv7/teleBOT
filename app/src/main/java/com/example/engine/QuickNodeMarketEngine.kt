@@ -36,7 +36,8 @@ data class QuickNodeMarketData(
  * the canonical PumpSwap Pool account. No address guessing or DexScreener fallback.
  */
 class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
-  private val pythPriceCache = ConcurrentHashMap<String, Pair<Double, Long>>()
+  private data class CachedPythPrice(val price: Double, val publishTime: Long, val cachedAtMs: Long)
+  private val pythPriceCache = ConcurrentHashMap<String, CachedPythPrice>()
 
   companion object {
     const val PUMPSWAP_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
@@ -203,8 +204,12 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
   private suspend fun readVerifiedPythUsd(feedIdHex: String): Double? {
     val cacheNow = System.currentTimeMillis()
-    pythPriceCache[feedIdHex]?.let { (price, fetchedAt) ->
-      if (cacheNow - fetchedAt in 0..15_000L) return price
+    pythPriceCache[feedIdHex]?.let { cached ->
+      val nowSeconds = cacheNow / 1_000L
+      if (cacheNow - cached.cachedAtMs in 0..15_000L &&
+        cached.publishTime <= nowSeconds && nowSeconds - cached.publishTime <= 120L) {
+        return cached.price
+      }
     }
     val feedId = runCatching {
       require(feedIdHex.length == 64)
@@ -239,7 +244,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
     val value = BigDecimal(price).scaleByPowerOfTen(exponent).toDouble()
     if (!value.isFinite() || value <= 0.0) return null
-    pythPriceCache[feedIdHex] = value to System.currentTimeMillis()
+    pythPriceCache[feedIdHex] = CachedPythPrice(value, publishTime, System.currentTimeMillis())
     return value
   }
 
