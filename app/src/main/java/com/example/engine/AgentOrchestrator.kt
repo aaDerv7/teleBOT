@@ -700,27 +700,12 @@ class AgentOrchestrator(
       AnalystDecision.PENDING -> {
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
           "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
-        val warnAutoEntry = rug?.source == "QuickNode" && rug.riskLevel.equals("Warn", true) &&
-          liquidity > 0.0 &&
-          marketCap > 0.0 &&
-          !reasons.any { it.contains("active", true) || it.contains(" > ") ||
-            it.contains("Danger", true) || it.startsWith("Target pool mismatch") } &&
-          (config.targetPool == TargetPool.ALL ||
-            (config.targetPool == TargetPool.RAYDIUM && market.pool.equals("Raydium", true)) ||
-            (config.targetPool == TargetPool.PUMPSWAP && market.pool.equals("PumpSwap", true)))
-        if (warnAutoEntry) {
-          val quantAudit = recordInitialEntryQuant(audit, if (config.isLiveMode) "LIVE" else "PAPER")
-          synchronized(analystAuditsLock) {
-            _analystAudits.value = listOf(quantAudit) + _analystAudits.value.filterNot { it.mint == quantAudit.mint }
-          }
-          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-            "QUICKNODE WARN AUTO-ENTRY • ${quantAudit.symbol} • guarded entry lane • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}%",
-            quantAudit.mint)
-          triggerSniper(quantAudit, quantAudit.pool, config)
-        } else {
-          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-            "MANUAL REVIEW REQUIRED • ${audit.symbol} • Analyst PENDING", audit.mint)
-        }
+        repository.addLog(
+          AgentType.SNIPER,
+          LogLevel.WARN,
+          "MANUAL REVIEW REQUIRED • ${audit.symbol} • QuickNode security warning; automatic entry blocked",
+          audit.mint
+        )
       }
       AnalystDecision.SKIPPED -> Unit
     }
