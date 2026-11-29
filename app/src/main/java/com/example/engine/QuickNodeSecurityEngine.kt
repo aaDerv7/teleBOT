@@ -20,7 +20,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
 
   private data class TokenOwnerBalance(val owner: String, val amount: BigInteger)
 
-  suspend fun audit(mint: String, market: QuickNodeMarketData? = null): RugCheckData? {
+  suspend fun audit(mint: String, market: QuickNodeMarketData? = null): AnalystSecurityData? {
     val mintAccount = rpc.getAccountInfo(mint) ?: return null
     val info = mintAccount.optJSONObject("data")?.optJSONObject("parsed")?.optJSONObject("info")
       ?: return null
@@ -62,7 +62,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
       requestedChecksComplete -> "Good"
       else -> "Partial"
     }
-    return RugCheckData(
+    return AnalystSecurityData(
       name = "",
       symbol = mint.take(6),
       riskLevel = level,
@@ -81,7 +81,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     mint: String,
     market: QuickNodeMarketData? = null,
     timeoutMs: Long = 15_000L
-  ): RugCheckData? {
+  ): AnalystSecurityData? {
     val deadline = System.currentTimeMillis() + timeoutMs
     while (true) {
       kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -139,7 +139,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     mintAuthority: Boolean?,
     freezeAuthority: Boolean?,
     reason: String
-  ) = RugCheckData(
+  ) = AnalystSecurityData(
     name = "",
     symbol = mint.take(6),
     riskLevel = if (mintAuthority == false || freezeAuthority == false) "Danger" else "Unknown",
