@@ -103,7 +103,10 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val quoteUsd = BigDecimal.valueOf(quoteUsdValue)
     if (baseVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) return null
 
-    val mintInfo = rpc.getAccountInfo(mint)?.optJSONObject("data")
+    val mintAccount = rpc.getAccountInfo(mint) ?: return null
+    if (mintAccount.optString("owner") != TOKEN_PROGRAM_ID &&
+      mintAccount.optString("owner") != TOKEN_2022_PROGRAM_ID) return null
+    val mintInfo = mintAccount.optJSONObject("data")
       ?.optJSONObject("parsed")?.optJSONObject("info") ?: return null
     val decimals = mintInfo.optInt("decimals", -1)
     if (decimals !in 0..18) return null
@@ -179,6 +182,8 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
   suspend fun tokenAccountAmount(address: String, expectedMint: String): BigDecimal? {
     val account = rpc.getAccountInfoBase64(address) ?: return null
+    if (account.optString("owner") != TOKEN_PROGRAM_ID &&
+      account.optString("owner") != TOKEN_2022_PROGRAM_ID) return null
     val bytes = accountData(account) ?: return null
     if (bytes.size < 165) return null
     val mint = encodeBase58(bytes.copyOfRange(0, 32))
