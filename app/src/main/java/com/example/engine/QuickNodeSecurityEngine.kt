@@ -66,8 +66,10 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     // Insider/bundler detection is intentionally outside this first implementation.
     risks += "NOT IMPLEMENTED: insider and bundler clustering"
 
+    // Completeness and pass/fail are separate: a known LP burn below threshold is
+    // a completed WARN, not missing data that should trigger another 15s audit loop.
     val requestedChecksComplete = mintAuthority != null && freezeAuthority != null &&
-      topTenPct != null && creatorPct != null && lpBurnPct != null && lpBurnPct >= 99.99
+      topTenPct != null && creatorPct != null && lpBurnPct != null
     val level = when {
       mintAuthority == false || freezeAuthority == false -> "Danger"
       requestedChecksComplete && (lpBurnPct ?: 0.0) >= 99.99 -> "Good"
