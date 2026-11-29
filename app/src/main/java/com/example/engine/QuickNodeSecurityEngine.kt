@@ -88,12 +88,18 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     timeoutMs: Long = 15_000L
   ): AnalystSecurityData? {
     val deadline = System.currentTimeMillis() + timeoutMs
+    var lastPartial: AnalystSecurityData? = null
     while (true) {
       kotlinx.coroutines.currentCoroutineContext().ensureActive()
       val result = runCatching { audit(mint, market) }.getOrNull()
-      if (result != null) return result
+      if (result != null) {
+        when (result.riskLevel) {
+          "Danger", "Good", "Warn" -> return result
+          else -> lastPartial = result
+        }
+      }
       val remaining = deadline - System.currentTimeMillis()
-      if (remaining <= 0L) return null
+      if (remaining <= 0L) return lastPartial
       kotlinx.coroutines.delay(minOf(1_050L, remaining))
     }
   }
