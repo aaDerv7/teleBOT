@@ -109,6 +109,7 @@ class AgentOrchestrator(
     jupiterApiKeyProvider = { walletStore.jupiterApiKey() },
     rugCheckApiKeyProvider = { walletStore.rugCheckApiKey() }
   )
+  private val quickNodeSecurity = QuickNodeSecurityEngine(quickNodeRpc)
   private val jupiterRisk = JupiterRiskClient { walletStore.jupiterApiKey() }
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
@@ -380,7 +381,7 @@ class AgentOrchestrator(
           "Analyzing ${candidate.symbol} • RugCheck + Jupiter market check", candidate.contractAddress)
       }
       scope.async {
-        nativeAnalyst.fetchSecurityAuditWithRetry(candidate.contractAddress)
+        quickNodeSecurity.auditWithRetry(candidate.contractAddress)
       }
     }
 
@@ -451,7 +452,7 @@ class AgentOrchestrator(
         (verificationAgeMs == null || verificationAgeMs !in 0..VERIFICATION_SNAPSHOT_TTL_MS)) {
         pending.rugCheck.cancel()
         pending.rugCheck = scope.async {
-          nativeAnalyst.fetchSecurityAuditWithRetry(candidate.contractAddress)
+          quickNodeSecurity.auditWithRetry(candidate.contractAddress)
         }
         pending.reuseVerificationSnapshot = false
         pending.verificationSnapshotCheckedAtMs = null
