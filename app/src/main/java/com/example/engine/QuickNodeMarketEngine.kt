@@ -208,7 +208,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val account = rpc.getAccountInfoBase64(feedAddress) ?: return null
     if (account.optString("owner") != PYTH_RECEIVER_PROGRAM_ID) return null
     val bytes = accountData(account) ?: return null
-    val discriminator = byteArrayOf(34, 241, 35, 99, 157, 126, 244, 205)
+    val discriminator = byteArrayOf(34, 241.toByte(), 35, 99, 157.toByte(), 126, 244.toByte(), 205.toByte())
     if (bytes.size < 125 || !bytes.copyOfRange(0, 8).contentEquals(discriminator)) return null
     // VerificationLevel::Full is enum variant 1. Partial updates are never used.
     if (bytes[40].toInt() != 1) return null
