@@ -42,7 +42,12 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     const val WSOL_MINT = "So11111111111111111111111111111111111111112"
     const val USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
     const val USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+    const val PYTH_PUSH_ORACLE_PROGRAM_ID = "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT"
+    const val PYTH_RECEIVER_PROGRAM_ID = "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ"
     const val METADATA_PROGRAM_ID = "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s"
+    private const val SOL_USD_FEED = "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d"
+    private const val USDC_USD_FEED = "eaa020c61cc479712813461ce153894a96a6c00b21ed0cfc2798d1f9a9e9c94a"
+    private const val USDT_USD_FEED = "2b89b9dc8fdf9f34709a5b106b472f0f39bb6ca9ce04b0fd7f2e971688e2e53b"
     private const val POOL_ACCOUNT_SIZE = 243
   }
 
@@ -62,9 +67,8 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
   suspend fun resolve(
     mint: String,
     migrationSignature: String?,
-    solPriceUsd: Double
   ): QuickNodeMarketData? {
-    if (migrationSignature.isNullOrBlank() || !solPriceUsd.isFinite() || solPriceUsd <= 0.0) return null
+    if (migrationSignature.isNullOrBlank()) return null
     val tx = rpc.getTransaction(migrationSignature) ?: return null
     val txResult = tx.optJSONObject("result") ?: tx
     val txMeta = txResult.optJSONObject("meta") ?: return null
@@ -86,11 +90,14 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
     val baseVault = tokenAccountAmount(state.baseVault, state.baseMint) ?: return null
     val quoteVault = tokenAccountAmount(state.quoteVault, state.quoteMint) ?: return null
-    val quoteUsd = when (state.quoteMint) {
-      WSOL_MINT -> BigDecimal.valueOf(solPriceUsd)
-      USDC_MINT, USDT_MINT -> BigDecimal.ONE
+    val quoteFeed = when (state.quoteMint) {
+      WSOL_MINT -> SOL_USD_FEED
+      USDC_MINT -> USDC_USD_FEED
+      USDT_MINT -> USDT_USD_FEED
       else -> return null
     }
+    val quoteUsdValue = readVerifiedPythUsd(quoteFeed) ?: return null
+    val quoteUsd = BigDecimal.valueOf(quoteUsdValue)
     if (baseVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) return null
 
     val mintInfo = rpc.getAccountInfo(mint)?.optJSONObject("data")
@@ -179,6 +186,42 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val decimals = parsed?.optJSONObject("tokenAmount")?.optInt("decimals", -1) ?: -1
     if (decimals !in 0..18) return null
     return BigDecimal(raw).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
+  }
+
+  private suspend fun readVerifiedPythUsd(feedIdHex: String): Double? {
+    val feedId = runCatching {
+      require(feedIdHex.length == 64)
+      ByteArray(32) { index -> feedIdHex.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
+    }.getOrNull() ?: return null
+    val feedAddress = derivePda(
+      listOf(byteArrayOf(0, 0), feedId),
+      PYTH_PUSH_ORACLE_PROGRAM_ID
+    ) ?: return null
+    val account = rpc.getAccountInfoBase64(feedAddress) ?: return null
+    if (account.optString("owner") != PYTH_RECEIVER_PROGRAM_ID) return null
+    val bytes = accountData(account) ?: return null
+    val discriminator = byteArrayOf(34, 241, 35, 99, 157, 126, 244, 205)
+    if (bytes.size < 125 || !bytes.copyOfRange(0, 8).contentEquals(discriminator)) return null
+    // VerificationLevel::Full is enum variant 1. Partial updates are never used.
+    if (bytes[40].toInt() != 1) return null
+    if (!bytes.copyOfRange(41, 73).contentEquals(feedId)) return null
+
+    val price = BigInteger(bytes.copyOfRange(73, 81).reversedArray())
+    val confidence = BigInteger(1, bytes.copyOfRange(81, 89).reversedArray())
+    val exponentBytes = bytes.copyOfRange(89, 93)
+    val exponent = (exponentBytes[0].toInt() and 0xff) or
+      ((exponentBytes[1].toInt() and 0xff) shl 8) or
+      ((exponentBytes[2].toInt() and 0xff) shl 16) or
+      (exponentBytes[3].toInt() shl 24)
+    val publishTime = BigInteger(bytes.copyOfRange(93, 101).reversedArray()).toLong()
+    if (price <= BigInteger.ZERO || exponent !in -18..18) return null
+    val now = System.currentTimeMillis() / 1_000L
+    if (publishTime > now || now - publishTime > 120L) return null
+    if (confidence.multiply(BigInteger.valueOf(10_000L)) >
+      price.multiply(BigInteger.valueOf(50L))) return null
+
+    val value = BigDecimal(price).scaleByPowerOfTen(exponent).toDouble()
+    return value.takeIf { it.isFinite() && it > 0.0 }
   }
 
   private fun derivePda(seeds: List<ByteArray>, programId: String): String? {
