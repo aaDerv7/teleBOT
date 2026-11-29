@@ -29,7 +29,9 @@ data class QuickNodeMarketData(
   val marketCapUsd: Double,
   val liquidityUsd: Double,
   val totalSupply: BigDecimal,
-  val decimals: Int
+  val decimals: Int,
+  val baseVault: String = "",
+  val quoteVault: String = ""
 )
 
 /**
@@ -100,7 +102,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     if (txMeta.opt("err") != null && txMeta.opt("err") != JSONObject.NULL) return null
     val keys = transactionKeys(tx)
     if (keys.isEmpty() || PUMPSWAP_PROGRAM_ID !in keys) return null
-    val poolCandidates = pumpSwapPoolCandidates(tx)
+    val poolCandidates = pumpSwapPoolCandidates(tx, keys)
     if (poolCandidates.isEmpty()) return null
 
     var state: PoolState? = null
@@ -156,14 +158,13 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     ) ?: return null
     val vaultValues = vaultBatch.optJSONArray("value") ?: return null
     if (vaultValues.length() != 2) return null
-    val tokenVault = tokenAccountAmount(tokenVaultAddress, mint, decimals, vaultValues.optJSONObject(0)) ?: return null
-    val quoteVault = tokenAccountAmount(quoteVaultAddress, quoteMint, quoteDecimals, vaultValues.optJSONObject(1)) ?: return null
+    val tokenVault = tokenAccountAmount(tokenVaultAddress, mint, decimals, vaultValues.optJSONObject(0), poolState.address) ?: return null
+    val quoteVault = tokenAccountAmount(quoteVaultAddress, quoteMint, quoteDecimals, vaultValues.optJSONObject(1), poolState.address) ?: return null
     val validQuoteUsdValue = readVerifiedPythUsd(quoteFeed) ?: return null
     val quoteUsd = BigDecimal.valueOf(validQuoteUsdValue)
     if (tokenVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) return null
 
     val supply = BigDecimal(rawSupply).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
-    val metadata = fetchTokenMetadata(mint)
     val priceUsd = quoteVault.multiply(quoteUsd).divide(tokenVault, MathContext.DECIMAL128)
     val marketCap = priceUsd.multiply(supply, MathContext.DECIMAL128)
     val liquidity = tokenVault.multiply(priceUsd).add(quoteVault.multiply(quoteUsd))
@@ -171,8 +172,8 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
     return QuickNodeMarketData(
       mint = mint,
-      symbol = metadata?.second?.ifBlank { mint.take(6) } ?: mint.take(6),
-      tokenName = metadata?.first,
+      symbol = "",
+      tokenName = null,
       imageUrl = null,
       pool = "PumpSwap",
       poolAddress = poolState.address,
@@ -187,7 +188,9 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       marketCapUsd = marketCap.toDouble(),
       liquidityUsd = liquidity.toDouble(),
       totalSupply = supply,
-      decimals = decimals
+      decimals = decimals,
+      baseVault = poolState.baseVault,
+      quoteVault = poolState.quoteVault
     )
   }
 
@@ -227,7 +230,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     return PoolState(address, poolCreator, coinCreator, index, baseMint, quoteMint, lpMint, lpSupplyRaw, baseVault, quoteVault)
   }
 
-  suspend fun tokenAccountAmount(address: String, expectedMint: String, decimals: Int, suppliedAccount: JSONObject? = null): BigDecimal? {
+  suspend fun tokenAccountAmount(address: String, expectedMint: String, decimals: Int, suppliedAccount: JSONObject? = null, expectedAuthority: String? = null): BigDecimal? {
     if (decimals !in 0..18) return null
     val account = suppliedAccount ?: rpc.getAccountInfoBase64(address) ?: return null
     if (account.optString("owner") != TOKEN_PROGRAM_ID &&
@@ -236,6 +239,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     if (bytes.size < 165) return null
     val mint = encodeBase58(bytes.copyOfRange(0, 32))
     if (mint != expectedMint) return null
+    if (expectedAuthority != null && encodeBase58(bytes.copyOfRange(32, 64)) != expectedAuthority) return null
     val raw = unsignedLittleEndian(bytes.copyOfRange(64, 72))
     return BigDecimal(raw).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
   }
@@ -365,7 +369,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     return ByteArray(zeros) + if (number == BigInteger.ZERO) ByteArray(0) else encoded
   }
 
-  private fun pumpSwapPoolCandidates(tx: JSONObject): List<String> {
+  private fun pumpSwapPoolCandidates(tx: JSONObject, keys: List<String>): List<String> {
     val result = tx.optJSONObject("result") ?: tx
     val message = result.optJSONObject("transaction")?.optJSONObject("message") ?: return emptyList()
     val meta = result.optJSONObject("meta")
@@ -380,11 +384,19 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     }
 
     return instructions.mapNotNull { instruction ->
-      if (instruction.optString("programId") != PUMPSWAP_PROGRAM_ID) return@mapNotNull null
+      // Compiled instructions use numeric account indexes; resolve against static and loaded keys.
+      val programId = instruction.optString("programId").takeIf { it.isNotBlank() }
+        ?: keys.getOrNull(instruction.optInt("programIdIndex", -1))
+      if (programId != PUMPSWAP_PROGRAM_ID) return@mapNotNull null
       val data = decodeBase58(instruction.optString("data")) ?: return@mapNotNull null
       if (data.size < 8 || !data.copyOfRange(0, 8).contentEquals(CREATE_POOL_DISCRIMINATOR)) return@mapNotNull null
       val accounts = instruction.optJSONArray("accounts") ?: return@mapNotNull null
-      accounts.optString(0).takeIf { it.isNotBlank() }
+      val first = accounts.opt(0)
+      when (first) {
+        is Number -> keys.getOrNull(first.toInt())
+        is JSONObject -> first.optString("pubkey").takeIf { it.isNotBlank() }
+        else -> first?.toString()?.takeIf { it.isNotBlank() }
+      }
     }
   }
 
