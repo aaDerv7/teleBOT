@@ -3,6 +3,7 @@ package com.example.engine
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.ensureActive
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.MathContext
