@@ -789,7 +789,7 @@ class AgentOrchestrator(
     report: AnalystAuditRecord,
     pool: String,
     config: AgentConfig,
-    marketRefresh: Deferred<QuickNodeMarketData?>? = null,
+    marketRefresh: Deferred<JupiterRiskMarketData?>? = null,
   ) {
     val mintMutex = mintEntryMutexes.computeIfAbsent(report.mint) { Mutex() }
     mintMutex.withLock {
@@ -801,7 +801,7 @@ class AgentOrchestrator(
     initialReport: AnalystAuditRecord,
     pool: String,
     inputConfig: AgentConfig,
-    marketRefresh: Deferred<QuickNodeMarketData?>? = null,
+    marketRefresh: Deferred<JupiterRiskMarketData?>? = null,
   ) {
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     val isPaper = !inputConfig.isLiveMode
@@ -2052,7 +2052,7 @@ class AgentOrchestrator(
       quantConfidence = probability.confidence,
       orderFlowAvailable = features.buyPressurePct != null
     )
-    val marketRefresh = CompletableDeferred<QuickNodeMarketData?>()
+    val marketRefresh = CompletableDeferred<JupiterRiskMarketData?>()
     val existingWatch = reentryRiskWatchlist.putIfAbsent(
       position.contractAddress.lowercase(),
       ReentryRiskWatch(position.symbol, position.pool, System.currentTimeMillis(), marketRefresh)
@@ -2067,7 +2067,7 @@ class AgentOrchestrator(
 
   private suspend fun refreshReentryMarketIfReady(
     report: AnalystAuditRecord,
-    marketRefresh: Deferred<QuickNodeMarketData?>?,
+    marketRefresh: Deferred<JupiterRiskMarketData?>?,
     mode: String
   ): AnalystAuditRecord {
     if (marketRefresh == null) return report
