@@ -29,7 +29,8 @@ data class QuickNodeMarketData(
   val totalSupply: BigDecimal,
   val decimals: Int,
   val baseVault: String = "",
-  val quoteVault: String = ""
+  val quoteVault: String = "",
+  val tokenProgramId: String = ""
 )
 
 /**
@@ -196,7 +197,8 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       totalSupply = supply,
       decimals = decimals,
       baseVault = poolState.baseVault,
-      quoteVault = poolState.quoteVault
+      quoteVault = poolState.quoteVault,
+      tokenProgramId = mintState.optString("owner")
     )
   }
 
