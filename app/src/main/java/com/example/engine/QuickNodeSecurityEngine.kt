@@ -123,7 +123,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     verifiedProgramId: String? = null
   ): TokenOwnerBalances? {
     val programs = when (verifiedProgramId) {
-      QuickNodeMarketEngine.TOKEN_PROGRAM_ID, QuickNodeMarketEngine.TOKEN_2022_PROGRAM_ID -> listOf(verifiedProgramId)
+      QuickNodeMarketEngine.TOKEN_PROGRAM_ID, QuickNodeMarketEngine.TOKEN_2022_PROGRAM_ID -> listOf(verifiedProgramId!!)
       else -> listOf(QuickNodeMarketEngine.TOKEN_PROGRAM_ID, QuickNodeMarketEngine.TOKEN_2022_PROGRAM_ID)
     }
     val accountSets = programs.map { program -> rpc.getTokenProgramAccounts(program, mint) ?: return null }
