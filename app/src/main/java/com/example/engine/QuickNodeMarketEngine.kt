@@ -15,7 +15,6 @@ data class QuickNodeMarketData(
   val imageUrl: String? = null,
   val pool: String,
   val poolAddress: String,
-  val poolAddress: String,
   val baseMint: String,
   val quoteMint: String,
   val lpMint: String,
