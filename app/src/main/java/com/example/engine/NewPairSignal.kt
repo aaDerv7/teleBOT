@@ -6,5 +6,6 @@ data class NewPairSignal(
   val liquidityUsd: Double,
   val marketCapUsd: Double,
   val pool: String,
+  val migrationSignature: String? = null,
   val firstSeenAtMs: Long = System.currentTimeMillis()
 )
