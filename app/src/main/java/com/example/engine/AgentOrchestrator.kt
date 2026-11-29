@@ -372,7 +372,7 @@ class AgentOrchestrator(
     } else null
 
     val market = runCatching {
-      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, config.solPriceUsd)
+      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature)
     }.getOrNull()
 
     if (market == null) {
@@ -426,7 +426,7 @@ class AgentOrchestrator(
     }
 
     val market = runCatching {
-      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, config.solPriceUsd)
+      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature)
     }.getOrNull()
     if (market == null) {
       pending.retryCount += 1
