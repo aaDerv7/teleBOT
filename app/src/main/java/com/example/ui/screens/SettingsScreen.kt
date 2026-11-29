@@ -72,8 +72,9 @@ fun SettingsScreen(
   onShowFeedback: (String) -> Unit,
   jupiterApiKeySaved: Boolean,
   onSaveJupiterApiKey: (String) -> Unit,
-  rugCheckApiKeySaved: Boolean,
-  onSaveRugCheckApiKey: (String) -> Unit,
+  quickNodeEndpoint: String,
+  quickNodeCredentialsSaved: Boolean,
+  onSaveQuickNodeCredentials: (String, String) -> Unit,
   modifier: Modifier = Modifier
 ) {
   // Local form states synchronized when DataStore updates
@@ -88,7 +89,6 @@ fun SettingsScreen(
 
   var maxTop10 by remember { mutableStateOf(formatNumberInput(config.maxTop10HoldersPct)) }
   var maxDev by remember { mutableStateOf(formatNumberInput(config.maxDevHoldingPct)) }
-  var maxBundle by remember { mutableStateOf(formatNumberInput(config.maxInsiderBundlePct)) }
   var maxSnipers by remember { mutableStateOf(config.maxSnipersCount.toString()) }
   var requireMintDisabled by remember { mutableStateOf(config.requireMintDisabled) }
   var requireFreezeDisabled by remember { mutableStateOf(config.requireFreezeDisabled) }
@@ -119,7 +119,8 @@ fun SettingsScreen(
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
   var jupiterApiKeyInput by remember { mutableStateOf("") }
-  var rugCheckApiKeyInput by remember { mutableStateOf("") }
+  var quickNodeEndpointInput by remember { mutableStateOf(quickNodeEndpoint) }
+  var quickNodeTokenInput by remember { mutableStateOf("") }
 
   LaunchedEffect(config) {
     fullAutoMode = config.fullAutoModeEnabled
@@ -132,7 +133,6 @@ fun SettingsScreen(
     maxMc = config.maxMarketCapUsd.toInt().toString()
     maxTop10 = formatNumberInput(config.maxTop10HoldersPct)
     maxDev = formatNumberInput(config.maxDevHoldingPct)
-    maxBundle = formatNumberInput(config.maxInsiderBundlePct)
     maxSnipers = config.maxSnipersCount.toString()
     requireMintDisabled = config.requireMintDisabled
     requireFreezeDisabled = config.requireFreezeDisabled
@@ -226,13 +226,6 @@ fun SettingsScreen(
             )
           }
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TerminalNumberField(
-              label = "Max Bundle (%)",
-              value = maxBundle,
-              onValueChange = { maxBundle = it },
-              enabled = !fullAutoMode && !analystAuto,
-              modifier = Modifier.weight(1f)
-            )
             TerminalNumberField(
               label = "Max Snipers",
               value = maxSnipers,
@@ -441,7 +434,6 @@ fun SettingsScreen(
                 maxMarketCapUsd = maxMc.toDoubleOrNull()?.coerceAtLeast(100.0) ?: config.maxMarketCapUsd,
                 maxTop10HoldersPct = maxTop10.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxTop10HoldersPct,
                 maxDevHoldingPct = maxDev.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.maxDevHoldingPct,
-                maxInsiderBundlePct = maxBundle.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.maxInsiderBundlePct,
                 maxSnipersCount = maxSnipers.toIntOrNull()?.coerceAtLeast(0) ?: config.maxSnipersCount,
                 requireMintDisabled = requireMintDisabled,
                 requireFreezeDisabled = requireFreezeDisabled,
@@ -510,17 +502,29 @@ fun SettingsScreen(
       }
 
       item {
-        AgentConfigSection(title = "RUGCHECK API • SECURITY AUDIT", accentColor = AnalystTint) {
+        AgentConfigSection(title = "QUICKNODE RPC • ANALYST", accentColor = AnalystTint) {
           Text(
-            text = if (rugCheckApiKeySaved) "Free-plan API key saved securely on this device" else "No RugCheck API key saved • public access remains available",
-            color = if (rugCheckApiKeySaved) ProfitGreen else TextSecondary,
+            text = if (quickNodeCredentialsSaved) "QuickNode endpoint saved on device • API token encrypted with Android Keystore" else "QuickNode credentials required • Analyst entries remain blocked until configured",
+            color = if (quickNodeCredentialsSaved) ProfitGreen else TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
           OutlinedTextField(
-            value = rugCheckApiKeyInput,
-            onValueChange = { rugCheckApiKeyInput = it },
-            label = { Text("RugCheck API Key (Free)") },
-            placeholder = { Text(if (rugCheckApiKeySaved) "Enter a new key to replace saved key" else "Paste RugCheck API key") },
+            value = quickNodeEndpointInput,
+            onValueChange = { quickNodeEndpointInput = it },
+            label = { Text("QuickNode Solana Mainnet HTTPS Endpoint") },
+            placeholder = { Text("https://your-endpoint.solana-mainnet.quiknode.pro") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
+            colors = terminalTextFieldColors(),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+          )
+          OutlinedTextField(
+            value = quickNodeTokenInput,
+            onValueChange = { quickNodeTokenInput = it },
+            label = { Text("QuickNode x-token") },
+            placeholder = { Text("Paste QuickNode token") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -531,19 +535,22 @@ fun SettingsScreen(
           )
           Button(
             onClick = {
-              val key = rugCheckApiKeyInput.trim()
-              if (key.isNotBlank()) {
-                onSaveRugCheckApiKey(key)
-                rugCheckApiKeyInput = ""
-                onShowFeedback("RugCheck Free API key saved securely")
+              val endpoint = quickNodeEndpointInput.trim()
+              val token = quickNodeTokenInput.trim()
+              if (endpoint.startsWith("https://") && token.isNotBlank()) {
+                onSaveQuickNodeCredentials(endpoint, token)
+                quickNodeTokenInput = ""
+                onShowFeedback("QuickNode credentials saved securely")
+              } else {
+                onShowFeedback("Enter a valid HTTPS endpoint and token")
               }
             },
-            enabled = rugCheckApiKeyInput.isNotBlank(),
+            enabled = quickNodeEndpointInput.startsWith("https://") && quickNodeTokenInput.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
-          ) { Text("Save RugCheck API Key") }
+          ) { Text("Save QuickNode Credentials") }
           Text(
-            text = "Stored encrypted with Android Keystore and sent in the X-API-KEY header. Free plan remains cached and keeps its Free-plan rate limit.",
+            text = "Used only by ANALYST over HTTPS JSON-RPC. API token is encrypted with Android Keystore and sent in the x-token header; the endpoint URL is stored as a non-secret setting. Jupiter remains reserved for RISK.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
@@ -551,9 +558,9 @@ fun SettingsScreen(
       }
 
       item {
-        AgentConfigSection(title = "JUPITER API • MARKET DATA", accentColor = AnalystTint) {
+        AgentConfigSection(title = "JUPITER API • RISK ONLY", accentColor = AnalystTint) {
           Text(
-            text = if (jupiterApiKeySaved) "API key saved securely on this device • Free tier target: 1 request/second" else "No Jupiter API key saved • using keyless access",
+            text = if (jupiterApiKeySaved) "API key saved securely on this device • Free tier target: 1 request/second" else "No Jupiter API key saved • RISK uses keyless access",
             color = if (jupiterApiKeySaved) ProfitGreen else TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
@@ -584,7 +591,7 @@ fun SettingsScreen(
             colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
           ) { Text("Save Jupiter API Key") }
           Text(
-            text = "The key is encrypted with Android Keystore and sent only in the x-api-key request header. Do not share it or commit it to GitHub.",
+            text = "The key is encrypted with Android Keystore and used only by RISK in the x-api-key request header. Do not share it or commit it to GitHub.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )

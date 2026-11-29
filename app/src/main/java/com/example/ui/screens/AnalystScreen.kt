@@ -75,7 +75,7 @@ fun AnalystScreen(
     ) {
       Column {
         Text("NATIVE ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-        Text("RugCheck + PumpSwap market • parallel audit", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("QuickNode Security + PumpSwap market • batched RPC", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
       }
       Surface(
         color = TerminalSurface,
@@ -118,7 +118,7 @@ fun AnalystScreen(
       ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text("Belum ada hasil audit", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-          Text("Saat PumpPortal mendeteksi migrasi ke PumpSwap, hasil RugCheck dan data market akan muncul di sini.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Saat PumpPortal mendeteksi migrasi ke PumpSwap, hasil Security Engine dan data market akan muncul di sini.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
       }
     } else {
@@ -188,7 +188,7 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
         }
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Metric("RugCheck", audit.riskLevel)
+        Metric("Security", audit.riskLevel)
         Metric("Score", audit.riskScore?.let { String.format(Locale.US, "%.0f", it) } ?: "—")
         Metric("Top 10", audit.top10HoldersPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
       }
