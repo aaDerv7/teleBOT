@@ -175,14 +175,14 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       tokenName = metadata?.first,
       imageUrl = null,
       pool = "PumpSwap",
-      poolAddress = state.address,
-      baseMint = state.baseMint,
-      quoteMint = state.quoteMint,
-      lpMint = state.lpMint,
-      poolLpSupplyRaw = state.lpSupplyRaw,
-      creator = state.creator,
-      baseReserve = validBaseVault,
-      quoteReserve = validQuoteVault,
+      poolAddress = poolState.address,
+      baseMint = poolState.baseMint,
+      quoteMint = poolState.quoteMint,
+      lpMint = poolState.lpMint,
+      poolLpSupplyRaw = poolState.lpSupplyRaw,
+      creator = poolState.creator,
+      baseReserve = if (tokenIsBase) tokenVault else quoteVault,
+      quoteReserve = if (tokenIsBase) quoteVault else tokenVault,
       priceUsd = priceUsd.toDouble(),
       marketCapUsd = marketCap.toDouble(),
       liquidityUsd = liquidity.toDouble(),
@@ -191,8 +191,8 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     )
   }
 
-  suspend fun decodePool(address: String): PoolState? {
-    val account = rpc.getAccountInfoBase64(address) ?: return null
+  suspend fun decodePool(address: String, suppliedAccount: JSONObject? = null): PoolState? {
+    val account = suppliedAccount ?: rpc.getAccountInfoBase64(address) ?: return null
     if (account.optString("owner") != PUMPSWAP_PROGRAM_ID) return null
     val bytes = accountData(account) ?: return null
     if (bytes.size < POOL_ACCOUNT_SIZE) return null
@@ -227,7 +227,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     return PoolState(address, poolCreator, coinCreator, index, baseMint, quoteMint, lpMint, lpSupplyRaw, baseVault, quoteVault)
   }
 
-  suspend fun tokenAccountAmount(address: String, expectedMint: String, decimals: Int): BigDecimal? {
+  suspend fun tokenAccountAmount(address: String, expectedMint: String, decimals: Int, suppliedAccount: JSONObject? = null): BigDecimal? {
     if (decimals !in 0..18) return null
     val account = rpc.getAccountInfoBase64(address) ?: return null
     if (account.optString("owner") != TOKEN_PROGRAM_ID &&
