@@ -101,6 +101,10 @@ class AgentOrchestrator(
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
   // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
   private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
+  private val quickNodeRpc = QuickNodeRpcClient(
+    endpointProvider = { walletStore.quickNodeEndpoint() },
+    tokenProvider = { walletStore.quickNodeToken() }
+  )
   private val nativeAnalyst = NativeAnalystClient(
     jupiterApiKeyProvider = { walletStore.jupiterApiKey() },
     rugCheckApiKeyProvider = { walletStore.rugCheckApiKey() }
