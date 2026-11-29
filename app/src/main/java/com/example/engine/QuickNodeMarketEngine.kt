@@ -42,6 +42,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     const val WSOL_MINT = "So11111111111111111111111111111111111111112"
     const val USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
     const val USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+    const val METADATA_PROGRAM_ID = "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s"
     private const val POOL_ACCOUNT_SIZE = 243
   }
 
@@ -97,6 +98,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     if (supplyDecimals != decimals || rawSupply <= BigInteger.ZERO) return null
 
     val supply = BigDecimal(rawSupply).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
+    val metadata = fetchTokenMetadata(mint)
     val priceUsd = quoteVault.multiply(quoteUsd).divide(baseVault, MathContext.DECIMAL128)
     val marketCap = priceUsd.multiply(supply, MathContext.DECIMAL128)
     val liquidity = baseVault.multiply(priceUsd).add(quoteVault.multiply(quoteUsd))
@@ -104,8 +106,8 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
     return QuickNodeMarketData(
       mint = mint,
-      symbol = mint.take(6),
-      tokenName = null,
+      symbol = metadata?.second?.ifBlank { mint.take(6) } ?: mint.take(6),
+      tokenName = metadata?.first,
       imageUrl = null,
       pool = "PumpSwap",
       poolAddress = state.address,
@@ -159,6 +161,74 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val decimals = parsed?.optJSONObject("tokenAmount")?.optInt("decimals", -1) ?: -1
     if (decimals !in 0..18) return null
     return BigDecimal(raw).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
+  }
+
+  private suspend fun fetchTokenMetadata(mint: String): Pair<String, String>? {
+    val mintBytes = decodeBase58(mint) ?: return null
+    if (mintBytes.size != 32) return null
+    val programBytes = decodeBase58(METADATA_PROGRAM_ID) ?: return null
+    val prefix = "metadata".toByteArray(Charsets.UTF_8)
+    var metadataAddress: String? = null
+    for (bump in 255 downTo 0) {
+      val digest = MessageDigest.getInstance("SHA-256").digest(
+        prefix + programBytes + mintBytes + byteArrayOf(bump.toByte()) +
+          programBytes + "ProgramDerivedAddress".toByteArray(Charsets.UTF_8)
+      )
+      if (!isEd25519Point(digest)) {
+        metadataAddress = encodeBase58(digest)
+        break
+      }
+    }
+    val address = metadataAddress ?: return null
+    val account = rpc.getAccountInfoBase64(address) ?: return null
+    if (account.optString("owner") != METADATA_PROGRAM_ID) return null
+    val bytes = accountData(account) ?: return null
+    if (bytes.size < 69 || encodeBase58(bytes.copyOfRange(33, 65)) != mint) return null
+    var offset = 65
+    val name = readBorshString(bytes, offset) ?: return null
+    offset = name.second
+    val symbol = readBorshString(bytes, offset) ?: return null
+    return name.first.trimEnd('\u0000') to symbol.first.trimEnd('\u0000')
+  }
+
+  private fun readBorshString(bytes: ByteArray, offset: Int): Pair<String, Int>? {
+    if (offset < 0 || offset + 4 > bytes.size) return null
+    val length = unsignedLittleEndian(bytes.copyOfRange(offset, offset + 4)).toInt()
+    if (length < 0 || length > 1024 || offset + 4 + length > bytes.size) return null
+    val value = String(bytes, offset + 4, length, Charsets.UTF_8)
+    return value to (offset + 4 + length)
+  }
+
+  private fun isEd25519Point(compressed: ByteArray): Boolean {
+    if (compressed.size != 32) return false
+    val p = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
+    val encodedY = compressed.copyOf()
+    encodedY[31] = (encodedY[31].toInt() and 0x7f).toByte()
+    val y = BigInteger(1, encodedY.reversedArray())
+    if (y >= p) return false
+    val y2 = y.multiply(y).mod(p)
+    val numerator = y2.subtract(BigInteger.ONE).mod(p)
+    val d = BigInteger.valueOf(-121665L).mod(p)
+      .multiply(BigInteger.valueOf(121666L).modInverse(p)).mod(p)
+    val denominator = d.multiply(y2).add(BigInteger.ONE).mod(p)
+    if (denominator == BigInteger.ZERO) return false
+    val x2 = numerator.multiply(denominator.modInverse(p)).mod(p)
+    return x2 == BigInteger.ZERO || x2.modPow(p.subtract(BigInteger.ONE).shiftRight(1), p) == BigInteger.ONE
+  }
+
+  private fun decodeBase58(value: String): ByteArray? {
+    val alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    var number = BigInteger.ZERO
+    val radix = BigInteger.valueOf(58)
+    for (char in value) {
+      val digit = alphabet.indexOf(char)
+      if (digit < 0) return null
+      number = number.multiply(radix).add(BigInteger.valueOf(digit.toLong()))
+    }
+    val raw = number.toByteArray()
+    val encoded = if (raw.size > 1 && raw[0] == 0.toByte()) raw.copyOfRange(1, raw.size) else raw
+    val zeros = value.takeWhile { it == '1' }.length
+    return ByteArray(zeros) + if (number == BigInteger.ZERO) ByteArray(0) else encoded
   }
 
   private fun transactionKeys(tx: JSONObject): List<String> {
