@@ -65,6 +65,23 @@ class QuickNodeRpcClient(
     JSONArray().put(address).put(JSONObject().put("encoding", "jsonParsed").put("commitment", "confirmed"))
   )?.optJSONObject("value")
 
+  /** Raw account bytes are required for deterministic PumpSwap and SPL layouts. */
+  suspend fun getAccountInfoBase64(address: String): JSONObject? = call(
+    "getAccountInfo",
+    JSONArray().put(address).put(JSONObject().put("encoding", "base64").put("commitment", "confirmed"))
+  )?.optJSONObject("value")
+
+  /** Enumerates every token account for a mint; callers must fail closed on truncation/errors. */
+  suspend fun getTokenProgramAccounts(programId: String, mint: String): JSONArray? = call(
+    "getProgramAccounts",
+    JSONArray().put(programId).put(
+      JSONObject()
+        .put("encoding", "base64")
+        .put("commitment", "confirmed")
+        .put("filters", JSONArray().put(JSONObject().put("memcmp", JSONObject().put("offset", 0).put("bytes", mint))))
+    )
+  )?.optJSONArray("value")
+
   suspend fun getTokenSupply(mint: String): JSONObject? =
     call("getTokenSupply", JSONArray().put(mint).put(JSONObject().put("commitment", "confirmed")))
       ?.optJSONObject("value")
