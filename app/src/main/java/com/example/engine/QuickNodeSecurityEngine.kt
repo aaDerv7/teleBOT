@@ -14,7 +14,6 @@ import java.math.MathContext
  */
 class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
   companion object {
-    private const val INCINERATOR = "1nc1nerator11111111111111111111111111111111"
     private const val ZERO_ADDRESS = "11111111111111111111111111111111"
   }
 
@@ -32,6 +31,8 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     if (decimals !in 0..18 || supplyRaw <= BigInteger.ZERO) return null
 
     val ownerBalances = tokenOwnerBalances(mint) ?: return null
+    val enumeratedTokenSupply = ownerBalances.values.fold(BigInteger.ZERO) { total, amount -> total.add(amount) }
+    if (enumeratedTokenSupply != supplyRaw) return null
     val topTenPct = percentage(ownerBalances.values.sortedDescending().take(10)
       .fold(BigInteger.ZERO, BigInteger::add), supplyRaw)
     val creator = market?.creator?.takeIf { it.isNotBlank() && it != ZERO_ADDRESS }
@@ -52,6 +53,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     if (creator == null) risks += "UNKNOWN: Creator identity not verified from PumpSwap pool"
     else if (creatorPct == null) risks += "UNKNOWN: Verified creator token balance unavailable"
     if (lpBurnPct == null) risks += "UNKNOWN: LP mint supply did not reconcile with all LP token accounts"
+    else if (lpBurnPct < 99.99) risks += "WARN: only ${"%.2f".format(java.util.Locale.US, lpBurnPct)}% of reference LP supply has been burned"
     else risks += "LP burn verified from pool reference supply vs live LP mint supply: ${"%.2f".format(java.util.Locale.US, lpBurnPct)}%"
     // Insider/bundler detection is intentionally outside this first implementation.
     risks += "NOT IMPLEMENTED: insider and bundler clustering"
@@ -60,7 +62,8 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
       topTenPct != null && creatorPct != null && lpBurnPct != null && lpBurnPct >= 99.99
     val level = when {
       mintAuthority == false || freezeAuthority == false -> "Danger"
-      requestedChecksComplete -> "Good"
+      requestedChecksComplete && (lpBurnPct ?: 0.0) >= 99.99 -> "Good"
+      requestedChecksComplete -> "Warn"
       else -> "Partial"
     }
     return AnalystSecurityData(
@@ -116,7 +119,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
         aggregate[owner] = (aggregate[owner] ?: BigInteger.ZERO).add(amount)
       }
     }
-    return aggregate.takeIf { it.isNotEmpty() }
+    return aggregate
   }
 
   /**
