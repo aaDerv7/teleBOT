@@ -707,8 +707,8 @@ class AgentOrchestrator(
       it.outcomeNetReturnPct != null && it.mode == mode
     }
     val returns = prior.mapNotNull { it.outcomeNetReturnPct?.takeIf { value -> value.isFinite() } }
-    val wins = returns.filter { it > 0.0 }
-    val losses = returns.filter { it < 0.0 }
+    val wins = returns.filter { it > 0.05 }
+    val losses = returns.filter { it < -0.05 }
     val other = returns.size - wins.size - losses.size
     val base = ProbabilityEngine.estimate(
       wins = wins.size,
@@ -747,7 +747,7 @@ class AgentOrchestrator(
       expectedNetReturnPct = 0.0
     ))
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "INITIAL QUANT • ${audit.symbol} • P(win) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • confidence ${String.format(Locale.US, "%.1f", probability.confidence * 100)}% • resolved samples ${returns.size} • EV gate OFF",
+      "INITIAL QUANT • ${audit.symbol} • P(win) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • holdout Brier ${probability.calibrationBrierScore?.let { String.format(Locale.US, "%.3f", it) } ?: "N/A"} • sample support ${String.format(Locale.US, "%.1f", probability.confidence * 100)}% • resolved samples ${returns.size} • EV gate OFF",
       audit.mint)
     return audit.copy(
       predictionId = predictionId,
@@ -1270,8 +1270,8 @@ class AgentOrchestrator(
       }
       val closedForKelly = repository.getClosedPositionsOnce(isPaper = !isLive)
       val resolvedReturns = closedForKelly.map { it.pnlPct }.filter { it.isFinite() }
-      val winsForKelly = resolvedReturns.filter { it > 0.0 }
-      val lossesForKelly = resolvedReturns.filter { it < 0.0 }
+      val winsForKelly = resolvedReturns.filter { it > 0.05 }
+      val lossesForKelly = resolvedReturns.filter { it < -0.05 }
       if (report.isReentryQuant && resolvedReturns.size >= 12 && winsForKelly.isNotEmpty() && lossesForKelly.isNotEmpty()) {
         val kelly = FractionalKellyEngine.calculate(
           probabilityProfit = report.probabilityProfit ?: 0.5,
@@ -1282,7 +1282,8 @@ class AgentOrchestrator(
           stopLossPct = config.stopLossPct,
           maxTradeSizeSol = config.maxTradeSizeSol,
           spendableSol = spendableSol,
-          fraction = config.kellyMode.fraction
+          fraction = config.kellyMode.fraction,
+          probabilityLoss = report.probabilityLoss
         )
         sized = minOf(sized, kelly.recommendedSizeSol)
         repository.addLog(AgentType.SNIPER, LogLevel.INFO,
@@ -1968,8 +1969,8 @@ class AgentOrchestrator(
     val lifecycleWins = lifecyclePairs.count { it.third > 0.0 }
     val lifecycleLosses = lifecyclePairs.count { it.third < 0.0 }
     val returns = closedHistory.map { it.pnlPct }.filter { it.isFinite() }
-    val wins = returns.filter { it > 0.0 }
-    val losses = returns.filter { it < 0.0 }
+    val wins = returns.filter { it > 0.05 }
+    val losses = returns.filter { it < -0.05 }
     val breakeven = returns.size - wins.size - losses.size
     val tradeSize = config.tradeSizeSol.coerceAtLeast(0.001)
     // Closed-position returns are already net of recorded/estimated execution costs.
@@ -2014,7 +2015,7 @@ class AgentOrchestrator(
       "RE-ENTRY HISTORY • lifecycle pairs ${lifecyclePairs.size} • snapshot W/L ${lifecycleWins}/${lifecycleLosses} • first-entry net ${String.format(Locale.US, "%.4f", firstEntryPnl.sum())} SOL • re-entry net ${String.format(Locale.US, "%.4f", reentryPnl.sum())} SOL",
       position.contractAddress)
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-      "RE-ENTRY QUANT ${position.symbol} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • current MC ${formatCompact(currentMarketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", momentumInput)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • snapshot pairs ${lifecyclePairs.size} • source ${if (hasFreshLedgerTick) "fresh ledger tick" else "last SELL snapshot"}",
+      "RE-ENTRY QUANT ${position.symbol} • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • current MC ${formatCompact(currentMarketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", momentumInput)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • snapshot pairs ${lifecyclePairs.size} • source ${if (hasFreshLedgerTick) "fresh ledger tick" else "last SELL snapshot"}",
       position.contractAddress)
 
     val report = AnalystAuditRecord(
@@ -2077,8 +2078,8 @@ class AgentOrchestrator(
     })
     val closed = repository.getClosedPositionsOnce(isPaper = mode == "PAPER")
     val returns = closed.map { it.pnlPct }.filter { it.isFinite() }
-    val wins = returns.filter { it > 0.0 }
-    val losses = returns.filter { it < 0.0 }
+    val wins = returns.filter { it > 0.05 }
+    val losses = returns.filter { it < -0.05 }
     val base = ProbabilityEngine.estimate(
       wins = wins.size, losses = losses.size, other = returns.size - wins.size - losses.size,
       averageWinPct = wins.average().takeIf { it.isFinite() } ?: 0.0,
@@ -2101,7 +2102,7 @@ class AgentOrchestrator(
       expectedNetReturnPct = probability.expectedNetReturnPct
     ))
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-      "RE-ENTRY JUPITER REFRESH • ${report.symbol} • MC ${formatCompact(market.marketCapUsd)} • liquidity ${formatCompact(market.liquidityUsd)} • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}%",
+      "RE-ENTRY JUPITER REFRESH • ${report.symbol} • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • MC ${formatCompact(market.marketCapUsd)} • liquidity ${formatCompact(market.liquidityUsd)} • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}%",
       report.mint)
     return report.copy(
       liquidityUsd = market.liquidityUsd, marketCapUsd = market.marketCapUsd,

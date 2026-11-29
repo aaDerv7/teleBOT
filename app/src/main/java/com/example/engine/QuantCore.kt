@@ -1,11 +1,11 @@
 package com.example.engine
 
-import kotlin.math.abs
+import com.example.data.local.TradePredictionEntity
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sqrt
-import com.example.data.local.TradePredictionEntity
 
-/** Lightweight on-device quant primitives. No network calls and no model-training dependency. */
+/** A normalized market observation. Flow fields must come from actual trade events, not inferred volume. */
 data class MarketTick(
   val timestampMillis: Long,
   val price: Double,
@@ -16,7 +16,9 @@ data class MarketTick(
   val sellCount: Int = 0
 )
 
-enum class MarketRegime { BULLISH_MOMENTUM, BEARISH_MOMENTUM, HIGH_VOLATILITY, SIDEWAYS, INSUFFICIENT_DATA }
+enum class MarketRegime {
+  BULLISH_MOMENTUM, BEARISH_MOMENTUM, HIGH_VOLATILITY, SIDEWAYS, INSUFFICIENT_DATA
+}
 
 data class MarketFeatures(
   val sampleCount: Int,
@@ -26,52 +28,112 @@ data class MarketFeatures(
   val liquidityChangePct: Double,
   val volatilityPct: Double,
   val tradeCount: Int,
-  val regime: MarketRegime
+  val regime: MarketRegime,
+  val windowMillis: Long = MarketIntelligenceEngine.DEFAULT_WINDOW_MILLIS,
+  val dataQualityPct: Double = 0.0,
+  val liquidityDataAvailable: Boolean = false,
+  val orderFlowAvailable: Boolean = false
 )
 
+/**
+ * Features use a trailing fixed-duration window. Momentum/liquidity change are scaled to the
+ * configured window; volatility is realized log-return volatility scaled to the same horizon.
+ * This makes observations less dependent on how frequently a provider emits snapshots.
+ */
 object MarketIntelligenceEngine {
-  fun analyze(ticks: List<MarketTick>): MarketFeatures {
-    val valid = ticks.filter {
-      it.timestampMillis > 0 && it.price.isFinite() && it.price > 0.0 &&
+  const val DEFAULT_WINDOW_MILLIS = 15_000L
+  const val MIN_WINDOW_MILLIS = 5_000L
+  private const val MIN_SAMPLES = 4
+  private const val HIGH_VOLATILITY_THRESHOLD_PCT = 8.0
+  private const val MOMENTUM_THRESHOLD_PCT = 1.5
+
+  fun analyze(
+    ticks: List<MarketTick>,
+    windowMillis: Long = DEFAULT_WINDOW_MILLIS,
+    minWindowMillis: Long = MIN_WINDOW_MILLIS
+  ): MarketFeatures {
+    require(windowMillis > 0L)
+    require(minWindowMillis in 1L..windowMillis)
+
+    val valid = ticks.asSequence().filter {
+      it.timestampMillis > 0L && it.price.isFinite() && it.price > 0.0 &&
         it.liquidityUsd.isFinite() && it.liquidityUsd >= 0.0 &&
         it.buyVolumeUsd.isFinite() && it.buyVolumeUsd >= 0.0 &&
-        it.sellVolumeUsd.isFinite() && it.sellVolumeUsd >= 0.0
+        it.sellVolumeUsd.isFinite() && it.sellVolumeUsd >= 0.0 &&
+        it.buyCount >= 0 && it.sellCount >= 0
     }.sortedBy { it.timestampMillis }
-    if (valid.size < 2) return MarketFeatures(
-      valid.size, 0L, 0.0, null, 0.0, 0.0, valid.sumOf { it.buyCount + it.sellCount },
-      MarketRegime.INSUFFICIENT_DATA
-    )
-    val first = valid.first()
+      .groupBy { it.timestampMillis }
+      .values.map { it.last() }
+      .sortedBy { it.timestampMillis }
+
+    if (valid.isEmpty()) return emptyFeatures(windowMillis)
+
     val last = valid.last()
-    val totalBuy = valid.sumOf { it.buyVolumeUsd }
-    val totalSell = valid.sumOf { it.sellVolumeUsd }
-    val totalFlow = totalBuy + totalSell
-    val buyPressure = if (totalFlow > 0.0) totalBuy / totalFlow * 100.0 else null
-    val returns = valid.zipWithNext { a, b -> ln(b.price / a.price) * 100.0 }
-    val mean = returns.average()
-    val volatility = if (returns.size > 1) {
-      sqrt(returns.sumOf { (it - mean) * (it - mean) } / (returns.size - 1))
-    } else abs(returns.firstOrNull() ?: 0.0)
-    val momentum = (last.price / first.price - 1.0) * 100.0
-    val liquidityChange = if (first.liquidityUsd > 0.0) {
-      (last.liquidityUsd / first.liquidityUsd - 1.0) * 100.0
+    val windowStart = last.timestampMillis - windowMillis
+    val window = valid.filter { it.timestampMillis >= windowStart }
+    if (window.isEmpty()) return emptyFeatures(windowMillis)
+
+    val first = window.first()
+    val elapsed = (last.timestampMillis - first.timestampMillis).coerceAtLeast(0L)
+    val enoughHistory = window.size >= MIN_SAMPLES && elapsed >= minWindowMillis
+    val scale = if (elapsed > 0L) windowMillis.toDouble() / elapsed.toDouble() else 0.0
+
+    val logReturnsPct = window.zipWithNext { a, b -> ln(b.price / a.price) * 100.0 }
+      .filter { it.isFinite() }
+    val momentum = if (elapsed > 0L) ln(last.price / first.price) * 100.0 * scale else 0.0
+    val realizedVariance = logReturnsPct.sumOf { it * it }
+    val volatility = if (elapsed > 0L) sqrt(realizedVariance * scale) else 0.0
+
+    val liquidityAvailable = first.liquidityUsd > 0.0 && last.liquidityUsd > 0.0
+    val liquidityChange = if (liquidityAvailable && elapsed > 0L) {
+      ln(last.liquidityUsd / first.liquidityUsd) * 100.0 * scale
     } else 0.0
+
+    val totalBuy = window.sumOf { it.buyVolumeUsd }
+    val totalSell = window.sumOf { it.sellVolumeUsd }
+    val totalFlow = totalBuy + totalSell
+    val orderFlowAvailable = totalFlow.isFinite() && totalFlow > 0.0
+    val buyPressure = if (orderFlowAvailable) totalBuy / totalFlow * 100.0 else null
+    val tradeCount = window.sumOf { it.buyCount + it.sellCount }
+
     val regime = when {
-      valid.size < 4 -> MarketRegime.INSUFFICIENT_DATA
-      volatility >= 8.0 -> MarketRegime.HIGH_VOLATILITY
-      momentum >= 1.5 && (buyPressure == null || buyPressure >= 55.0) -> MarketRegime.BULLISH_MOMENTUM
-      momentum <= -1.5 && (buyPressure == null || buyPressure <= 45.0) -> MarketRegime.BEARISH_MOMENTUM
+      !enoughHistory -> MarketRegime.INSUFFICIENT_DATA
+      volatility >= HIGH_VOLATILITY_THRESHOLD_PCT -> MarketRegime.HIGH_VOLATILITY
+      momentum >= MOMENTUM_THRESHOLD_PCT &&
+        (buyPressure == null || buyPressure >= 55.0) -> MarketRegime.BULLISH_MOMENTUM
+      momentum <= -MOMENTUM_THRESHOLD_PCT &&
+        (buyPressure == null || buyPressure <= 45.0) -> MarketRegime.BEARISH_MOMENTUM
       else -> MarketRegime.SIDEWAYS
     }
+
+    val coverage = (elapsed.toDouble() / windowMillis).coerceIn(0.0, 1.0)
+    val sampleQuality = (window.size.toDouble() / 8.0).coerceIn(0.0, 1.0)
+    val quality = if (enoughHistory) coverage * sampleQuality * 100.0 else 0.0
+
     return MarketFeatures(
-      valid.size, (last.timestampMillis - first.timestampMillis).coerceAtLeast(0L),
-      momentum, buyPressure, liquidityChange, volatility,
-      valid.sumOf { it.buyCount + it.sellCount }, regime
+      sampleCount = window.size,
+      ageMillis = elapsed,
+      momentumPct = momentum.takeIf { it.isFinite() } ?: 0.0,
+      buyPressurePct = buyPressure?.takeIf { it.isFinite() },
+      liquidityChangePct = liquidityChange.takeIf { it.isFinite() } ?: 0.0,
+      volatilityPct = volatility.takeIf { it.isFinite() } ?: 0.0,
+      tradeCount = tradeCount,
+      regime = regime,
+      windowMillis = windowMillis,
+      dataQualityPct = quality,
+      liquidityDataAvailable = liquidityAvailable,
+      orderFlowAvailable = orderFlowAvailable
     )
   }
+
+  private fun emptyFeatures(windowMillis: Long) = MarketFeatures(
+    sampleCount = 0, ageMillis = 0L, momentumPct = 0.0, buyPressurePct = null,
+    liquidityChangePct = 0.0, volatilityPct = 0.0, tradeCount = 0,
+    regime = MarketRegime.INSUFFICIENT_DATA, windowMillis = windowMillis
+  )
 }
 
-/** Empirical probability from resolved outcomes; confidence is sample support, not win probability. */
+/** Probability estimate. confidence is sample support, not a claim of predictive accuracy. */
 data class ProbabilityEstimate(
   val probabilityProfit: Double,
   val probabilityLoss: Double,
@@ -80,7 +142,12 @@ data class ProbabilityEstimate(
   val expectedNetReturnPct: Double,
   val averageWinPct: Double = 0.0,
   val averageLossPct: Double = 0.0,
-  val roundTripCostPct: Double = 0.0
+  val roundTripCostPct: Double = 0.0,
+  val modelApplied: Boolean = false,
+  val trainingSampleCount: Int = 0,
+  val calibrationBrierScore: Double? = null,
+  val baselineBrierScore: Double? = null,
+  val evidenceSufficient: Boolean = false
 )
 
 data class ProbabilityCalibration(
@@ -89,13 +156,24 @@ data class ProbabilityCalibration(
   val calibrationBias: Double
 )
 
+/**
+ * Three-class, regularized softmax model. Outcomes are classified as profit, loss or near
+ * break-even. The model is only used after adequate class coverage; otherwise the Bayesian
+ * empirical baseline is retained and explicitly marked as insufficient evidence.
+ */
 object ProbabilityEngine {
-  /**
-   * Feature-conditioned probability using only resolved forecasts available before this prediction.
-   * A regularized logistic model is trained on normalized market features. Mint-specific evidence
-   * is blended with the global model only after a minimum sample count, preventing tiny samples
-   * from overpowering the global baseline.
-   */
+  private const val MIN_TRAINING_SAMPLES = 30
+  private const val MIN_CLASS_SAMPLES = 3
+  private const val BREAK_EVEN_BAND_PCT = 0.05
+  private const val FEATURE_COUNT = 8
+  private const val CLASS_COUNT = 3
+  private const val TRAINING_STEPS = 250
+  private const val LEARNING_RATE = 0.03
+  private const val L2 = 0.03
+
+  private data class LabeledRow(val row: TradePredictionEntity, val label: Int)
+  private data class HoldoutBrier(val modelScore: Double, val baselineScore: Double)
+
   fun estimateConditioned(
     base: ProbabilityEstimate,
     resolved: List<TradePredictionEntity>,
@@ -103,88 +181,202 @@ object ProbabilityEngine {
     regime: MarketRegime,
     momentumPct: Double,
     volatilityPct: Double,
-    liquidityChangePct: Double
+    liquidityChangePct: Double,
+    predictionAtMillis: Long = System.currentTimeMillis()
   ): ProbabilityEstimate {
-    val valid = resolved.filter {
-      it.outcomeNetReturnPct != null && it.outcomeNetReturnPct!!.isFinite() &&
-        it.probabilityProfit.isFinite() && it.momentumPct.isFinite() &&
-        it.volatilityPct.isFinite() && it.liquidityChangePct.isFinite()
+    if (regime == MarketRegime.INSUFFICIENT_DATA ||
+      !momentumPct.isFinite() || !volatilityPct.isFinite() || !liquidityChangePct.isFinite()) {
+      return base.copy(modelApplied = false, trainingSampleCount = 0, evidenceSufficient = false)
     }
-    val global = fitProbability(valid, regime, momentumPct, volatilityPct, liquidityChangePct)
-    val ownRows = valid.filter { it.mint == mint }
-    val own = if (ownRows.size >= 12) fitProbability(ownRows, regime, momentumPct, volatilityPct, liquidityChangePct) else null
-    val globalWeight = if (global == null) 0.0 else (valid.size.toDouble() / (valid.size + 12.0)).coerceIn(0.0, 0.85)
-    val mintWeight = if (own == null) 0.0 else (ownRows.size.toDouble() / (ownRows.size + 12.0)).coerceIn(0.0, 0.65)
-    val conditioned = when {
-      own != null && global != null -> (global * (1.0 - mintWeight) + own * mintWeight)
-      own != null -> own
-      global != null -> global
-      else -> base.probabilityProfit
+
+    val rows = resolved.asSequence()
+      .filter { it.createdAtMillis < predictionAtMillis }
+      .filter { it.resolvedAtMillis == null || it.resolvedAtMillis < predictionAtMillis }
+      .filter { it.outcomeNetReturnPct?.isFinite() == true }
+      .filter {
+        it.momentumPct.isFinite() && it.volatilityPct.isFinite() &&
+          it.liquidityChangePct.isFinite()
+      }
+      .sortedBy { it.createdAtMillis }
+      .map { LabeledRow(it, classify(it.outcomeNetReturnPct ?: 0.0)) }
+      .toList()
+
+    val globalModel = fitModel(rows)
+    if (globalModel == null) {
+      return base.copy(
+        modelApplied = false,
+        trainingSampleCount = rows.size,
+        calibrationBrierScore = null,
+        baselineBrierScore = null,
+        evidenceSufficient = false
+      )
     }
-    val conditionedWeight = maxOf(globalWeight, mintWeight)
-    val blended = (base.probabilityProfit * (1.0 - conditionedWeight) + conditioned * conditionedWeight)
-      .coerceIn(0.01, 0.99)
-    val remaining = (1.0 - blended).coerceAtLeast(0.0)
-    val lossShare = if (base.probabilityLoss + base.probabilityOther > 0.0)
-      base.probabilityLoss / (base.probabilityLoss + base.probabilityOther) else 1.0
+
+    // A model may influence probabilities only after beating a simple chronological baseline.
+    val holdoutBrier = chronologicalHoldoutBrier(rows)
+    val validated = rows.size >= 60 && holdoutBrier != null &&
+      holdoutBrier.modelScore < holdoutBrier.baselineScore
+    if (!validated) {
+      return base.copy(
+        modelApplied = false,
+        trainingSampleCount = rows.size,
+        calibrationBrierScore = holdoutBrier?.modelScore,
+        baselineBrierScore = holdoutBrier?.baselineScore,
+        evidenceSufficient = false
+      )
+    }
+
+    val globalPrediction = predict(globalModel, regime, momentumPct, volatilityPct, liquidityChangePct)
+    val ownRows = rows.filter { it.row.mint == mint }
+    val ownValidation = chronologicalHoldoutBrier(ownRows)
+    val ownModel = if (ownValidation != null &&
+      ownValidation.modelScore < ownValidation.baselineScore) fitModel(ownRows) else null
+    val ownPrediction = ownModel?.let {
+      predict(it, regime, momentumPct, volatilityPct, liquidityChangePct)
+    }
+
+    val conditioned = if (ownPrediction != null) {
+      val ownWeight = (ownRows.size.toDouble() / (ownRows.size + 60.0)).coerceIn(0.0, 0.35)
+      blend(globalPrediction, ownPrediction, ownWeight)
+    } else globalPrediction
+
+    val globalWeight = (rows.size.toDouble() / (rows.size + 60.0)).coerceIn(0.0, 0.65)
+    val finalProbabilities = normalize(blend(
+      doubleArrayOf(base.probabilityProfit, base.probabilityLoss, base.probabilityOther),
+      conditioned,
+      globalWeight
+    ))
+
+    val pWin = finalProbabilities[0]
+    val pLoss = finalProbabilities[1]
+    val pOther = finalProbabilities[2]
+    val expected = pWin * base.averageWinPct - pLoss * base.averageLossPct - base.roundTripCostPct
+
     return base.copy(
-      probabilityProfit = blended,
-      probabilityLoss = remaining * lossShare,
-      probabilityOther = remaining * (1.0 - lossShare),
-      confidence = maxOf(base.confidence, (valid.size.toDouble() / (valid.size + 30.0)).coerceIn(0.0, 1.0)),
-      expectedNetReturnPct = blended * base.averageWinPct -
-        (remaining * lossShare) * base.averageLossPct - base.roundTripCostPct
+      probabilityProfit = pWin,
+      probabilityLoss = pLoss,
+      probabilityOther = pOther,
+      confidence = maxOf(base.confidence, rows.size.toDouble() / (rows.size + 30.0)),
+      expectedNetReturnPct = expected,
+      modelApplied = true,
+      trainingSampleCount = rows.size,
+      calibrationBrierScore = holdoutBrier.modelScore,
+      baselineBrierScore = holdoutBrier.baselineScore,
+      evidenceSufficient = true
     )
   }
 
-  private fun fitProbability(
-    rows: List<TradePredictionEntity>,
+  private fun classify(returnPct: Double): Int = when {
+    returnPct > BREAK_EVEN_BAND_PCT -> 0
+    returnPct < -BREAK_EVEN_BAND_PCT -> 1
+    else -> 2
+  }
+
+  private fun fitModel(rows: List<LabeledRow>): Array<DoubleArray>? {
+    if (rows.size < MIN_TRAINING_SAMPLES) return null
+    val classCounts = IntArray(CLASS_COUNT)
+    rows.forEach { classCounts[it.label]++ }
+    if (classCounts.any { it < MIN_CLASS_SAMPLES }) return null
+
+    val weights = Array(CLASS_COUNT) { DoubleArray(FEATURE_COUNT) }
+    repeat(TRAINING_STEPS) {
+      val gradients = Array(CLASS_COUNT) { DoubleArray(FEATURE_COUNT) }
+      rows.forEach { item ->
+        val x = featureVector(item.row.momentumPct, item.row.volatilityPct,
+          item.row.liquidityChangePct, parseRegime(item.row.marketRegime))
+        val probabilities = softmax(weights, x)
+        for (clazz in 0 until CLASS_COUNT) {
+          val error = probabilities[clazz] - if (item.label == clazz) 1.0 else 0.0
+          for (feature in 0 until FEATURE_COUNT) {
+            gradients[clazz][feature] += error * x[feature]
+          }
+        }
+      }
+      for (clazz in 0 until CLASS_COUNT) {
+        for (feature in 0 until FEATURE_COUNT) {
+          val penalty = if (feature == 0) 0.0 else L2 * weights[clazz][feature]
+          weights[clazz][feature] -= LEARNING_RATE *
+            (gradients[clazz][feature] / rows.size + penalty)
+        }
+      }
+    }
+    return weights
+  }
+
+  private fun chronologicalHoldoutBrier(rows: List<LabeledRow>): HoldoutBrier? {
+    if (rows.size < 60) return null
+    val split = (rows.size * 0.8).toInt().coerceIn(30, rows.lastIndex)
+    val train = rows.take(split)
+    val test = rows.drop(split)
+    val model = fitModel(train) ?: return null
+    val trainClassCounts = IntArray(CLASS_COUNT)
+    train.forEach { trainClassCounts[it.label]++ }
+    val baseline = DoubleArray(CLASS_COUNT) { trainClassCounts[it].toDouble() / train.size }
+
+    var modelError = 0.0
+    var baselineError = 0.0
+    test.forEach { item ->
+      val probabilities = predict(model, parseRegime(item.row.marketRegime),
+        item.row.momentumPct, item.row.volatilityPct, item.row.liquidityChangePct)
+      for (clazz in 0 until CLASS_COUNT) {
+        val actual = if (item.label == clazz) 1.0 else 0.0
+        modelError += (probabilities[clazz] - actual) * (probabilities[clazz] - actual)
+        baselineError += (baseline[clazz] - actual) * (baseline[clazz] - actual)
+      }
+    }
+    val denominator = test.size * CLASS_COUNT.toDouble()
+    return HoldoutBrier(modelError / denominator, baselineError / denominator)
+  }
+
+  private fun predict(
+    weights: Array<DoubleArray>,
     regime: MarketRegime,
     momentumPct: Double,
     volatilityPct: Double,
     liquidityChangePct: Double
-  ): Double? {
-    if (rows.size < 12) return null
-    fun vector(r: TradePredictionEntity): DoubleArray = doubleArrayOf(
-      1.0,
-      (r.momentumPct / 20.0).coerceIn(-5.0, 5.0),
-      (r.volatilityPct / 10.0).coerceIn(0.0, 10.0),
-      (r.liquidityChangePct / 20.0).coerceIn(-5.0, 5.0),
-      if (r.marketRegime == MarketRegime.BULLISH_MOMENTUM.name) 1.0 else 0.0,
-      if (r.marketRegime == MarketRegime.BEARISH_MOMENTUM.name) 1.0 else 0.0,
-      if (r.marketRegime == MarketRegime.HIGH_VOLATILITY.name) 1.0 else 0.0,
-      if (r.marketRegime == MarketRegime.SIDEWAYS.name) 1.0 else 0.0
-    )
-    val weights = DoubleArray(8)
-    val rate = 0.04
-    repeat(300) {
-      val gradient = DoubleArray(weights.size)
-      rows.forEach { row ->
-        val x = vector(row)
-        val z = weights.indices.sumOf { weights[it] * x[it] }.coerceIn(-20.0, 20.0)
-        val prediction = 1.0 / (1.0 + kotlin.math.exp(-z))
-        val label = if ((row.outcomeNetReturnPct ?: 0.0) > 0.0) 1.0 else 0.0
-        for (i in weights.indices) gradient[i] += (prediction - label) * x[i]
-      }
-      for (i in weights.indices) {
-        val regularization = if (i == 0) 0.0 else 0.02 * weights[i]
-        weights[i] -= rate * (gradient[i] / rows.size + regularization)
-      }
+  ): DoubleArray = softmax(weights,
+    featureVector(momentumPct, volatilityPct, liquidityChangePct, regime))
+
+  private fun featureVector(
+    momentumPct: Double,
+    volatilityPct: Double,
+    liquidityChangePct: Double,
+    regime: MarketRegime
+  ): DoubleArray = doubleArrayOf(
+    1.0,
+    (momentumPct / 10.0).coerceIn(-5.0, 5.0),
+    (volatilityPct / 8.0).coerceIn(0.0, 10.0),
+    (liquidityChangePct / 10.0).coerceIn(-5.0, 5.0),
+    if (regime == MarketRegime.BULLISH_MOMENTUM) 1.0 else 0.0,
+    if (regime == MarketRegime.BEARISH_MOMENTUM) 1.0 else 0.0,
+    if (regime == MarketRegime.HIGH_VOLATILITY) 1.0 else 0.0,
+    if (regime == MarketRegime.SIDEWAYS) 1.0 else 0.0
+  )
+
+  private fun parseRegime(value: String): MarketRegime =
+    runCatching { MarketRegime.valueOf(value) }.getOrDefault(MarketRegime.INSUFFICIENT_DATA)
+
+  private fun softmax(weights: Array<DoubleArray>, x: DoubleArray): DoubleArray {
+    val logits = DoubleArray(CLASS_COUNT) { clazz ->
+      weights[clazz].indices.sumOf { weights[clazz][it] * x[it] }.coerceIn(-30.0, 30.0)
     }
-    val x = doubleArrayOf(
-      1.0,
-      (momentumPct / 20.0).coerceIn(-5.0, 5.0),
-      (volatilityPct / 10.0).coerceIn(0.0, 10.0),
-      (liquidityChangePct / 20.0).coerceIn(-5.0, 5.0),
-      if (regime == MarketRegime.BULLISH_MOMENTUM) 1.0 else 0.0,
-      if (regime == MarketRegime.BEARISH_MOMENTUM) 1.0 else 0.0,
-      if (regime == MarketRegime.HIGH_VOLATILITY) 1.0 else 0.0,
-      if (regime == MarketRegime.SIDEWAYS) 1.0 else 0.0
-    )
-    val z = weights.indices.sumOf { weights[it] * x[it] }.coerceIn(-20.0, 20.0)
-    return (1.0 / (1.0 + kotlin.math.exp(-z))).takeIf { it.isFinite() }
+    val maxLogit = logits.maxOrNull() ?: 0.0
+    val exps = DoubleArray(CLASS_COUNT) { exp((logits[it] - maxLogit).coerceIn(-60.0, 0.0)) }
+    val total = exps.sum().takeIf { it.isFinite() && it > 0.0 } ?: return doubleArrayOf(1.0 / 3, 1.0 / 3, 1.0 / 3)
+    return DoubleArray(CLASS_COUNT) { exps[it] / total }
   }
 
+  private fun blend(a: DoubleArray, b: DoubleArray, weight: Double): DoubleArray =
+    DoubleArray(CLASS_COUNT) { a[it] * (1.0 - weight) + b[it] * weight }
+
+  private fun normalize(values: DoubleArray): DoubleArray {
+    val safe = DoubleArray(CLASS_COUNT) { values[it].takeIf { v -> v.isFinite() && v >= 0.0 } ?: 0.0 }
+    val sum = safe.sum()
+    return if (sum > 0.0) DoubleArray(CLASS_COUNT) { safe[it] / sum }
+      else doubleArrayOf(1.0 / 3, 1.0 / 3, 1.0 / 3)
+  }
+
+  /** Binary Brier diagnostic retained for legacy forecast dashboards. */
   fun calibrate(outcomes: List<Pair<Double, Boolean>>): ProbabilityCalibration {
     val valid = outcomes.filter { it.first.isFinite() && it.first in 0.0..1.0 }
     if (valid.isEmpty()) return ProbabilityCalibration(0, 0.0, 0.0)
@@ -212,16 +404,25 @@ object ProbabilityEngine {
     require(averageLossPct.isFinite() && averageLossPct >= 0.0)
     require(roundTripCostPct.isFinite() && roundTripCostPct >= 0.0)
     require(priorWinRate in 0.0..1.0)
+
     val n = wins + losses + other
     val priorStrength = 2.0
-    val pWin = (wins + priorWinRate * priorStrength) / (n + priorStrength)
-    val pLoss = (losses + (1.0 - priorWinRate) * priorStrength) / (n + priorStrength)
-    val pOther = other.toDouble() / (n + priorStrength)
+    val denominator = n + priorStrength
+    val pWin = (wins + priorWinRate * priorStrength) / denominator
+    val pLoss = (losses + (1.0 - priorWinRate) * priorStrength) / denominator
+    val pOther = other.toDouble() / denominator
     val expected = pWin * averageWinPct - pLoss * averageLossPct - roundTripCostPct
+
     return ProbabilityEstimate(
-      pWin.coerceIn(0.0, 1.0), pLoss.coerceIn(0.0, 1.0),
-      pOther.coerceIn(0.0, 1.0), (n.toDouble() / (n + 30.0)).coerceIn(0.0, 1.0), expected,
-      averageWinPct, averageLossPct, roundTripCostPct
+      probabilityProfit = pWin,
+      probabilityLoss = pLoss,
+      probabilityOther = pOther,
+      confidence = (n.toDouble() / (n + 30.0)).coerceIn(0.0, 1.0),
+      expectedNetReturnPct = expected,
+      averageWinPct = averageWinPct,
+      averageLossPct = averageLossPct,
+      roundTripCostPct = roundTripCostPct,
+      evidenceSufficient = n >= MIN_TRAINING_SAMPLES
     )
   }
 }
@@ -233,7 +434,7 @@ data class KellyAllocation(
   val edgeAvailable: Boolean
 )
 
-/** Conservative quarter-Kelly sizing. This is a ceiling, never an instruction to exceed configured limits. */
+/** Fractional Kelly is only a sizing ceiling; external wallet/exposure/risk caps remain authoritative. */
 object FractionalKellyEngine {
   fun calculate(
     probabilityProfit: Double,
@@ -244,21 +445,33 @@ object FractionalKellyEngine {
     stopLossPct: Double,
     maxTradeSizeSol: Double,
     spendableSol: Double,
-    fraction: Double = 0.25
+    fraction: Double = 0.25,
+    probabilityLoss: Double? = null
   ): KellyAllocation {
+    val inputs = listOf(probabilityProfit, averageWinPct, averageLossPct, walletBalanceSol,
+      riskPerTradePct, stopLossPct, maxTradeSizeSol, spendableSol, fraction)
+    if (inputs.any { !it.isFinite() } || walletBalanceSol <= 0.0 ||
+      averageWinPct <= 0.0 || averageLossPct <= 0.0 || stopLossPct <= 0.0 ||
+      riskPerTradePct <= 0.0 || maxTradeSizeSol <= 0.0 || spendableSol <= 0.0) {
+      return KellyAllocation(0.0, 0.0, 0.0, false)
+    }
+
     val p = probabilityProfit.coerceIn(0.0, 1.0)
-    val win = averageWinPct.coerceAtLeast(0.0)
-    val loss = averageLossPct.coerceAtLeast(0.0)
-    val b = if (loss > 0.0) win / loss else 0.0
-    val full = if (b > 0.0) (p - (1.0 - p) / b).coerceAtLeast(0.0) else 0.0
+    val q = (probabilityLoss ?: (1.0 - p)).takeIf { it.isFinite() }
+      ?.coerceIn(0.0, 1.0 - p) ?: (1.0 - p)
+    val b = averageWinPct / averageLossPct
+    val decisiveProbability = p + q
+    val full = if (decisiveProbability > 0.0) {
+      ((p * b - q) / (b * decisiveProbability)).coerceAtLeast(0.0).coerceAtMost(1.0)
+    } else 0.0
     val fractional = (full * fraction.coerceIn(0.0, 1.0)).coerceIn(0.0, 1.0)
-    val riskBudget = walletBalanceSol.coerceAtLeast(0.0) *
-      (riskPerTradePct.coerceIn(0.0, 100.0) / 100.0)
-    val stopFraction = (stopLossPct / 100.0).coerceIn(0.01, 1.0)
+    val riskBudget = walletBalanceSol * (riskPerTradePct.coerceIn(0.0, 100.0) / 100.0)
+    val stopFraction = (stopLossPct / 100.0).coerceIn(0.0001, 1.0)
     val riskCap = riskBudget / stopFraction
-    val kellyCap = walletBalanceSol.coerceAtLeast(0.0) * fractional
-    val recommended = minOf(kellyCap, riskCap, maxTradeSizeSol.coerceAtLeast(0.0),
-      spendableSol.coerceAtLeast(0.0))
+    val kellyCap = walletBalanceSol * fractional
+    val recommended = minOf(kellyCap, riskCap, maxTradeSizeSol, spendableSol)
+      .takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+
     return KellyAllocation(full, fractional, recommended, full > 0.0 && recommended >= 0.001)
   }
 }
@@ -281,18 +494,13 @@ object ExitQualityEngine {
       averageCapturePct = valid.map { (realized, mfe, _) ->
         (realized / mfe * 100.0).coerceIn(-100.0, 150.0)
       }.average(),
-      averageGivebackPct = valid.map { (realized, mfe, _) ->
-        (mfe - realized).coerceAtLeast(0.0)
-      }.average(),
+      averageGivebackPct = valid.map { (realized, mfe, _) -> (mfe - realized).coerceAtLeast(0.0) }.average(),
       averageAdverseExcursionPct = valid.map { it.third }.average()
     )
   }
 }
 
-data class StrategyResult(
-  val strategyId: String,
-  val netReturnsPct: List<Double>
-)
+data class StrategyResult(val strategyId: String, val netReturnsPct: List<Double>)
 
 data class StrategyScore(
   val strategyId: String,
@@ -305,13 +513,16 @@ data class StrategyScore(
   val eligibleForPromotion: Boolean
 )
 
+/** Ranks realized, chronologically ordered strategy returns; it does not infer future performance. */
 object StrategyTournament {
   const val MIN_PROMOTION_SAMPLES = 30
+
   fun rank(results: List<StrategyResult>, drawdownPenalty: Double = 0.35): List<StrategyScore> {
     require(drawdownPenalty >= 0.0 && drawdownPenalty.isFinite())
     return results.mapNotNull { result ->
       val samples = result.netReturnsPct.filter { it.isFinite() }
       if (samples.isEmpty()) return@mapNotNull null
+
       var equity = 1.0
       var peak = 1.0
       var maxDrawdown = 0.0
@@ -320,20 +531,31 @@ object StrategyTournament {
         peak = maxOf(peak, equity)
         if (peak > 0.0) maxDrawdown = maxOf(maxDrawdown, (peak - equity) / peak * 100.0)
       }
-      val wins = samples.count { it > 0.0 }
+
       val gains = samples.filter { it > 0.0 }.sum()
       val losses = -samples.filter { it < 0.0 }.sum()
-      val expectancy = samples.average()
       val profitFactor = when {
         losses > 0.0 -> gains / losses
         gains > 0.0 -> Double.POSITIVE_INFINITY
         else -> 0.0
       }
-      // Shrink small-sample results toward zero so a few lucky trades do not dominate.
+      val expectancy = samples.average()
       val support = samples.size.toDouble() / (samples.size + 20.0)
       val score = (expectancy - maxDrawdown * drawdownPenalty) * support
-      StrategyScore(result.strategyId, samples.size, wins.toDouble() / samples.size * 100.0,
-        expectancy, profitFactor, maxDrawdown, score, samples.size >= MIN_PROMOTION_SAMPLES)
-    }.sortedWith(compareByDescending<StrategyScore> { it.eligibleForPromotion }.thenByDescending { it.tournamentScore })
+
+      StrategyScore(
+        strategyId = result.strategyId,
+        trades = samples.size,
+        winRatePct = samples.count { it > 0.0 }.toDouble() / samples.size * 100.0,
+        expectancyPct = expectancy,
+        profitFactor = profitFactor,
+        maxDrawdownPct = maxDrawdown,
+        tournamentScore = score,
+        eligibleForPromotion = samples.size >= MIN_PROMOTION_SAMPLES
+      )
+    }.sortedWith(
+      compareByDescending<StrategyScore> { it.eligibleForPromotion }
+        .thenByDescending { it.tournamentScore }
+    )
   }
 }
