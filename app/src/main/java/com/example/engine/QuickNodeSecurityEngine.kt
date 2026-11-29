@@ -31,9 +31,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     val decimals = supplyInfo.optInt("decimals", -1)
     if (decimals !in 0..18 || supplyRaw <= BigInteger.ZERO) return null
 
-    val ownerBalances = tokenOwnerBalances(mint) ?: return partialAudit(
-      mint, mintAuthority, freezeAuthority, "UNKNOWN: Token-account owner enumeration failed"
-    )
+    val ownerBalances = tokenOwnerBalances(mint) ?: return null
     val topTenPct = percentage(ownerBalances.values.sortedDescending().take(10)
       .fold(BigInteger.ZERO, BigInteger::add), supplyRaw)
     val creator = market?.creator?.takeIf { it.isNotBlank() && it != ZERO_ADDRESS }
@@ -52,12 +50,13 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     if (creator == null) risks += "UNKNOWN: Creator identity not verified from PumpSwap pool"
     else if (creatorPct == null) risks += "UNKNOWN: Verified creator token balance unavailable"
     if (lpBurnPct == null) risks += "UNKNOWN: LP mint burn/lock distribution not proven"
+    else if (lpBurnPct < 99.99) risks += "UNKNOWN: only ${"%.2f".format(java.util.Locale.US, lpBurnPct)}% of LP supply is provably at the incinerator"
     else risks += "LP mint: ${"%.2f".format(java.util.Locale.US, lpBurnPct)}% held by the canonical incinerator or zero-supply burn"
     // Insider/bundler detection is intentionally outside this first implementation.
     risks += "NOT IMPLEMENTED: insider and bundler clustering"
 
     val requestedChecksComplete = mintAuthority != null && freezeAuthority != null &&
-      topTenPct != null && creatorPct != null && lpBurnPct != null
+      topTenPct != null && creatorPct != null && lpBurnPct != null && lpBurnPct >= 99.99
     val level = when {
       mintAuthority == false || freezeAuthority == false -> "Danger"
       requestedChecksComplete -> "Good"
