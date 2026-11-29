@@ -40,8 +40,9 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     val holderBalances = tokenOwnerBalances(mint, excludedVaults) ?: return null
     if (holderBalances.totalAmount != supplyRaw) return null
     val ownerBalances = holderBalances.byOwner
+    val circulatingHolderSupply = ownerBalances.values.fold(BigInteger.ZERO, BigInteger::add)
     val topTenPct = percentage(ownerBalances.values.sortedDescending().take(10)
-      .fold(BigInteger.ZERO, BigInteger::add), supplyRaw)
+      .fold(BigInteger.ZERO, BigInteger::add), circulatingHolderSupply)
     val creator = market?.creator?.takeIf { it.isNotBlank() && it != ZERO_ADDRESS }
     val creatorRaw = creator?.let { owner -> ownerBalances[owner] ?: BigInteger.ZERO }
     val creatorPct = if (creator != null && creatorRaw != null) percentage(creatorRaw, supplyRaw) else null
