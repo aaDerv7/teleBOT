@@ -313,7 +313,8 @@ class AgentOrchestrator(
       marketCapUsd = 0.0,
       pool = pool,
       migrationSignature = migration.signature.takeIf { it.isNotBlank() },
-      firstSeenAtMs = System.currentTimeMillis()
+      firstSeenAtMs = System.currentTimeMillis(),
+      poolAddressHint = migration.pool.takeIf { it.isNotBlank() && !it.equals("PumpSwap", true) && !it.equals("Raydium", true) }
     )
     // Publish the pair to the UI/Analyst queue before writing non-critical log rows.
     processScoutSignal(signal, config)
@@ -376,7 +377,9 @@ class AgentOrchestrator(
     } else null
 
     val market = runCatching {
-      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature)
+      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, candidate.poolAddressHint) { reason ->
+        repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
+      }
     }.getOrNull()
 
     if (market == null) {
@@ -430,7 +433,9 @@ class AgentOrchestrator(
     }
 
     val market = runCatching {
-      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature)
+      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, candidate.poolAddressHint) { reason ->
+        repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
+      }
     }.getOrNull()
     if (market == null) {
       pending.retryCount += 1
