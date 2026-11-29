@@ -504,7 +504,7 @@ fun SettingsScreen(
       item {
         AgentConfigSection(title = "QUICKNODE RPC • ANALYST", accentColor = AnalystTint) {
           Text(
-            text = if (quickNodeCredentialsSaved) "QuickNode endpoint and token saved securely on this device" else "QuickNode credentials required • Analyst entries remain blocked until configured",
+            text = if (quickNodeCredentialsSaved) "QuickNode endpoint saved on device • API token encrypted with Android Keystore" else "QuickNode credentials required • Analyst entries remain blocked until configured",
             color = if (quickNodeCredentialsSaved) ProfitGreen else TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
@@ -550,7 +550,7 @@ fun SettingsScreen(
             colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
           ) { Text("Save QuickNode Credentials") }
           Text(
-            text = "Used only by ANALYST over HTTPS JSON-RPC. Token is encrypted with Android Keystore and sent in the x-token header. Jupiter remains reserved for RISK.",
+            text = "Used only by ANALYST over HTTPS JSON-RPC. API token is encrypted with Android Keystore and sent in the x-token header; the endpoint URL is stored as a non-secret setting. Jupiter remains reserved for RISK.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
