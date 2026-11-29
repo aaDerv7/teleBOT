@@ -70,7 +70,8 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val lpMint: String,
     val lpSupplyRaw: BigInteger,
     val baseVault: String,
-    val quoteVault: String
+    val quoteVault: String,
+    val virtualQuoteReservesRaw: BigInteger = BigInteger.ZERO
   )
 
   suspend fun resolve(
@@ -158,8 +159,15 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     ) ?: return null
     val vaultValues = vaultBatch.optJSONArray("value") ?: return null
     if (vaultValues.length() != 2) return null
-    val tokenVault = tokenAccountAmount(tokenVaultAddress, mint, decimals, vaultValues.optJSONObject(0), poolState.address) ?: return null
-    val quoteVault = tokenAccountAmount(quoteVaultAddress, quoteMint, quoteDecimals, vaultValues.optJSONObject(1), poolState.address) ?: return null
+    val rawTokenVault = tokenAccountAmount(tokenVaultAddress, mint, decimals, vaultValues.optJSONObject(0), poolState.address) ?: return null
+    val rawQuoteVault = tokenAccountAmount(quoteVaultAddress, quoteMint, quoteDecimals, vaultValues.optJSONObject(1), poolState.address) ?: return null
+    // PumpSwap's appended virtual_quote_reserves belongs to pool.quote_mint.
+    // Add it to whichever side is the pool's quote mint before calculating spot price/TVL.
+    val virtualQuoteDecimals = if (tokenIsBase) quoteDecimals else decimals
+    val virtualQuote = BigDecimal(poolState.virtualQuoteReservesRaw)
+      .divide(BigDecimal.TEN.pow(virtualQuoteDecimals), MathContext.DECIMAL128)
+    val tokenVault = if (tokenIsBase) rawTokenVault else rawTokenVault.add(virtualQuote)
+    val quoteVault = if (tokenIsBase) rawQuoteVault.add(virtualQuote) else rawQuoteVault
     val validQuoteUsdValue = readVerifiedPythUsd(quoteFeed) ?: return null
     val quoteUsd = BigDecimal.valueOf(validQuoteUsdValue)
     if (tokenVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) return null
@@ -215,6 +223,11 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val quoteVault = key(bytes, offset); offset += 32
     val lpSupplyRaw = unsignedLittleEndian(bytes.copyOfRange(offset, offset + 8)); offset += 8
     val coinCreator = key(bytes, offset)
+    // Current PumpSwap layout appends mayhem/cashback flags, then i128 virtual_quote_reserves.
+    // Older 243-byte pool accounts have no appended field and correctly default to zero.
+    val virtualQuoteReservesRaw = if (bytes.size >= 261) {
+      BigInteger(bytes.copyOfRange(245, 261).reversedArray())
+    } else BigInteger.ZERO
     if (listOf(poolCreator, baseMint, quoteMint, lpMint, baseVault, quoteVault, coinCreator).any { it.isBlank() }) return null
     val expectedPda = derivePda(
       listOf(
@@ -227,7 +240,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       PUMPSWAP_PROGRAM_ID
     ) ?: return null
     if (expectedPda != address) return null
-    return PoolState(address, poolCreator, coinCreator, index, baseMint, quoteMint, lpMint, lpSupplyRaw, baseVault, quoteVault)
+    return PoolState(address, poolCreator, coinCreator, index, baseMint, quoteMint, lpMint, lpSupplyRaw, baseVault, quoteVault, virtualQuoteReservesRaw)
   }
 
   suspend fun tokenAccountAmount(address: String, expectedMint: String, decimals: Int, suppliedAccount: JSONObject? = null, expectedAuthority: String? = null): BigDecimal? {
