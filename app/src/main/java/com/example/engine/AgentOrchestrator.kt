@@ -298,6 +298,7 @@ class AgentOrchestrator(
       liquidityUsd = 0.0,
       marketCapUsd = 0.0,
       pool = pool,
+      migrationSignature = migration.signature.takeIf { it.isNotBlank() },
       firstSeenAtMs = System.currentTimeMillis()
     )
     // Publish the pair to the UI/Analyst queue before writing non-critical log rows.
