@@ -49,6 +49,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     private const val USDC_USD_FEED = "eaa020c61cc479712813461ce153894a96a6c00b21ed0cfc2798d1f9a9e9c94a"
     private const val USDT_USD_FEED = "2b89b9dc8fdf9f34709a5b106b472f0f39bb6ca9ce04b0fd7f2e971688e2e53b"
     private const val POOL_ACCOUNT_SIZE = 243
+    private val CREATE_POOL_DISCRIMINATOR = byteArrayOf(233.toByte(), 146.toByte(), 209.toByte(), 142.toByte(), 207.toByte(), 104.toByte(), 64.toByte(), 188.toByte())
   }
 
   data class PoolState(
@@ -75,9 +76,11 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     if (txMeta.opt("err") != null && txMeta.opt("err") != JSONObject.NULL) return null
     val keys = transactionKeys(tx)
     if (keys.isEmpty() || PUMPSWAP_PROGRAM_ID !in keys) return null
+    val poolCandidates = pumpSwapPoolCandidates(tx)
+    if (poolCandidates.isEmpty()) return null
 
     var pool: PoolState? = null
-    for (key in keys.distinct()) {
+    for (key in poolCandidates.distinct()) {
       val candidate = decodePool(key) ?: continue
       if (candidate.baseMint == mint || candidate.quoteMint == mint) {
         pool = candidate
@@ -301,6 +304,29 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val encoded = if (raw.size > 1 && raw[0] == 0.toByte()) raw.copyOfRange(1, raw.size) else raw
     val zeros = value.takeWhile { it == '1' }.length
     return ByteArray(zeros) + if (number == BigInteger.ZERO) ByteArray(0) else encoded
+  }
+
+  private fun pumpSwapPoolCandidates(tx: JSONObject): List<String> {
+    val result = tx.optJSONObject("result") ?: tx
+    val message = result.optJSONObject("transaction")?.optJSONObject("message") ?: return emptyList()
+    val meta = result.optJSONObject("meta")
+    val instructions = mutableListOf<JSONObject>()
+    val topLevel = message.optJSONArray("instructions") ?: JSONArray()
+    for (i in 0 until topLevel.length()) topLevel.optJSONObject(i)?.let(instructions::add)
+    val innerGroups = meta?.optJSONArray("innerInstructions") ?: JSONArray()
+    for (i in 0 until innerGroups.length()) {
+      val group = innerGroups.optJSONObject(i) ?: continue
+      val inner = group.optJSONArray("instructions") ?: continue
+      for (j in 0 until inner.length()) inner.optJSONObject(j)?.let(instructions::add)
+    }
+
+    return instructions.mapNotNull { instruction ->
+      if (instruction.optString("programId") != PUMPSWAP_PROGRAM_ID) return@mapNotNull null
+      val data = decodeBase58(instruction.optString("data")) ?: return@mapNotNull null
+      if (data.size < 8 || !data.copyOfRange(0, 8).contentEquals(CREATE_POOL_DISCRIMINATOR)) return@mapNotNull null
+      val accounts = instruction.optJSONArray("accounts") ?: return@mapNotNull null
+      accounts.optString(0).takeIf { it.isNotBlank() }
+    }
   }
 
   private fun transactionKeys(tx: JSONObject): List<String> {
