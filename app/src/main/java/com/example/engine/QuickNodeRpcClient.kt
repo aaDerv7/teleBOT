@@ -141,7 +141,7 @@ class QuickNodeRpcClient(
     "getTransaction",
     JSONArray().put(signature).put(
       JSONObject()
-        .put("encoding", "jsonParsed")
+        .put("encoding", "json")
         .put("commitment", "confirmed")
         .put("maxSupportedTransactionVersion", 0)
     )
