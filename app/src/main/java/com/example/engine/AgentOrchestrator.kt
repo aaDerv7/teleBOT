@@ -38,9 +38,9 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
-private data class PendingJupiterCandidate(
+private data class PendingQuickNodeCandidate(
   val candidate: NewPairSignal,
-  var rugCheck: Deferred<RugCheckData?>,
+  var rugCheck: Deferred<AnalystSecurityData?>,
   val firstSeenAtMs: Long,
   var reuseVerificationSnapshot: Boolean = false,
   var verificationSnapshotCheckedAtMs: Long? = null,
@@ -52,11 +52,11 @@ private data class ReentryRiskWatch(
   val symbol: String,
   val pool: String,
   val queuedAtMillis: Long,
-  val deferred: CompletableDeferred<JupiterMarketData?>
+  val deferred: CompletableDeferred<QuickNodeMarketData?>
 )
 
 private data class VerificationSnapshot(
-  val rugCheck: RugCheckData,
+  val rugCheck: AnalystSecurityData,
   val pool: String,
   val checkedAtMs: Long
 )
@@ -86,7 +86,7 @@ class AgentOrchestrator(
     private const val RISK_POLL_INTERVAL_MS = 1_050L
     private const val PENDING_MARKET_TTL_MS = 6_150L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
-    private const val JUPITER_RETRY_INTERVAL_MS = 2_000L
+    private const val QUICKNODE_RETRY_INTERVAL_MS = 2_000L
     private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
   }
@@ -100,7 +100,7 @@ class AgentOrchestrator(
 
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
   // Pending Jupiter indexing queue is lower priority than every newly migrated pair.
-  private val pendingJupiterCandidates = LinkedHashMap<String, PendingJupiterCandidate>()
+  private val pendingQuickNodeCandidates = LinkedHashMap<String, PendingQuickNodeCandidate>()
   private val quickNodeRpc = QuickNodeRpcClient(
     endpointProvider = { walletStore.quickNodeEndpoint() },
     tokenProvider = { walletStore.quickNodeToken() }
@@ -195,26 +195,26 @@ class AgentOrchestrator(
         if (newCandidate != null) {
           // One dispatcher owns the entire Analyst candidate pool. New migrations
           // are serviced first; pending-index retries use only otherwise available turns.
-          scope.launch { beginJupiterCandidate(newCandidate, _currentConfig.value) }
+          scope.launch { beginQuickNodeCandidate(newCandidate, _currentConfig.value) }
           continue
         }
 
-        val nextPending = synchronized(pendingJupiterCandidates) {
-          pendingJupiterCandidates.values.minByOrNull { it.nextRetryAtMs }
+        val nextPending = synchronized(pendingQuickNodeCandidates) {
+          pendingQuickNodeCandidates.values.minByOrNull { it.nextRetryAtMs }
         }
         val now = System.currentTimeMillis()
         if (nextPending != null && nextPending.nextRetryAtMs <= now) {
-          synchronized(pendingJupiterCandidates) {
-            pendingJupiterCandidates.remove(nextPending.candidate.contractAddress)
+          synchronized(pendingQuickNodeCandidates) {
+            pendingQuickNodeCandidates.remove(nextPending.candidate.contractAddress)
           }
-          scope.launch { retryPendingJupiterCandidate(nextPending, _currentConfig.value) }
+          scope.launch { retryPendingQuickNodeCandidate(nextPending, _currentConfig.value) }
           continue
         }
 
         val waitMs = nextPending?.let { (it.nextRetryAtMs - now).coerceAtLeast(1L) }
         if (waitMs == null) {
           val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-          scope.launch { beginJupiterCandidate(candidate, _currentConfig.value) }
+          scope.launch { beginQuickNodeCandidate(candidate, _currentConfig.value) }
         } else {
           // Re-check the priority queue frequently while waiting so a fresh migration
           // is never held behind a sleeping pending-token timer.
@@ -348,10 +348,10 @@ class AgentOrchestrator(
   }
 
 
-  private suspend fun beginJupiterCandidate(candidate: NewPairSignal, config: AgentConfig) {
+  private suspend fun beginQuickNodeCandidate(candidate: NewPairSignal, config: AgentConfig) {
     val isReentry = reentryCandidateMints.remove(candidate.contractAddress)
-    val alreadyPending = synchronized(pendingJupiterCandidates) {
-      pendingJupiterCandidates.containsKey(candidate.contractAddress)
+    val alreadyPending = synchronized(pendingQuickNodeCandidates) {
+      pendingQuickNodeCandidates.containsKey(candidate.contractAddress)
     }
     if (alreadyPending) return
 
@@ -368,16 +368,16 @@ class AgentOrchestrator(
     }.getOrNull()
 
     if (market == null) {
-      val noAudit = scope.async<RugCheckData?> { null }
+      val noAudit = scope.async<AnalystSecurityData?> { null }
       if (System.currentTimeMillis() - candidate.firstSeenAtMs >= PENDING_MARKET_TTL_MS) {
-        skipUnindexedJupiterCandidate(candidate, noAudit)
+        skipUnresolvedQuickNodeCandidate(candidate, noAudit)
       } else {
-        enqueuePendingJupiter(PendingJupiterCandidate(
+        enqueuePendingQuickNode(PendingQuickNodeCandidate(
           candidate = candidate,
           rugCheck = noAudit,
           firstSeenAtMs = candidate.firstSeenAtMs,
           retryCount = 0,
-          nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
+          nextRetryAtMs = System.currentTimeMillis() + QUICKNODE_RETRY_INTERVAL_MS
         ))
       }
       return
@@ -406,14 +406,14 @@ class AgentOrchestrator(
     )
   }
 
-  private suspend fun retryPendingJupiterCandidate(
-    pending: PendingJupiterCandidate,
+  private suspend fun retryPendingQuickNodeCandidate(
+    pending: PendingQuickNodeCandidate,
     config: AgentConfig
   ) {
     val candidate = pending.candidate
     val ageMs = System.currentTimeMillis() - pending.firstSeenAtMs
     if (ageMs >= PENDING_MARKET_TTL_MS) {
-      skipUnindexedJupiterCandidate(candidate, pending.rugCheck)
+      skipUnresolvedQuickNodeCandidate(candidate, pending.rugCheck)
       return
     }
 
@@ -422,8 +422,8 @@ class AgentOrchestrator(
     }.getOrNull()
     if (market == null) {
       pending.retryCount += 1
-      pending.nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
-      enqueuePendingJupiter(pending)
+      pending.nextRetryAtMs = System.currentTimeMillis() + QUICKNODE_RETRY_INTERVAL_MS
+      enqueuePendingQuickNode(pending)
       return
     }
 
@@ -448,9 +448,9 @@ class AgentOrchestrator(
     )
   }
 
-  private suspend fun skipUnindexedJupiterCandidate(
+  private suspend fun skipUnresolvedQuickNodeCandidate(
     candidate: NewPairSignal,
-    rugCheck: Deferred<RugCheckData?>
+    rugCheck: Deferred<AnalystSecurityData?>
   ) {
     val rug = withTimeoutOrNull(150L) { runCatching { rugCheck.await() }.getOrNull() }
     if (rug == null) rugCheck.cancel()
@@ -466,7 +466,7 @@ class AgentOrchestrator(
       insiderPct = rug?.insiderPct,
       liquidityUsd = null,
       marketCapUsd = null,
-      reasons = listOf("Jupiter market data not indexed within 6.15 seconds"),
+      reasons = listOf("QuickNode PumpSwap pool could not be validated within 6.15 seconds"),
       tokenName = rug?.name?.takeIf { it.isNotBlank() }
     )
     synchronized(analystAuditsLock) {
@@ -480,14 +480,14 @@ class AgentOrchestrator(
     )
   }
 
-  private suspend fun enqueuePendingJupiter(pending: PendingJupiterCandidate) {
+  private suspend fun enqueuePendingQuickNode(pending: PendingQuickNodeCandidate) {
     val mint = pending.candidate.contractAddress
-    synchronized(pendingJupiterCandidates) {
-      if (pendingJupiterCandidates.containsKey(mint)) return
-      if (pendingJupiterCandidates.size >= MAX_PENDING_MARKET_CANDIDATES) {
-        val oldest = pendingJupiterCandidates.values.minByOrNull { it.firstSeenAtMs }
+    synchronized(pendingQuickNodeCandidates) {
+      if (pendingQuickNodeCandidates.containsKey(mint)) return
+      if (pendingQuickNodeCandidates.size >= MAX_PENDING_MARKET_CANDIDATES) {
+        val oldest = pendingQuickNodeCandidates.values.minByOrNull { it.firstSeenAtMs }
         if (oldest != null) {
-          pendingJupiterCandidates.remove(oldest.candidate.contractAddress)
+          pendingQuickNodeCandidates.remove(oldest.candidate.contractAddress)
           oldest.rugCheck.cancel()
           scope.launch {
             repository.addLog(AgentType.ANALYST, LogLevel.WARN,
@@ -495,7 +495,7 @@ class AgentOrchestrator(
           }
         }
       }
-      pendingJupiterCandidates[mint] = pending
+      pendingQuickNodeCandidates[mint] = pending
     }
     // Pending QuickNode pool discovery retries stay internal; keep Logs focused on actionable events.
     synchronized(analystAuditsLock) {
@@ -523,8 +523,8 @@ class AgentOrchestrator(
   private fun launchSecurityAuditCompletion(
     candidate: NewPairSignal,
     config: AgentConfig,
-    rugDeferred: Deferred<RugCheckData?>,
-    market: JupiterMarketData,
+    rugDeferred: Deferred<AnalystSecurityData?>,
+    market: QuickNodeMarketData,
     refreshVerificationSnapshot: Boolean,
     recordMarketTick: Boolean
   ) {
@@ -559,8 +559,8 @@ class AgentOrchestrator(
   private suspend fun evaluateAnalystCandidate(
     candidate: NewPairSignal,
     config: AgentConfig,
-    rug: RugCheckData?,
-    jupiter: JupiterMarketData,
+    rug: AnalystSecurityData?,
+    jupiter: QuickNodeMarketData,
     refreshVerificationSnapshot: Boolean = true,
     recordMarketTick: Boolean = true,
     securityAuditTimedOut: Boolean = false
@@ -799,7 +799,7 @@ class AgentOrchestrator(
     report: AnalystAuditRecord,
     pool: String,
     config: AgentConfig,
-    marketRefresh: Deferred<JupiterMarketData?>? = null,
+    marketRefresh: Deferred<QuickNodeMarketData?>? = null,
   ) {
     val mintMutex = mintEntryMutexes.computeIfAbsent(report.mint) { Mutex() }
     mintMutex.withLock {
@@ -811,7 +811,7 @@ class AgentOrchestrator(
     initialReport: AnalystAuditRecord,
     pool: String,
     inputConfig: AgentConfig,
-    marketRefresh: Deferred<JupiterMarketData?>? = null,
+    marketRefresh: Deferred<QuickNodeMarketData?>? = null,
   ) {
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     val isPaper = !inputConfig.isLiveMode
@@ -1559,7 +1559,7 @@ class AgentOrchestrator(
     val snapshots = jupiterRisk.fetchMarkets(prioritizedMints)
     for ((mint, watch) in watchEntries) {
       val snapshot = snapshots[mint.lowercase()] ?: continue
-      watch.deferred.complete(JupiterMarketData(
+      watch.deferred.complete(QuickNodeMarketData(
         symbol = watch.symbol, liquidityUsd = snapshot.liquidityUsd,
         marketCapUsd = snapshot.marketCapUsd, priceUsd = snapshot.priceUsd, pool = watch.pool
       ))
@@ -2062,7 +2062,7 @@ class AgentOrchestrator(
       quantConfidence = probability.confidence,
       orderFlowAvailable = features.buyPressurePct != null
     )
-    val marketRefresh = CompletableDeferred<JupiterMarketData?>()
+    val marketRefresh = CompletableDeferred<QuickNodeMarketData?>()
     val existingWatch = reentryRiskWatchlist.putIfAbsent(
       position.contractAddress.lowercase(),
       ReentryRiskWatch(position.symbol, position.pool, System.currentTimeMillis(), marketRefresh)
@@ -2077,7 +2077,7 @@ class AgentOrchestrator(
 
   private suspend fun refreshReentryMarketIfReady(
     report: AnalystAuditRecord,
-    marketRefresh: Deferred<JupiterMarketData?>?,
+    marketRefresh: Deferred<QuickNodeMarketData?>?,
     mode: String
   ): AnalystAuditRecord {
     if (marketRefresh == null) return report
