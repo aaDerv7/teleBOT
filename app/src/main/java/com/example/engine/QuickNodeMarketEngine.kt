@@ -128,14 +128,16 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     // Anchor Pool layout: bump, index, creator, baseMint, quoteMint, lpMint,
     // poolBaseTokenAccount, poolQuoteTokenAccount, lpSupply, coinCreator.
     var offset = 8 + 1 + 2
-    val creator = key(bytes, offset); offset += 32
+    offset += 32 // pool creator; not assumed to be the token creator
     val baseMint = key(bytes, offset); offset += 32
     val quoteMint = key(bytes, offset); offset += 32
     val lpMint = key(bytes, offset); offset += 32
     val baseVault = key(bytes, offset); offset += 32
-    val quoteVault = key(bytes, offset)
-    if (listOf(creator, baseMint, quoteMint, lpMint, baseVault, quoteVault).any { it.isBlank() }) return null
-    return PoolState(address, creator, baseMint, quoteMint, lpMint, baseVault, quoteVault)
+    val quoteVault = key(bytes, offset); offset += 32
+    offset += 8 // lp supply
+    val coinCreator = key(bytes, offset)
+    if (listOf(baseMint, quoteMint, lpMint, baseVault, quoteVault, coinCreator).any { it.isBlank() }) return null
+    return PoolState(address, coinCreator, baseMint, quoteMint, lpMint, baseVault, quoteVault)
   }
 
   suspend fun tokenAccountAmount(address: String, expectedMint: String): BigDecimal? {
