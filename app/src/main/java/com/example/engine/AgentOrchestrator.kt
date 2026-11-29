@@ -48,11 +48,19 @@ private data class PendingQuickNodeCandidate(
   var nextRetryAtMs: Long = System.currentTimeMillis()
 )
 
+private data class JupiterRiskMarketData(
+  val symbol: String,
+  val liquidityUsd: Double,
+  val marketCapUsd: Double,
+  val priceUsd: Double?,
+  val pool: String
+)
+
 private data class ReentryRiskWatch(
   val symbol: String,
   val pool: String,
   val queuedAtMillis: Long,
-  val deferred: CompletableDeferred<QuickNodeMarketData?>
+  val deferred: CompletableDeferred<JupiterRiskMarketData?>
 )
 
 private data class VerificationSnapshot(
@@ -1544,7 +1552,7 @@ class AgentOrchestrator(
     val snapshots = jupiterRisk.fetchMarkets(prioritizedMints)
     for ((mint, watch) in watchEntries) {
       val snapshot = snapshots[mint.lowercase()] ?: continue
-      watch.deferred.complete(QuickNodeMarketData(
+      watch.deferred.complete(JupiterRiskMarketData(
         symbol = watch.symbol, liquidityUsd = snapshot.liquidityUsd,
         marketCapUsd = snapshot.marketCapUsd, priceUsd = snapshot.priceUsd, pool = watch.pool
       ))
