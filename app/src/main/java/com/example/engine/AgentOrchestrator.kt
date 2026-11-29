@@ -94,7 +94,7 @@ class AgentOrchestrator(
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 1_050L
-    private const val PENDING_MARKET_TTL_MS = 6_150L
+    private const val PENDING_MARKET_TTL_MS = 15_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
     private const val QUICKNODE_RETRY_INTERVAL_MS = 2_000L
     private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
