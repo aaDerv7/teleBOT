@@ -75,63 +75,131 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
   suspend fun resolve(
     mint: String,
     migrationSignature: String?,
+    poolAddressHint: String? = null,
+    onDiagnostic: (String) -> Unit = {}
   ): QuickNodeMarketData? {
-    if (migrationSignature.isNullOrBlank()) return null
-    // Fast status gate first; full transaction is still required below to validate
-    // the PumpSwap instruction and exact pool account mapping.
-    var signatureStatus = rpc.getSignatureStatus(migrationSignature)
-    repeat(2) {
-      if (signatureStatus == null) {
-        kotlinx.coroutines.delay(200L)
-        signatureStatus = rpc.getSignatureStatus(migrationSignature)
-      }
-      if (signatureStatus != null) return@repeat
-    }
-    if (signatureStatus?.opt("err")?.let { it != JSONObject.NULL } == true) return null
-    val statusName = signatureStatus?.optString("confirmationStatus").orEmpty()
-    if (statusName == "processed") {
-      kotlinx.coroutines.delay(200L)
-      signatureStatus = rpc.getSignatureStatus(migrationSignature) ?: signatureStatus
-      if (signatureStatus?.opt("err")?.let { it != JSONObject.NULL } == true) return null
-    }
-    // A null status is not treated as failure: getTransaction is the structural fallback.
-    val tx = rpc.getTransaction(migrationSignature) ?: return null
-    val txResult = tx.optJSONObject("result") ?: tx
-    val txMeta = txResult.optJSONObject("meta") ?: return null
-    if (txMeta.opt("err") != null && txMeta.opt("err") != JSONObject.NULL) return null
-    val keys = transactionKeys(tx)
-    if (keys.isEmpty() || PUMPSWAP_PROGRAM_ID !in keys) return null
-    val poolCandidates = pumpSwapPoolCandidates(tx, keys)
-    if (poolCandidates.isEmpty()) return null
-
+    var failureStage = "RESOLVE_START"
     var state: PoolState? = null
     var mintAccount: JSONObject? = null
     var snapshotSlot = 0L
-    for (key in poolCandidates.distinct()) {
-      val batch = rpc.getMultipleAccounts(listOf(key, mint), commitment = "processed") ?: continue
-      val values = batch.optJSONArray("value") ?: continue
-      if (values.length() != 2) continue
-      val poolAccount = values.optJSONObject(0) ?: continue
-      val candidate = decodePool(key, poolAccount) ?: continue
-      if (candidate.baseMint != mint && candidate.quoteMint != mint) continue
-      state = candidate
-      mintAccount = values.optJSONObject(1)
-      snapshotSlot = batch.optJSONObject("context")?.optLong("slot", 0L) ?: 0L
-      break
+
+    suspend fun tryCandidates(candidates: List<String>): Boolean {
+      for (key in candidates.distinct()) {
+        failureStage = "POOL_ACCOUNT_READ"
+        val batch = rpc.getMultipleAccounts(listOf(key, mint), commitment = "processed") ?: continue
+        val values = batch.optJSONArray("value") ?: continue
+        if (values.length() != 2) continue
+        val poolAccount = values.optJSONObject(0) ?: continue
+        failureStage = "POOL_ACCOUNT_VALIDATION"
+        val candidate = decodePool(key, poolAccount) ?: continue
+        if (candidate.baseMint != mint && candidate.quoteMint != mint) {
+          failureStage = "MINT_NOT_IN_POOL"
+          continue
+        }
+        val mintState = values.optJSONObject(1)
+        if (mintState == null) {
+          failureStage = "MINT_ACCOUNT_NULL"
+          continue
+        }
+        state = candidate
+        mintAccount = mintState
+        snapshotSlot = batch.optJSONObject("context")?.optLong("slot", 0L) ?: 0L
+        return true
+      }
+      return false
     }
-    val poolState = state ?: return null
-    val mintState = mintAccount ?: return null
+
+    // Account-first path: only treat the PumpPortal field as an address when it
+    // decodes to exactly 32 bytes. A venue label such as "PumpSwap" is never queried.
+    val hintBytes = poolAddressHint?.let(::decodeBase58)
+    val usablePoolHint = poolAddressHint?.takeIf { hintBytes?.size == 32 }
+    var found = false
+    if (usablePoolHint != null) {
+      failureStage = "POOL_HINT_LOOKUP"
+      found = tryCandidates(listOf(usablePoolHint))
+    } else if (!poolAddressHint.isNullOrBlank()) {
+      failureStage = "POOL_HINT_NOT_PUBKEY"
+    }
+
+    // Fallback: use the migration transaction when no canonical pool account was
+    // supplied (or the supplied address failed owner/discriminator/PDA/mint checks).
+    // The transaction parser still checks both top-level and inner instructions.
+    if (!found) {
+      if (migrationSignature.isNullOrBlank()) {
+        onDiagnostic(if (failureStage == "POOL_HINT_LOOKUP") "POOL_HINT_INVALID_AND_NO_SIGNATURE" else "MIGRATION_SIGNATURE_MISSING")
+        return null
+      }
+      failureStage = "SIGNATURE_STATUS"
+      var signatureStatus = rpc.getSignatureStatus(migrationSignature)
+      repeat(2) {
+        if (signatureStatus == null) {
+          kotlinx.coroutines.delay(200L)
+          signatureStatus = rpc.getSignatureStatus(migrationSignature)
+        }
+      }
+      if (signatureStatus?.opt("err")?.let { it != JSONObject.NULL } == true) {
+        onDiagnostic("MIGRATION_TRANSACTION_FAILED")
+        return null
+      }
+      val statusName = signatureStatus?.optString("confirmationStatus").orEmpty()
+      if (statusName == "processed") {
+        kotlinx.coroutines.delay(200L)
+        signatureStatus = rpc.getSignatureStatus(migrationSignature) ?: signatureStatus
+        if (signatureStatus?.opt("err")?.let { it != JSONObject.NULL } == true) {
+          onDiagnostic("MIGRATION_TRANSACTION_FAILED")
+          return null
+        }
+      }
+      failureStage = "GET_TRANSACTION"
+      val tx = rpc.getTransaction(migrationSignature)
+      if (tx == null) {
+        onDiagnostic("TRANSACTION_NOT_INDEXED")
+        return null
+      }
+      val txResult = tx.optJSONObject("result") ?: tx
+      val txMeta = txResult.optJSONObject("meta")
+      if (txMeta == null) {
+        onDiagnostic("TRANSACTION_META_MISSING")
+        return null
+      }
+      if (txMeta.opt("err") != null && txMeta.opt("err") != JSONObject.NULL) {
+        onDiagnostic("MIGRATION_TRANSACTION_FAILED")
+        return null
+      }
+      failureStage = "TRANSACTION_KEYS"
+      val keys = transactionKeys(tx)
+      if (keys.isEmpty() || PUMPSWAP_PROGRAM_ID !in keys) {
+        onDiagnostic("PUMPSWAP_PROGRAM_NOT_IN_TRANSACTION")
+        return null
+      }
+      failureStage = "CREATE_POOL_INSTRUCTION"
+      val poolCandidates = pumpSwapPoolCandidates(tx, keys)
+      if (poolCandidates.isEmpty()) {
+        onDiagnostic("CREATE_POOL_INSTRUCTION_NOT_FOUND")
+        return null
+      }
+      found = tryCandidates(poolCandidates)
+      if (!found) {
+        onDiagnostic(failureStage)
+        return null
+      }
+    }
+
+    val poolState = state ?: run { onDiagnostic("POOL_STATE_UNAVAILABLE"); return null }
+    val mintState = mintAccount ?: run { onDiagnostic("MINT_ACCOUNT_NULL"); return null }
     if (mintState.optString("owner") != TOKEN_PROGRAM_ID &&
-      mintState.optString("owner") != TOKEN_2022_PROGRAM_ID) return null
-    val mintBytes = accountData(mintState) ?: return null
-    // SPL Mint base layout is 82 bytes; Token-2022 extensions follow this base layout.
-    if (mintBytes.size < 82) return null
+      mintState.optString("owner") != TOKEN_2022_PROGRAM_ID) {
+      onDiagnostic("MINT_TOKEN_PROGRAM_UNSUPPORTED")
+      return null
+    }
+    val mintBytes = accountData(mintState) ?: run { onDiagnostic("MINT_ACCOUNT_DATA_INVALID"); return null }
+    if (mintBytes.size < 82) { onDiagnostic("MINT_LAYOUT_INVALID"); return null }
     val rawSupply = unsignedLittleEndian(mintBytes.copyOfRange(36, 44))
     val decimals = mintBytes[44].toInt() and 0xff
-    if (decimals !in 0..18 || rawSupply <= BigInteger.ZERO) return null
+    if (decimals !in 0..18 || rawSupply <= BigInteger.ZERO) { onDiagnostic("MINT_SUPPLY_OR_DECIMALS_INVALID"); return null }
     val mintAuthorityTag = unsignedLittleEndian(mintBytes.copyOfRange(0, 4)).toInt()
     val freezeAuthorityTag = unsignedLittleEndian(mintBytes.copyOfRange(46, 50)).toInt()
-    if (mintAuthorityTag !in 0..1 || freezeAuthorityTag !in 0..1) return null
+    if (mintAuthorityTag !in 0..1 || freezeAuthorityTag !in 0..1) { onDiagnostic("MINT_AUTHORITY_LAYOUT_INVALID"); return null }
 
     val tokenIsBase = poolState.baseMint == mint
     val quoteMint = if (tokenIsBase) poolState.quoteMint else poolState.baseMint
@@ -140,63 +208,57 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val quoteDecimals = when (quoteMint) {
       WSOL_MINT -> 9
       USDC_MINT, USDT_MINT -> 6
-      else -> return null
+      else -> { onDiagnostic("QUOTE_MINT_UNSUPPORTED"); return null }
     }
     val quoteFeed = when (quoteMint) {
       WSOL_MINT -> SOL_USD_FEED
       USDC_MINT -> USDC_USD_FEED
       USDT_MINT -> USDT_USD_FEED
-      else -> return null
+      else -> { onDiagnostic("QUOTE_FEED_UNAVAILABLE"); return null }
     }
-    // Both vault accounts are fetched in one processed snapshot. minContextSlot
-    // prevents this dependent read from being served at an older slot than the pool batch.
+    failureStage = "VAULT_ACCOUNT_READ"
     val vaultBatch = rpc.getMultipleAccounts(
       listOf(tokenVaultAddress, quoteVaultAddress),
       commitment = "processed",
       minContextSlot = snapshotSlot.takeIf { it > 0L }
-    ) ?: return null
-    val vaultValues = vaultBatch.optJSONArray("value") ?: return null
-    if (vaultValues.length() != 2) return null
-    val rawTokenVault = tokenAccountAmount(tokenVaultAddress, mint, decimals, vaultValues.optJSONObject(0), poolState.address) ?: return null
-    val rawQuoteVault = tokenAccountAmount(quoteVaultAddress, quoteMint, quoteDecimals, vaultValues.optJSONObject(1), poolState.address) ?: return null
-    // PumpSwap's appended virtual_quote_reserves belongs to pool.quote_mint.
-    // Add it to whichever side is the pool's quote mint before calculating spot price/TVL.
+    ) ?: run { onDiagnostic("VAULT_BATCH_UNAVAILABLE"); return null }
+    val vaultValues = vaultBatch.optJSONArray("value") ?: run { onDiagnostic("VAULT_BATCH_MALFORMED"); return null }
+    if (vaultValues.length() != 2) { onDiagnostic("VAULT_ACCOUNT_COUNT_MISMATCH"); return null }
+    val rawTokenVault = tokenAccountAmount(tokenVaultAddress, mint, decimals, vaultValues.optJSONObject(0), poolState.address)
+      ?: run { onDiagnostic("TOKEN_VAULT_VALIDATION_FAILED"); return null }
+    val rawQuoteVault = tokenAccountAmount(quoteVaultAddress, quoteMint, quoteDecimals, vaultValues.optJSONObject(1), poolState.address)
+      ?: run { onDiagnostic("QUOTE_VAULT_VALIDATION_FAILED"); return null }
     val virtualQuoteDecimals = if (tokenIsBase) quoteDecimals else decimals
     val virtualQuote = BigDecimal(poolState.virtualQuoteReservesRaw)
       .divide(BigDecimal.TEN.pow(virtualQuoteDecimals), MathContext.DECIMAL128)
     val tokenVault = if (tokenIsBase) rawTokenVault else rawTokenVault.add(virtualQuote)
     val quoteVault = if (tokenIsBase) rawQuoteVault.add(virtualQuote) else rawQuoteVault
-    val validQuoteUsdValue = readVerifiedPythUsd(quoteFeed) ?: return null
+    failureStage = "PYTH_PRICE_READ"
+    val validQuoteUsdValue = readVerifiedPythUsd(quoteFeed)
+      ?: run { onDiagnostic("PYTH_PRICE_UNAVAILABLE_OR_STALE"); return null }
     val quoteUsd = BigDecimal.valueOf(validQuoteUsdValue)
-    if (tokenVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) return null
+    if (tokenVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) { onDiagnostic("POOL_RESERVES_EMPTY"); return null }
 
     val supply = BigDecimal(rawSupply).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
     val priceUsd = quoteVault.multiply(quoteUsd).divide(tokenVault, MathContext.DECIMAL128)
     val marketCap = priceUsd.multiply(supply, MathContext.DECIMAL128)
     val liquidity = tokenVault.multiply(priceUsd).add(quoteVault.multiply(quoteUsd))
-    if (priceUsd <= BigDecimal.ZERO || marketCap <= BigDecimal.ZERO || liquidity <= BigDecimal.ZERO) return null
+    if (priceUsd <= BigDecimal.ZERO || marketCap <= BigDecimal.ZERO || liquidity <= BigDecimal.ZERO) {
+      onDiagnostic("MARKET_METRICS_NON_POSITIVE")
+      return null
+    }
 
     return QuickNodeMarketData(
-      mint = mint,
-      symbol = "",
-      tokenName = null,
-      imageUrl = null,
-      pool = "PumpSwap",
-      poolAddress = poolState.address,
-      baseMint = poolState.baseMint,
-      quoteMint = poolState.quoteMint,
-      lpMint = poolState.lpMint,
-      poolLpSupplyRaw = poolState.lpSupplyRaw,
+      mint = mint, symbol = "", tokenName = null, imageUrl = null,
+      pool = "PumpSwap", poolAddress = poolState.address,
+      baseMint = poolState.baseMint, quoteMint = poolState.quoteMint,
+      lpMint = poolState.lpMint, poolLpSupplyRaw = poolState.lpSupplyRaw,
       creator = poolState.creator,
       baseReserve = if (tokenIsBase) tokenVault else quoteVault,
       quoteReserve = if (tokenIsBase) quoteVault else tokenVault,
-      priceUsd = priceUsd.toDouble(),
-      marketCapUsd = marketCap.toDouble(),
-      liquidityUsd = liquidity.toDouble(),
-      totalSupply = supply,
-      decimals = decimals,
-      baseVault = poolState.baseVault,
-      quoteVault = poolState.quoteVault,
+      priceUsd = priceUsd.toDouble(), marketCapUsd = marketCap.toDouble(),
+      liquidityUsd = liquidity.toDouble(), totalSupply = supply, decimals = decimals,
+      baseVault = poolState.baseVault, quoteVault = poolState.quoteVault,
       tokenProgramId = mintState.optString("owner")
     )
   }
