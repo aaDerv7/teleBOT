@@ -80,6 +80,27 @@ class QuickNodeRpcClient(
       }.getOrNull()
     }
 
+  /** Reads a coherent set of account states in one RPC round-trip. */
+  suspend fun getMultipleAccounts(
+    addresses: List<String>,
+    commitment: String = "processed",
+    minContextSlot: Long? = null
+  ): JSONObject? {
+    if (addresses.isEmpty() || addresses.size > 100) return null
+    val config = JSONObject().put("encoding", "base64").put("commitment", commitment)
+    if (minContextSlot != null && minContextSlot > 0L) config.put("minContextSlot", minContextSlot)
+    return call("getMultipleAccounts", JSONArray(addresses).put(config))
+  }
+
+  /** Lightweight migration-signature status check. Null means not currently found. */
+  suspend fun getSignatureStatus(signature: String): JSONObject? {
+    val result = call(
+      "getSignatureStatuses",
+      JSONArray().put(JSONArray().put(signature)).put(JSONObject().put("searchTransactionHistory", true))
+    ) ?: return null
+    return result.optJSONArray("value")?.optJSONObject(0)
+  }
+
   suspend fun getAccountInfo(address: String): JSONObject? = call(
     "getAccountInfo",
     JSONArray().put(address).put(JSONObject().put("encoding", "jsonParsed").put("commitment", "confirmed"))
@@ -88,7 +109,7 @@ class QuickNodeRpcClient(
   /** Raw account bytes are required for deterministic PumpSwap and SPL layouts. */
   suspend fun getAccountInfoBase64(address: String): JSONObject? = call(
     "getAccountInfo",
-    JSONArray().put(address).put(JSONObject().put("encoding", "base64").put("commitment", "confirmed"))
+    JSONArray().put(address).put(JSONObject().put("encoding", "base64").put("commitment", "processed"))
   )?.optJSONObject("value")
 
   /** Enumerates every token account for a mint; callers must fail closed on truncation/errors. */
@@ -103,7 +124,7 @@ class QuickNodeRpcClient(
   )
 
   suspend fun getTokenSupply(mint: String): JSONObject? =
-    call("getTokenSupply", JSONArray().put(mint).put(JSONObject().put("commitment", "confirmed")))
+    call("getTokenSupply", JSONArray().put(mint).put(JSONObject().put("commitment", "processed")))
       ?.optJSONObject("value")
 
   suspend fun getTokenLargestAccounts(mint: String): JSONArray? =

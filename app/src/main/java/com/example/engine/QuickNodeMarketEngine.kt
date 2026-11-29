@@ -76,6 +76,24 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     migrationSignature: String?,
   ): QuickNodeMarketData? {
     if (migrationSignature.isNullOrBlank()) return null
+    // Fast status gate first; full transaction is still required below to validate
+    // the PumpSwap instruction and exact pool account mapping.
+    var signatureStatus = rpc.getSignatureStatus(migrationSignature)
+    repeat(2) {
+      if (signatureStatus == null) {
+        kotlinx.coroutines.delay(200L)
+        signatureStatus = rpc.getSignatureStatus(migrationSignature)
+      }
+      if (signatureStatus != null) return@repeat
+    }
+    if (signatureStatus?.opt("err")?.let { it != JSONObject.NULL } == true) return null
+    val statusName = signatureStatus?.optString("confirmationStatus").orEmpty()
+    if (statusName == "processed") {
+      kotlinx.coroutines.delay(200L)
+      signatureStatus = rpc.getSignatureStatus(migrationSignature) ?: signatureStatus
+      if (signatureStatus?.opt("err")?.let { it != JSONObject.NULL } == true) return null
+    }
+    // A null status is not treated as failure: getTransaction is the structural fallback.
     val tx = rpc.getTransaction(migrationSignature) ?: return null
     val txResult = tx.optJSONObject("result") ?: tx
     val txMeta = txResult.optJSONObject("meta") ?: return null
@@ -85,64 +103,70 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val poolCandidates = pumpSwapPoolCandidates(tx)
     if (poolCandidates.isEmpty()) return null
 
-    var pool: PoolState? = null
+    var state: PoolState? = null
+    var mintAccount: JSONObject? = null
+    var snapshotSlot = 0L
     for (key in poolCandidates.distinct()) {
-      val candidate = decodePool(key) ?: continue
-      if (candidate.baseMint == mint || candidate.quoteMint == mint) {
-        pool = candidate
-        break
-      }
+      val batch = rpc.getMultipleAccounts(listOf(key, mint), commitment = "processed") ?: continue
+      val values = batch.optJSONArray("value") ?: continue
+      if (values.length() != 2) continue
+      val poolAccount = values.optJSONObject(0) ?: continue
+      val candidate = decodePool(key, poolAccount) ?: continue
+      if (candidate.baseMint != mint && candidate.quoteMint != mint) continue
+      state = candidate
+      mintAccount = values.optJSONObject(1)
+      snapshotSlot = batch.optJSONObject("context")?.optLong("slot", 0L) ?: 0L
+      break
     }
-    val state = pool ?: return null
-    // The token must be the base side. Quote-side PumpSwap pools are not silently inverted.
-    if (state.baseMint != mint) return null
+    val poolState = state ?: return null
+    val mintState = mintAccount ?: return null
+    if (mintState.optString("owner") != TOKEN_PROGRAM_ID &&
+      mintState.optString("owner") != TOKEN_2022_PROGRAM_ID) return null
+    val mintBytes = accountData(mintState) ?: return null
+    // SPL Mint base layout is 82 bytes; Token-2022 extensions follow this base layout.
+    if (mintBytes.size < 82) return null
+    val rawSupply = unsignedLittleEndian(mintBytes.copyOfRange(36, 44))
+    val decimals = mintBytes[44].toInt() and 0xff
+    if (decimals !in 0..18 || rawSupply <= BigInteger.ZERO) return null
+    val mintAuthorityTag = unsignedLittleEndian(mintBytes.copyOfRange(0, 4)).toInt()
+    val freezeAuthorityTag = unsignedLittleEndian(mintBytes.copyOfRange(46, 50)).toInt()
+    if (mintAuthorityTag !in 0..1 || freezeAuthorityTag !in 0..1) return null
 
-    // Mint metadata and supply are independent RPC reads; overlap their network latency.
-    val (mintAccount, supplyInfo) = coroutineScope {
-      val mintDeferred = async { rpc.getAccountInfo(mint) }
-      val supplyDeferred = async { rpc.getTokenSupply(mint) }
-      (mintDeferred.await() ?: return@coroutineScope null) to
-        (supplyDeferred.await() ?: return@coroutineScope null)
-    }.let { it ?: return null }
-    if (mintAccount.optString("owner") != TOKEN_PROGRAM_ID &&
-      mintAccount.optString("owner") != TOKEN_2022_PROGRAM_ID) return null
-    val mintInfo = mintAccount.optJSONObject("data")
-      ?.optJSONObject("parsed")?.optJSONObject("info") ?: return null
-    val decimals = mintInfo.optInt("decimals", -1)
-    if (decimals !in 0..18) return null
-    val rawSupply = supplyInfo.optString("amount").toBigIntegerOrNull() ?: return null
-    val supplyDecimals = supplyInfo.optInt("decimals", -1)
-    if (supplyDecimals != decimals || rawSupply <= BigInteger.ZERO) return null
-
-    val quoteDecimals = when (state.quoteMint) {
+    val tokenIsBase = poolState.baseMint == mint
+    val quoteMint = if (tokenIsBase) poolState.quoteMint else poolState.baseMint
+    val tokenVaultAddress = if (tokenIsBase) poolState.baseVault else poolState.quoteVault
+    val quoteVaultAddress = if (tokenIsBase) poolState.quoteVault else poolState.baseVault
+    val quoteDecimals = when (quoteMint) {
       WSOL_MINT -> 9
       USDC_MINT, USDT_MINT -> 6
       else -> return null
     }
-    val quoteFeed = when (state.quoteMint) {
+    val quoteFeed = when (quoteMint) {
       WSOL_MINT -> SOL_USD_FEED
       USDC_MINT -> USDC_USD_FEED
       USDT_MINT -> USDT_USD_FEED
       else -> return null
     }
-    // Reserve reads and the independent Pyth quote read run concurrently.
-    val (baseVault, quoteVault, quoteUsdValue) = coroutineScope {
-      val baseDeferred = async { tokenAccountAmount(state.baseVault, state.baseMint, decimals) }
-      val quoteDeferred = async { tokenAccountAmount(state.quoteVault, state.quoteMint, quoteDecimals) }
-      val priceDeferred = async { readVerifiedPythUsd(quoteFeed) }
-      Triple(baseDeferred.await(), quoteDeferred.await(), priceDeferred.await())
-    }
-    val validBaseVault = baseVault ?: return null
-    val validQuoteVault = quoteVault ?: return null
-    val validQuoteUsdValue = quoteUsdValue ?: return null
+    // Both vault accounts are fetched in one processed snapshot. minContextSlot
+    // prevents this dependent read from being served at an older slot than the pool batch.
+    val vaultBatch = rpc.getMultipleAccounts(
+      listOf(tokenVaultAddress, quoteVaultAddress),
+      commitment = "processed",
+      minContextSlot = snapshotSlot.takeIf { it > 0L }
+    ) ?: return null
+    val vaultValues = vaultBatch.optJSONArray("value") ?: return null
+    if (vaultValues.length() != 2) return null
+    val tokenVault = tokenAccountAmount(tokenVaultAddress, mint, decimals, vaultValues.optJSONObject(0)) ?: return null
+    val quoteVault = tokenAccountAmount(quoteVaultAddress, quoteMint, quoteDecimals, vaultValues.optJSONObject(1)) ?: return null
+    val validQuoteUsdValue = readVerifiedPythUsd(quoteFeed) ?: return null
     val quoteUsd = BigDecimal.valueOf(validQuoteUsdValue)
-    if (validBaseVault <= BigDecimal.ZERO || validQuoteVault <= BigDecimal.ZERO) return null
+    if (tokenVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) return null
 
     val supply = BigDecimal(rawSupply).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
     val metadata = fetchTokenMetadata(mint)
-    val priceUsd = validQuoteVault.multiply(quoteUsd).divide(validBaseVault, MathContext.DECIMAL128)
+    val priceUsd = quoteVault.multiply(quoteUsd).divide(tokenVault, MathContext.DECIMAL128)
     val marketCap = priceUsd.multiply(supply, MathContext.DECIMAL128)
-    val liquidity = validBaseVault.multiply(priceUsd).add(validQuoteVault.multiply(quoteUsd))
+    val liquidity = tokenVault.multiply(priceUsd).add(quoteVault.multiply(quoteUsd))
     if (priceUsd <= BigDecimal.ZERO || marketCap <= BigDecimal.ZERO || liquidity <= BigDecimal.ZERO) return null
 
     return QuickNodeMarketData(
