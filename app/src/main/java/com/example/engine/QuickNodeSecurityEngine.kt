@@ -1,72 +1,193 @@
 package com.example.engine
 
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
+import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.MathContext
 
 /**
- * Deterministic first-pass Solana token security audit over QuickNode RPC.
- *
- * Deliberately leaves holder concentration, creator holdings and LP burn UNKNOWN:
- * the RPC calls currently available do not prove those metrics without complete
- * owner-account enumeration and a validated PumpSwap/LP account decoder.
+ * Security checks backed by direct Solana account state. All holder calculations
+ * aggregate token accounts by the embedded owner wallet, never by token-account
+ * address. Incomplete provider responses remain UNKNOWN.
  */
 class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
-  suspend fun audit(mint: String): RugCheckData? {
-    val account = rpc.getAccountInfo(mint) ?: return null
-    val parsed = account.optJSONObject("data")
-      ?.optJSONObject("parsed")
-      ?.optJSONObject("info")
+  companion object {
+    private const val INCINERATOR = "1nc1nerator11111111111111111111111111111111"
+    private const val ZERO_ADDRESS = "11111111111111111111111111111111"
+  }
+
+  private data class TokenOwnerBalance(val owner: String, val amount: BigInteger)
+
+  suspend fun audit(mint: String, market: QuickNodeMarketData? = null): RugCheckData? {
+    val mintAccount = rpc.getAccountInfo(mint) ?: return null
+    val info = mintAccount.optJSONObject("data")?.optJSONObject("parsed")?.optJSONObject("info")
       ?: return null
-    val supply = rpc.getTokenSupply(mint)
-    val amount = supply?.optJSONObject("amount")?.optString("amount")
-      ?: supply?.optString("amount")
-    val decimals = supply?.optInt("decimals", -1) ?: -1
-    val supplyKnown = amount?.toBigDecimalOrNull() != null && decimals >= 0
-    val mintAuthority = parsed.opt("mintAuthority")?.toString()
-    val freezeAuthority = parsed.opt("freezeAuthority")?.toString()
-    val mintDisabled = mintAuthority?.let { it.isBlank() || it == "null" }
-    val freezeDisabled = freezeAuthority?.let { it.isBlank() || it == "null" }
-    val risks = buildList {
-      if (mintDisabled == false) add("DANGER: Mint authority is active")
-      if (freezeDisabled == false) add("DANGER: Freeze authority is active")
-      if (mintDisabled == null) add("UNKNOWN: Mint authority unavailable")
-      if (freezeDisabled == null) add("UNKNOWN: Freeze authority unavailable")
-      if (!supplyKnown) add("UNKNOWN: Token supply unavailable")
-      add("UNKNOWN: Top 10 owner concentration not yet verified")
-      add("UNKNOWN: Creator holdings not yet verified")
-      add("UNKNOWN: LP burn not yet verified")
-    }
+    val mintAuthority = authorityDisabled(info, "mintAuthority")
+    val freezeAuthority = authorityDisabled(info, "freezeAuthority")
+    val supplyInfo = rpc.getTokenSupply(mint) ?: return null
+    val supplyRaw = supplyInfo.optString("amount").toBigIntegerOrNull() ?: return null
+    val decimals = supplyInfo.optInt("decimals", -1)
+    if (decimals !in 0..18 || supplyRaw <= BigInteger.ZERO) return null
+
+    val ownerBalances = tokenOwnerBalances(mint) ?: return partialAudit(
+      mint, mintAuthority, freezeAuthority, "UNKNOWN: Token-account owner enumeration failed"
+    )
+    val topTenPct = percentage(ownerBalances.values.sortedDescending().take(10)
+      .fold(BigInteger.ZERO, BigInteger::add), supplyRaw)
+    val creator = market?.creator?.takeIf { it.isNotBlank() && it != ZERO_ADDRESS }
+    val creatorRaw = creator?.let { owner -> ownerBalances[owner] }
+    val creatorPct = if (creator != null && creatorRaw != null) percentage(creatorRaw, supplyRaw) else null
+
+    val lpMint = market?.lpMint
+    val lpBurnPct = if (!lpMint.isNullOrBlank()) verifyLpBurn(lpMint) else null
+
+    val risks = mutableListOf<String>()
+    if (mintAuthority == false) risks += "DANGER: Mint authority is active"
+    if (freezeAuthority == false) risks += "DANGER: Freeze authority is active"
+    if (mintAuthority == null) risks += "UNKNOWN: Mint authority unavailable"
+    if (freezeAuthority == null) risks += "UNKNOWN: Freeze authority unavailable"
+    if (topTenPct == null) risks += "UNKNOWN: Top 10 owner concentration unavailable"
+    if (creator == null) risks += "UNKNOWN: Creator identity not verified from PumpSwap pool"
+    else if (creatorPct == null) risks += "UNKNOWN: Verified creator token balance unavailable"
+    if (lpBurnPct == null) risks += "UNKNOWN: LP mint burn/lock distribution not proven"
+    else risks += "LP mint: ${"%.2f".format(java.util.Locale.US, lpBurnPct)}% held by the canonical incinerator or zero-supply burn"
+    // Insider/bundler detection is intentionally outside this first implementation.
+    risks += "NOT IMPLEMENTED: insider and bundler clustering"
+
+    val requestedChecksComplete = mintAuthority != null && freezeAuthority != null &&
+      topTenPct != null && creatorPct != null && lpBurnPct != null
     val level = when {
-      mintDisabled == false || freezeDisabled == false -> "Danger"
-      mintDisabled == true && freezeDisabled == true && supplyKnown -> "Partial"
-      else -> "Unknown"
+      mintAuthority == false || freezeAuthority == false -> "Danger"
+      requestedChecksComplete -> "Good"
+      else -> "Partial"
     }
     return RugCheckData(
       name = "",
-      symbol = "",
+      symbol = mint.take(6),
       riskLevel = level,
       riskScore = null,
-      mintDisabled = mintDisabled,
-      freezeDisabled = freezeDisabled,
-      top10HoldersPct = null,
-      devHoldingPct = null,
+      mintDisabled = mintAuthority,
+      freezeDisabled = freezeAuthority,
+      top10HoldersPct = topTenPct,
+      devHoldingPct = creatorPct,
       insiderPct = null,
       risks = risks,
       source = "QuickNode"
     )
   }
 
-  suspend fun auditWithRetry(mint: String, timeoutMs: Long = 15_000L): RugCheckData? {
+  suspend fun auditWithRetry(
+    mint: String,
+    market: QuickNodeMarketData? = null,
+    timeoutMs: Long = 15_000L
+  ): RugCheckData? {
     val deadline = System.currentTimeMillis() + timeoutMs
     while (true) {
-      currentCoroutineContext().ensureActive()
-      val result = runCatching { audit(mint) }.getOrNull()
+      kotlinx.coroutines.currentCoroutineContext().ensureActive()
+      val result = runCatching { audit(mint, market) }.getOrNull()
       if (result != null) return result
       val remaining = deadline - System.currentTimeMillis()
       if (remaining <= 0L) return null
-      delay(minOf(1_050L, remaining))
+      kotlinx.coroutines.delay(minOf(1_050L, remaining))
     }
+  }
+
+  private fun authorityDisabled(info: JSONObject, field: String): Boolean? {
+    if (!info.has(field)) return null
+    val value = info.opt(field)
+    return value == JSONObject.NULL || value == null || value.toString().isBlank()
+  }
+
+  private suspend fun tokenOwnerBalances(mint: String): Map<String, BigInteger>? {
+    val classic = rpc.getTokenProgramAccounts(QuickNodeMarketEngine.TOKEN_PROGRAM_ID, mint) ?: return null
+    val token2022 = rpc.getTokenProgramAccounts(QuickNodeMarketEngine.TOKEN_2022_PROGRAM_ID, mint) ?: return null
+    val aggregate = linkedMapOf<String, BigInteger>()
+    for (accounts in listOf(classic, token2022)) {
+      for (i in 0 until accounts.length()) {
+        val item = accounts.optJSONObject(i) ?: return null
+        val account = item.optJSONObject("account") ?: return null
+        val bytes = accountBytes(account) ?: return null
+        if (bytes.size < 165) return null
+        if (encodeBase58(bytes.copyOfRange(0, 32)) != mint) return null
+        val owner = encodeBase58(bytes.copyOfRange(32, 64))
+        val amount = unsignedLittleEndian(bytes.copyOfRange(64, 72))
+        aggregate[owner] = (aggregate[owner] ?: BigInteger.ZERO).add(amount)
+      }
+    }
+    return aggregate.takeIf { it.isNotEmpty() }
+  }
+
+  /**
+   * Proves only LP tokens currently held by the canonical incinerator, or a
+   * zero remaining mint supply. It does not mistake an arbitrary locked wallet
+   * or the pool's lp_supply field for a burn.
+   */
+  private suspend fun verifyLpBurn(lpMint: String): Double? {
+    val supply = rpc.getTokenSupply(lpMint) ?: return null
+    val rawSupply = supply.optString("amount").toBigIntegerOrNull() ?: return null
+    if (rawSupply == BigInteger.ZERO) return 100.0
+    if (rawSupply < BigInteger.ZERO) return null
+    val owners = tokenOwnerBalances(lpMint) ?: return null
+    val incinerated = owners[INCINERATOR] ?: return null
+    if (incinerated <= BigInteger.ZERO || incinerated > rawSupply) return null
+    return percentage(incinerated, rawSupply)
+  }
+
+  private fun partialAudit(
+    mint: String,
+    mintAuthority: Boolean?,
+    freezeAuthority: Boolean?,
+    reason: String
+  ) = RugCheckData(
+    name = "",
+    symbol = mint.take(6),
+    riskLevel = if (mintAuthority == false || freezeAuthority == false) "Danger" else "Unknown",
+    riskScore = null,
+    mintDisabled = mintAuthority,
+    freezeDisabled = freezeAuthority,
+    top10HoldersPct = null,
+    devHoldingPct = null,
+    insiderPct = null,
+    risks = listOf(reason, "UNKNOWN: Top 10 owner concentration", "UNKNOWN: Creator holdings", "UNKNOWN: LP mint verification"),
+    source = "QuickNode"
+  )
+
+  private fun percentage(part: BigInteger, whole: BigInteger): Double? {
+    if (whole <= BigInteger.ZERO || part < BigInteger.ZERO) return null
+    return BigDecimal(part).multiply(BigDecimal.valueOf(100L))
+      .divide(BigDecimal(whole), MathContext.DECIMAL128).toDouble()
+      .takeIf { it.isFinite() && it in 0.0..100.000001 }
+  }
+
+  private fun accountBytes(account: JSONObject): ByteArray? {
+    val data = account.opt("data")
+    val encoded = when (data) {
+      is JSONArray -> data.optString(0)
+      is String -> data
+      else -> return null
+    }
+    return runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
+  }
+
+  private fun unsignedLittleEndian(bytes: ByteArray): BigInteger =
+    BigInteger(1, bytes.reversedArray())
+
+  private fun encodeBase58(input: ByteArray): String {
+    val alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    var value = BigInteger(1, input)
+    val radix = BigInteger.valueOf(58)
+    val out = StringBuilder()
+    while (value > BigInteger.ZERO) {
+      val qr = value.divideAndRemainder(radix)
+      out.append(alphabet[qr[1].toInt()])
+      value = qr[0]
+    }
+    for (b in input) {
+      if (b.toInt() != 0) break
+      out.append('1')
+    }
+    return out.reverse().toString()
   }
 }
