@@ -22,6 +22,8 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
 
   suspend fun audit(mint: String, market: QuickNodeMarketData? = null): AnalystSecurityData? {
     val mintAccount = rpc.getAccountInfo(mint) ?: return null
+    if (mintAccount.optString("owner") != QuickNodeMarketEngine.TOKEN_PROGRAM_ID &&
+      mintAccount.optString("owner") != QuickNodeMarketEngine.TOKEN_2022_PROGRAM_ID) return null
     val info = mintAccount.optJSONObject("data")?.optJSONObject("parsed")?.optJSONObject("info")
       ?: return null
     val mintAuthority = authorityDisabled(info, "mintAuthority")
@@ -137,6 +139,9 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
    */
   private suspend fun verifyLpBurn(lpMint: String, poolReferenceSupply: BigInteger): Double? {
     if (poolReferenceSupply <= BigInteger.ZERO) return null
+    val lpMintAccount = rpc.getAccountInfo(lpMint) ?: return null
+    if (lpMintAccount.optString("owner") != QuickNodeMarketEngine.TOKEN_PROGRAM_ID &&
+      lpMintAccount.optString("owner") != QuickNodeMarketEngine.TOKEN_2022_PROGRAM_ID) return null
     val supply = rpc.getTokenSupply(lpMint) ?: return null
     val rawSupply = supply.optString("amount").toBigIntegerOrNull() ?: return null
     if (rawSupply < BigInteger.ZERO || rawSupply > poolReferenceSupply) return null
