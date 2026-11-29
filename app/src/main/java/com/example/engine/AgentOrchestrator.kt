@@ -32,6 +32,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
@@ -100,6 +102,8 @@ class AgentOrchestrator(
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  // Bound concurrent per-mint QuickNode pipelines; dispatcher submits fresh migrations first.
+  private val analystWorkerPermits = Semaphore(4)
 
   private val _status = MutableStateFlow(OrchestratorStatus())
   val status: StateFlow<OrchestratorStatus> = _status.asStateFlow()
@@ -203,7 +207,7 @@ class AgentOrchestrator(
         if (newCandidate != null) {
           // One dispatcher owns the entire Analyst candidate pool. New migrations
           // are serviced first; pending-index retries use only otherwise available turns.
-          scope.launch { beginQuickNodeCandidate(newCandidate, _currentConfig.value) }
+          scope.launch { analystWorkerPermits.withPermit { beginQuickNodeCandidate(newCandidate, _currentConfig.value) } }
           continue
         }
 
@@ -215,14 +219,14 @@ class AgentOrchestrator(
           synchronized(pendingQuickNodeCandidates) {
             pendingQuickNodeCandidates.remove(nextPending.candidate.contractAddress)
           }
-          scope.launch { retryPendingQuickNodeCandidate(nextPending, _currentConfig.value) }
+          scope.launch { analystWorkerPermits.withPermit { retryPendingQuickNodeCandidate(nextPending, _currentConfig.value) } }
           continue
         }
 
         val waitMs = nextPending?.let { (it.nextRetryAtMs - now).coerceAtLeast(1L) }
         if (waitMs == null) {
           val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-          scope.launch { beginQuickNodeCandidate(candidate, _currentConfig.value) }
+          scope.launch { analystWorkerPermits.withPermit { beginQuickNodeCandidate(candidate, _currentConfig.value) } }
         } else {
           // Re-check the priority queue frequently while waiting so a fresh migration
           // is never held behind a sleeping pending-token timer.
