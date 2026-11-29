@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -166,6 +167,7 @@ class NativeAnalystClient(
 
   private val lastRugCheckKeyRequestAtMs = AtomicLong(0L)
   private val rugCheckRetryIntervalMs = 1_050L
+  private val rugCheckPerCoinTimeoutMs = 15_000L
   private val rugCheckKeyCooldownMs = 1_050L
 
   private suspend fun fetchRugCheckRequest(mint: String, apiKey: String?): RugCheckData? = withContext(Dispatchers.IO) {
@@ -284,14 +286,15 @@ class NativeAnalystClient(
    * the API key only as fallback. It exits on a usable audit or cancellation.
    * This loop does not consume or wait for Jupiter market scheduler slots.
    */
-  suspend fun fetchSecurityAuditWithRetry(mint: String): RugCheckData {
-    while (true) {
-      currentCoroutineContext().ensureActive()
-      val audit = fetchSecurityAudit(mint)
-      if (audit != null) return audit
-      delay(rugCheckRetryIntervalMs)
+  suspend fun fetchSecurityAuditWithRetry(mint: String): RugCheckData? =
+    withTimeoutOrNull<RugCheckData>(rugCheckPerCoinTimeoutMs) {
+      while (true) {
+        currentCoroutineContext().ensureActive()
+        val audit = fetchSecurityAudit(mint)
+        if (audit != null) return@withTimeoutOrNull audit
+        delay(rugCheckRetryIntervalMs)
+      }
     }
-  }
 
   /**
    * Audits are cached per mint and serialized so concurrent Analyst paths

@@ -193,7 +193,7 @@ class AgentOrchestrator(
         if (newCandidate != null) {
           // One dispatcher owns the entire Analyst candidate pool. New migrations
           // are serviced first; pending-index retries use only otherwise available turns.
-          beginJupiterCandidate(newCandidate, _currentConfig.value)
+          scope.launch { beginJupiterCandidate(newCandidate, _currentConfig.value) }
           continue
         }
 
@@ -205,14 +205,14 @@ class AgentOrchestrator(
           synchronized(pendingJupiterCandidates) {
             pendingJupiterCandidates.remove(nextPending.candidate.contractAddress)
           }
-          retryPendingJupiterCandidate(nextPending, _currentConfig.value)
+          scope.launch { retryPendingJupiterCandidate(nextPending, _currentConfig.value) }
           continue
         }
 
         val waitMs = nextPending?.let { (it.nextRetryAtMs - now).coerceAtLeast(1L) }
         if (waitMs == null) {
           val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-          beginJupiterCandidate(candidate, _currentConfig.value)
+          scope.launch { beginJupiterCandidate(candidate, _currentConfig.value) }
         } else {
           // Re-check the priority queue frequently while waiting so a fresh migration
           // is never held behind a sleeping pending-token timer.
@@ -392,12 +392,20 @@ class AgentOrchestrator(
           "MARKET SNAPSHOT REUSED • ${candidate.symbol} • age within 15s; Jupiter request skipped",
           candidate.contractAddress)
       }
-      val rugCheck = rugDeferred.await()
-      val security = rugCheck
+      // Publish market intelligence immediately; never hold the Analyst dispatcher
+      // while RugCheck retries. Security completion updates this same coin later.
       evaluateAnalystCandidate(
-        candidate, config, security, market,
-        refreshVerificationSnapshot = !reuseVerification && security?.source == "RugCheck",
+        candidate, config, null, market,
+        refreshVerificationSnapshot = false,
         recordMarketTick = cachedMarket == null
+      )
+      launchSecurityAuditCompletion(
+        candidate = candidate,
+        config = config,
+        rugDeferred = rugDeferred,
+        market = market,
+        refreshVerificationSnapshot = !reuseVerification,
+        recordMarketTick = false
       )
       return
     }
@@ -446,14 +454,23 @@ class AgentOrchestrator(
           "VERIFICATION SNAPSHOT EXPIRED • ${candidate.symbol} • refreshing RugCheck before re-entry",
           candidate.contractAddress)
       }
-      val rugCheck = pending.rugCheck.await()
-      val security = rugCheck
+      // Market data is useful independently of the security provider. Publish it
+      // now and let the bounded RugCheck task finish without blocking this scheduler.
       evaluateAnalystCandidate(
-        candidate, config, security, market,
-        refreshVerificationSnapshot = !pending.reuseVerificationSnapshot && security?.source == "RugCheck"
+        candidate, config, null, market,
+        refreshVerificationSnapshot = false,
+        recordMarketTick = true
+      )
+      launchSecurityAuditCompletion(
+        candidate = candidate,
+        config = config,
+        rugDeferred = pending.rugCheck,
+        market = market,
+        refreshVerificationSnapshot = !pending.reuseVerificationSnapshot,
+        recordMarketTick = false
       )
       repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-        "JUPITER INDEXED • ${candidate.symbol} • pending resolved after ${pending.retryCount + 1} checks",
+        "JUPITER INDEXED • ${candidate.symbol} • market published after ${pending.retryCount + 1} checks; security audit continues independently",
         candidate.contractAddress)
       return
     }
@@ -482,7 +499,7 @@ class AgentOrchestrator(
       insiderPct = rug?.insiderPct,
       liquidityUsd = null,
       marketCapUsd = null,
-      reasons = listOf("Jupiter market data not indexed within 15 seconds"),
+      reasons = listOf("Jupiter market data not indexed within 6.15 seconds"),
       tokenName = rug?.name?.takeIf { it.isNotBlank() }
     )
     synchronized(analystAuditsLock) {
@@ -491,7 +508,7 @@ class AgentOrchestrator(
     repository.addLog(
       AgentType.ANALYST,
       LogLevel.WARN,
-      "SKIP ${candidate.symbol} • Jupiter indexing timeout after 15 seconds",
+      "SKIP ${candidate.symbol} • Jupiter indexing timeout after 6.15 seconds",
       candidate.contractAddress
     )
   }
@@ -536,13 +553,50 @@ class AgentOrchestrator(
     }
   }
 
+  private fun launchSecurityAuditCompletion(
+    candidate: NewPairSignal,
+    config: AgentConfig,
+    rugDeferred: Deferred<RugCheckData?>,
+    market: JupiterMarketData,
+    refreshVerificationSnapshot: Boolean,
+    recordMarketTick: Boolean
+  ) {
+    scope.launch {
+      val rug = try {
+        rugDeferred.await()
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        null
+      }
+      evaluateAnalystCandidate(
+        candidate = candidate,
+        config = config,
+        rug = rug,
+        jupiter = market,
+        refreshVerificationSnapshot = refreshVerificationSnapshot && rug != null,
+        recordMarketTick = recordMarketTick,
+        securityAuditTimedOut = rug == null
+      )
+      if (rug == null) {
+        repository.addLog(
+          AgentType.ANALYST,
+          LogLevel.WARN,
+          "RUGCHECK TIMEOUT • ${candidate.symbol} • 15s per-coin limit; entry remains blocked",
+          candidate.contractAddress
+        )
+      }
+    }
+  }
+
   private suspend fun evaluateAnalystCandidate(
     candidate: NewPairSignal,
     config: AgentConfig,
     rug: RugCheckData?,
     jupiter: JupiterMarketData,
     refreshVerificationSnapshot: Boolean = true,
-    recordMarketTick: Boolean = true
+    recordMarketTick: Boolean = true,
+    securityAuditTimedOut: Boolean = false
   ) {
     if (recordMarketTick) {
       repository.recordMarketTick(com.example.data.local.MarketTickEntity(
@@ -567,11 +621,15 @@ class AgentOrchestrator(
     // First entry is intentionally not EV-gated. Quant/EV starts only after
     // a completed trade provides Ledger + lifecycle evidence for re-entry.
     val reasons = mutableListOf<String>()
-    val riskLevel = rug?.riskLevel ?: "Unavailable"
+    val riskLevel = rug?.riskLevel ?: if (securityAuditTimedOut) "Unavailable" else "Checking"
     val symbol = jupiter.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
     val liquidity = jupiter.liquidityUsd
     val marketCap = jupiter.marketCapUsd
-    if (rug == null) reasons += "RugCheck API-key and keyless audit unavailable"
+    if (rug == null) reasons += if (securityAuditTimedOut) {
+      "RugCheck audit timed out after 15 seconds • entry blocked"
+    } else {
+      "RugCheck audit pending • entry blocked"
+    }
 
     var decision = AnalystDecision.PENDING
     if (rug != null) {
