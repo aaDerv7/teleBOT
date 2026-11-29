@@ -18,6 +18,7 @@ data class QuickNodeMarketData(
   val baseMint: String,
   val quoteMint: String,
   val lpMint: String,
+  val poolLpSupplyRaw: BigInteger,
   val creator: String,
   val baseReserve: BigDecimal,
   val quoteReserve: BigDecimal,
@@ -50,6 +51,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val baseMint: String,
     val quoteMint: String,
     val lpMint: String,
+    val lpSupplyRaw: BigInteger,
     val baseVault: String,
     val quoteVault: String
   )
@@ -110,6 +112,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       baseMint = state.baseMint,
       quoteMint = state.quoteMint,
       lpMint = state.lpMint,
+      poolLpSupplyRaw = state.lpSupplyRaw,
       creator = state.creator,
       baseReserve = baseVault,
       quoteReserve = quoteVault,
@@ -138,10 +141,10 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val lpMint = key(bytes, offset); offset += 32
     val baseVault = key(bytes, offset); offset += 32
     val quoteVault = key(bytes, offset); offset += 32
-    offset += 8 // lp supply
+    val lpSupplyRaw = unsignedLittleEndian(bytes.copyOfRange(offset, offset + 8)); offset += 8
     val coinCreator = key(bytes, offset)
     if (listOf(baseMint, quoteMint, lpMint, baseVault, quoteVault, coinCreator).any { it.isBlank() }) return null
-    return PoolState(address, coinCreator, baseMint, quoteMint, lpMint, baseVault, quoteVault)
+    return PoolState(address, coinCreator, baseMint, quoteMint, lpMint, lpSupplyRaw, baseVault, quoteVault)
   }
 
   suspend fun tokenAccountAmount(address: String, expectedMint: String): BigDecimal? {
