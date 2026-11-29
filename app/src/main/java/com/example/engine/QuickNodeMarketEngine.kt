@@ -3,8 +3,6 @@ package com.example.engine
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.MathContext
@@ -312,42 +310,6 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       if (!isEd25519Point(digest)) return encodeBase58(digest)
     }
     return null
-  }
-
-  private suspend fun fetchTokenMetadata(mint: String): Pair<String, String>? {
-    val mintBytes = decodeBase58(mint) ?: return null
-    if (mintBytes.size != 32) return null
-    val programBytes = decodeBase58(METADATA_PROGRAM_ID) ?: return null
-    val prefix = "metadata".toByteArray(Charsets.UTF_8)
-    var metadataAddress: String? = null
-    for (bump in 255 downTo 0) {
-      val digest = MessageDigest.getInstance("SHA-256").digest(
-        prefix + programBytes + mintBytes + byteArrayOf(bump.toByte()) +
-          programBytes + "ProgramDerivedAddress".toByteArray(Charsets.UTF_8)
-      )
-      if (!isEd25519Point(digest)) {
-        metadataAddress = encodeBase58(digest)
-        break
-      }
-    }
-    val address = metadataAddress ?: return null
-    val account = rpc.getAccountInfoBase64(address) ?: return null
-    if (account.optString("owner") != METADATA_PROGRAM_ID) return null
-    val bytes = accountData(account) ?: return null
-    if (bytes.size < 69 || encodeBase58(bytes.copyOfRange(33, 65)) != mint) return null
-    var offset = 65
-    val name = readBorshString(bytes, offset) ?: return null
-    offset = name.second
-    val symbol = readBorshString(bytes, offset) ?: return null
-    return name.first.trimEnd('\u0000') to symbol.first.trimEnd('\u0000')
-  }
-
-  private fun readBorshString(bytes: ByteArray, offset: Int): Pair<String, Int>? {
-    if (offset < 0 || offset + 4 > bytes.size) return null
-    val length = unsignedLittleEndian(bytes.copyOfRange(offset, offset + 4)).toInt()
-    if (length < 0 || length > 1024 || offset + 4 + length > bytes.size) return null
-    val value = String(bytes, offset + 4, length, Charsets.UTF_8)
-    return value to (offset + 4 + length)
   }
 
   private fun isEd25519Point(compressed: ByteArray): Boolean {
