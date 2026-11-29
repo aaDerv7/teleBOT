@@ -124,7 +124,7 @@ class QuickNodeRpcClient(
   )
 
   suspend fun getTokenSupply(mint: String): JSONObject? =
-    call("getTokenSupply", JSONArray().put(mint).put(JSONObject().put("commitment", "processed")))
+    call("getTokenSupply", JSONArray().put(mint).put(JSONObject().put("commitment", "confirmed")))
       ?.optJSONObject("value")
 
   suspend fun getTokenLargestAccounts(mint: String): JSONArray? =
