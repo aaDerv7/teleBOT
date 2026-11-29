@@ -89,7 +89,6 @@ fun SettingsScreen(
 
   var maxTop10 by remember { mutableStateOf(formatNumberInput(config.maxTop10HoldersPct)) }
   var maxDev by remember { mutableStateOf(formatNumberInput(config.maxDevHoldingPct)) }
-  var maxBundle by remember { mutableStateOf(formatNumberInput(config.maxInsiderBundlePct)) }
   var maxSnipers by remember { mutableStateOf(config.maxSnipersCount.toString()) }
   var requireMintDisabled by remember { mutableStateOf(config.requireMintDisabled) }
   var requireFreezeDisabled by remember { mutableStateOf(config.requireFreezeDisabled) }
@@ -134,7 +133,6 @@ fun SettingsScreen(
     maxMc = config.maxMarketCapUsd.toInt().toString()
     maxTop10 = formatNumberInput(config.maxTop10HoldersPct)
     maxDev = formatNumberInput(config.maxDevHoldingPct)
-    maxBundle = formatNumberInput(config.maxInsiderBundlePct)
     maxSnipers = config.maxSnipersCount.toString()
     requireMintDisabled = config.requireMintDisabled
     requireFreezeDisabled = config.requireFreezeDisabled
@@ -228,13 +226,6 @@ fun SettingsScreen(
             )
           }
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TerminalNumberField(
-              label = "Max Bundle (%)",
-              value = maxBundle,
-              onValueChange = { maxBundle = it },
-              enabled = !fullAutoMode && !analystAuto,
-              modifier = Modifier.weight(1f)
-            )
             TerminalNumberField(
               label = "Max Snipers",
               value = maxSnipers,
@@ -443,7 +434,6 @@ fun SettingsScreen(
                 maxMarketCapUsd = maxMc.toDoubleOrNull()?.coerceAtLeast(100.0) ?: config.maxMarketCapUsd,
                 maxTop10HoldersPct = maxTop10.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxTop10HoldersPct,
                 maxDevHoldingPct = maxDev.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.maxDevHoldingPct,
-                maxInsiderBundlePct = maxBundle.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.maxInsiderBundlePct,
                 maxSnipersCount = maxSnipers.toIntOrNull()?.coerceAtLeast(0) ?: config.maxSnipersCount,
                 requireMintDisabled = requireMintDisabled,
                 requireFreezeDisabled = requireFreezeDisabled,
