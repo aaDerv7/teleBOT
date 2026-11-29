@@ -100,7 +100,7 @@ class QuickNodeRpcClient(
         .put("commitment", "confirmed")
         .put("filters", JSONArray().put(JSONObject().put("memcmp", JSONObject().put("offset", 0).put("bytes", mint))))
     )
-  )?.optJSONArray("value")
+  )
 
   suspend fun getTokenSupply(mint: String): JSONObject? =
     call("getTokenSupply", JSONArray().put(mint).put(JSONObject().put("commitment", "confirmed")))
