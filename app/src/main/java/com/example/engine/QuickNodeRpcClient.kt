@@ -30,6 +30,26 @@ class QuickNodeRpcClient(
     .callTimeout(15, TimeUnit.SECONDS)
     .build()
 
+  private suspend fun callArray(method: String, params: JSONArray = JSONArray()): JSONArray? =
+    withContext(Dispatchers.IO) {
+      val endpoint = endpointProvider()?.trim()?.trimEnd('/') ?: return@withContext null
+      if (!endpoint.startsWith("https://", ignoreCase = true)) return@withContext null
+      val token = tokenProvider()?.trim().orEmpty()
+      if (token.isBlank()) return@withContext null
+      val payload = JSONObject().put("jsonrpc", "2.0").put("id", ids.incrementAndGet())
+        .put("method", method).put("params", params)
+      val request = Request.Builder().url(endpoint)
+        .header("Content-Type", "application/json").header("Accept", "application/json")
+        .header("x-token", token).post(payload.toString().toRequestBody(JSON)).build()
+      runCatching {
+        http.newCall(request).execute().use { response ->
+          if (!response.isSuccessful) return@use null
+          val root = JSONObject(response.body?.string().orEmpty())
+          if (root.has("error")) null else root.optJSONArray("result")
+        }
+      }.getOrNull()
+    }
+
   suspend fun call(method: String, params: JSONArray = JSONArray()): JSONObject? =
     withContext(Dispatchers.IO) {
       val endpoint = endpointProvider()?.trim()?.trimEnd('/') ?: return@withContext null
@@ -72,7 +92,7 @@ class QuickNodeRpcClient(
   )?.optJSONObject("value")
 
   /** Enumerates every token account for a mint; callers must fail closed on truncation/errors. */
-  suspend fun getTokenProgramAccounts(programId: String, mint: String): JSONArray? = call(
+  suspend fun getTokenProgramAccounts(programId: String, mint: String): JSONArray? = callArray(
     "getProgramAccounts",
     JSONArray().put(programId).put(
       JSONObject()
