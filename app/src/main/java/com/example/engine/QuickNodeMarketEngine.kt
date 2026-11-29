@@ -229,7 +229,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
   suspend fun tokenAccountAmount(address: String, expectedMint: String, decimals: Int, suppliedAccount: JSONObject? = null): BigDecimal? {
     if (decimals !in 0..18) return null
-    val account = rpc.getAccountInfoBase64(address) ?: return null
+    val account = suppliedAccount ?: rpc.getAccountInfoBase64(address) ?: return null
     if (account.optString("owner") != TOKEN_PROGRAM_ID &&
       account.optString("owner") != TOKEN_2022_PROGRAM_ID) return null
     val bytes = accountData(account) ?: return null
