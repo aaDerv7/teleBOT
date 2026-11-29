@@ -7,6 +7,7 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.MathContext
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 data class QuickNodeMarketData(
   val mint: String,
@@ -35,6 +36,8 @@ data class QuickNodeMarketData(
  * the canonical PumpSwap Pool account. No address guessing or DexScreener fallback.
  */
 class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
+  private val pythPriceCache = ConcurrentHashMap<String, Pair<Double, Long>>()
+
   companion object {
     const val PUMPSWAP_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
     const val TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
@@ -91,18 +94,6 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     // The token must be the base side. Quote-side PumpSwap pools are not silently inverted.
     if (state.baseMint != mint) return null
 
-    val baseVault = tokenAccountAmount(state.baseVault, state.baseMint) ?: return null
-    val quoteVault = tokenAccountAmount(state.quoteVault, state.quoteMint) ?: return null
-    val quoteFeed = when (state.quoteMint) {
-      WSOL_MINT -> SOL_USD_FEED
-      USDC_MINT -> USDC_USD_FEED
-      USDT_MINT -> USDT_USD_FEED
-      else -> return null
-    }
-    val quoteUsdValue = readVerifiedPythUsd(quoteFeed) ?: return null
-    val quoteUsd = BigDecimal.valueOf(quoteUsdValue)
-    if (baseVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) return null
-
     val mintAccount = rpc.getAccountInfo(mint) ?: return null
     if (mintAccount.optString("owner") != TOKEN_PROGRAM_ID &&
       mintAccount.optString("owner") != TOKEN_2022_PROGRAM_ID) return null
@@ -114,6 +105,23 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val rawSupply = supplyInfo.optString("amount").toBigIntegerOrNull() ?: return null
     val supplyDecimals = supplyInfo.optInt("decimals", -1)
     if (supplyDecimals != decimals || rawSupply <= BigInteger.ZERO) return null
+
+    val quoteDecimals = when (state.quoteMint) {
+      WSOL_MINT -> 9
+      USDC_MINT, USDT_MINT -> 6
+      else -> return null
+    }
+    val baseVault = tokenAccountAmount(state.baseVault, state.baseMint, decimals) ?: return null
+    val quoteVault = tokenAccountAmount(state.quoteVault, state.quoteMint, quoteDecimals) ?: return null
+    val quoteFeed = when (state.quoteMint) {
+      WSOL_MINT -> SOL_USD_FEED
+      USDC_MINT -> USDC_USD_FEED
+      USDT_MINT -> USDT_USD_FEED
+      else -> return null
+    }
+    val quoteUsdValue = readVerifiedPythUsd(quoteFeed) ?: return null
+    val quoteUsd = BigDecimal.valueOf(quoteUsdValue)
+    if (baseVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) return null
 
     val supply = BigDecimal(rawSupply).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
     val metadata = fetchTokenMetadata(mint)
@@ -180,7 +188,8 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     return PoolState(address, poolCreator, coinCreator, index, baseMint, quoteMint, lpMint, lpSupplyRaw, baseVault, quoteVault)
   }
 
-  suspend fun tokenAccountAmount(address: String, expectedMint: String): BigDecimal? {
+  suspend fun tokenAccountAmount(address: String, expectedMint: String, decimals: Int): BigDecimal? {
+    if (decimals !in 0..18) return null
     val account = rpc.getAccountInfoBase64(address) ?: return null
     if (account.optString("owner") != TOKEN_PROGRAM_ID &&
       account.optString("owner") != TOKEN_2022_PROGRAM_ID) return null
@@ -189,14 +198,14 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val mint = encodeBase58(bytes.copyOfRange(0, 32))
     if (mint != expectedMint) return null
     val raw = unsignedLittleEndian(bytes.copyOfRange(64, 72))
-    val parsed = rpc.getAccountInfo(address)?.optJSONObject("data")
-      ?.optJSONObject("parsed")?.optJSONObject("info")
-    val decimals = parsed?.optJSONObject("tokenAmount")?.optInt("decimals", -1) ?: -1
-    if (decimals !in 0..18) return null
     return BigDecimal(raw).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
   }
 
   private suspend fun readVerifiedPythUsd(feedIdHex: String): Double? {
+    val cacheNow = System.currentTimeMillis()
+    pythPriceCache[feedIdHex]?.let { (price, fetchedAt) ->
+      if (cacheNow - fetchedAt in 0..15_000L) return price
+    }
     val feedId = runCatching {
       require(feedIdHex.length == 64)
       ByteArray(32) { index -> feedIdHex.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
@@ -229,7 +238,9 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       price.multiply(BigInteger.valueOf(50L))) return null
 
     val value = BigDecimal(price).scaleByPowerOfTen(exponent).toDouble()
-    return value.takeIf { it.isFinite() && it > 0.0 }
+    if (!value.isFinite() || value <= 0.0) return null
+    pythPriceCache[feedIdHex] = value to System.currentTimeMillis()
+    return value
   }
 
   private fun derivePda(seeds: List<ByteArray>, programId: String): String? {
