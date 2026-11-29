@@ -35,7 +35,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     val topTenPct = percentage(ownerBalances.values.sortedDescending().take(10)
       .fold(BigInteger.ZERO, BigInteger::add), supplyRaw)
     val creator = market?.creator?.takeIf { it.isNotBlank() && it != ZERO_ADDRESS }
-    val creatorRaw = creator?.let { owner -> ownerBalances[owner] }
+    val creatorRaw = creator?.let { owner -> ownerBalances[owner] ?: BigInteger.ZERO }
     val creatorPct = if (creator != null && creatorRaw != null) percentage(creatorRaw, supplyRaw) else null
 
     val lpMint = market?.lpMint
@@ -133,25 +133,6 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     if (incinerated <= BigInteger.ZERO || incinerated > rawSupply) return null
     return percentage(incinerated, rawSupply)
   }
-
-  private fun partialAudit(
-    mint: String,
-    mintAuthority: Boolean?,
-    freezeAuthority: Boolean?,
-    reason: String
-  ) = AnalystSecurityData(
-    name = "",
-    symbol = mint.take(6),
-    riskLevel = if (mintAuthority == false || freezeAuthority == false) "Danger" else "Unknown",
-    riskScore = null,
-    mintDisabled = mintAuthority,
-    freezeDisabled = freezeAuthority,
-    top10HoldersPct = null,
-    devHoldingPct = null,
-    insiderPct = null,
-    risks = listOf(reason, "UNKNOWN: Top 10 owner concentration", "UNKNOWN: Creator holdings", "UNKNOWN: LP mint verification"),
-    source = "QuickNode"
-  )
 
   private fun percentage(part: BigInteger, whole: BigInteger): Double? {
     if (whole <= BigInteger.ZERO || part < BigInteger.ZERO) return null
