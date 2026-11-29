@@ -48,7 +48,9 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
   data class PoolState(
     val address: String,
+    val poolCreator: String,
     val creator: String,
+    val index: Int,
     val baseMint: String,
     val quoteMint: String,
     val lpMint: String,
@@ -64,8 +66,11 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
   ): QuickNodeMarketData? {
     if (migrationSignature.isNullOrBlank() || !solPriceUsd.isFinite() || solPriceUsd <= 0.0) return null
     val tx = rpc.getTransaction(migrationSignature) ?: return null
+    val txResult = tx.optJSONObject("result") ?: tx
+    val txMeta = txResult.optJSONObject("meta") ?: return null
+    if (txMeta.opt("err") != null && txMeta.opt("err") != JSONObject.NULL) return null
     val keys = transactionKeys(tx)
-    if (keys.isEmpty()) return null
+    if (keys.isEmpty() || PUMPSWAP_PROGRAM_ID !in keys) return null
 
     var pool: PoolState? = null
     for (key in keys.distinct()) {
@@ -136,8 +141,10 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
     // Anchor Pool layout: bump, index, creator, baseMint, quoteMint, lpMint,
     // poolBaseTokenAccount, poolQuoteTokenAccount, lpSupply, coinCreator.
+    val index = unsignedLittleEndian(bytes.copyOfRange(9, 11)).toInt()
+    if (index != 0) return null
     var offset = 8 + 1 + 2
-    offset += 32 // pool creator; not assumed to be the token creator
+    val poolCreator = key(bytes, offset); offset += 32
     val baseMint = key(bytes, offset); offset += 32
     val quoteMint = key(bytes, offset); offset += 32
     val lpMint = key(bytes, offset); offset += 32
@@ -145,8 +152,19 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val quoteVault = key(bytes, offset); offset += 32
     val lpSupplyRaw = unsignedLittleEndian(bytes.copyOfRange(offset, offset + 8)); offset += 8
     val coinCreator = key(bytes, offset)
-    if (listOf(baseMint, quoteMint, lpMint, baseVault, quoteVault, coinCreator).any { it.isBlank() }) return null
-    return PoolState(address, coinCreator, baseMint, quoteMint, lpMint, lpSupplyRaw, baseVault, quoteVault)
+    if (listOf(poolCreator, baseMint, quoteMint, lpMint, baseVault, quoteVault, coinCreator).any { it.isBlank() }) return null
+    val expectedPda = derivePda(
+      listOf(
+        "pool".toByteArray(Charsets.UTF_8),
+        byteArrayOf(0, 0),
+        decodeBase58(poolCreator) ?: return null,
+        decodeBase58(baseMint) ?: return null,
+        decodeBase58(quoteMint) ?: return null
+      ),
+      PUMPSWAP_PROGRAM_ID
+    ) ?: return null
+    if (expectedPda != address) return null
+    return PoolState(address, poolCreator, coinCreator, index, baseMint, quoteMint, lpMint, lpSupplyRaw, baseVault, quoteVault)
   }
 
   suspend fun tokenAccountAmount(address: String, expectedMint: String): BigDecimal? {
@@ -161,6 +179,17 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val decimals = parsed?.optJSONObject("tokenAmount")?.optInt("decimals", -1) ?: -1
     if (decimals !in 0..18) return null
     return BigDecimal(raw).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
+  }
+
+  private fun derivePda(seeds: List<ByteArray>, programId: String): String? {
+    val program = decodeBase58(programId) ?: return null
+    for (bump in 255 downTo 0) {
+      val input = seeds.fold(ByteArray(0)) { acc, seed -> acc + seed } +
+        byteArrayOf(bump.toByte()) + program + "ProgramDerivedAddress".toByteArray(Charsets.UTF_8)
+      val digest = MessageDigest.getInstance("SHA-256").digest(input)
+      if (!isEd25519Point(digest)) return encodeBase58(digest)
+    }
+    return null
   }
 
   private suspend fun fetchTokenMetadata(mint: String): Pair<String, String>? {
