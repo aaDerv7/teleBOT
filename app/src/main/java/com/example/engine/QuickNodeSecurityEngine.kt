@@ -18,7 +18,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     private const val ZERO_ADDRESS = "11111111111111111111111111111111"
   }
 
-  private data class TokenOwnerBalance(val owner: String, val amount: BigInteger)
+  private data class TokenOwnerBalances(val byOwner: Map<String, BigInteger>, val totalAmount: BigInteger)
 
   suspend fun audit(mint: String, market: QuickNodeMarketData? = null): AnalystSecurityData? {
     val mintAccount = rpc.getAccountInfo(mint) ?: return null
@@ -33,9 +33,13 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     val decimals = supplyInfo.optInt("decimals", -1)
     if (decimals !in 0..18 || supplyRaw <= BigInteger.ZERO) return null
 
-    val ownerBalances = tokenOwnerBalances(mint) ?: return null
-    val enumeratedTokenSupply = ownerBalances.values.fold(BigInteger.ZERO) { total, amount -> total.add(amount) }
-    if (enumeratedTokenSupply != supplyRaw) return null
+    // Pool vault balances are liquidity reserves, not investor/holder wallets.
+    // Reconcile all token accounts against mint supply, but exclude the two vault ATAs
+    // from concentration and creator-holdings calculations.
+    val excludedVaults = setOfNotNull(market?.baseVault, market?.quoteVault).filter { it.isNotBlank() }.toSet()
+    val holderBalances = tokenOwnerBalances(mint, excludedVaults) ?: return null
+    if (holderBalances.totalAmount != supplyRaw) return null
+    val ownerBalances = holderBalances.byOwner
     val topTenPct = percentage(ownerBalances.values.sortedDescending().take(10)
       .fold(BigInteger.ZERO, BigInteger::add), supplyRaw)
     val creator = market?.creator?.takeIf { it.isNotBlank() && it != ZERO_ADDRESS }
@@ -112,23 +116,31 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     return value == JSONObject.NULL || value == null || value.toString().isBlank()
   }
 
-  private suspend fun tokenOwnerBalances(mint: String): Map<String, BigInteger>? {
+  private suspend fun tokenOwnerBalances(
+    mint: String,
+    excludedTokenAccounts: Set<String> = emptySet()
+  ): TokenOwnerBalances? {
     val classic = rpc.getTokenProgramAccounts(QuickNodeMarketEngine.TOKEN_PROGRAM_ID, mint) ?: return null
     val token2022 = rpc.getTokenProgramAccounts(QuickNodeMarketEngine.TOKEN_2022_PROGRAM_ID, mint) ?: return null
     val aggregate = linkedMapOf<String, BigInteger>()
+    var total = BigInteger.ZERO
     for (accounts in listOf(classic, token2022)) {
       for (i in 0 until accounts.length()) {
         val item = accounts.optJSONObject(i) ?: return null
+        val accountAddress = item.optString("pubkey")
         val account = item.optJSONObject("account") ?: return null
         val bytes = accountBytes(account) ?: return null
         if (bytes.size < 165) return null
         if (encodeBase58(bytes.copyOfRange(0, 32)) != mint) return null
         val owner = encodeBase58(bytes.copyOfRange(32, 64))
         val amount = unsignedLittleEndian(bytes.copyOfRange(64, 72))
-        aggregate[owner] = (aggregate[owner] ?: BigInteger.ZERO).add(amount)
+        total = total.add(amount)
+        if (accountAddress !in excludedTokenAccounts) {
+          aggregate[owner] = (aggregate[owner] ?: BigInteger.ZERO).add(amount)
+        }
       }
     }
-    return aggregate
+    return TokenOwnerBalances(aggregate, total)
   }
 
   /**
@@ -146,8 +158,7 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     val rawSupply = supply.optString("amount").toBigIntegerOrNull() ?: return null
     if (rawSupply < BigInteger.ZERO || rawSupply > poolReferenceSupply) return null
     val owners = tokenOwnerBalances(lpMint) ?: return null
-    val enumeratedSupply = owners.values.fold(BigInteger.ZERO) { total, amount -> total.add(amount) }
-    if (enumeratedSupply != rawSupply) return null
+    if (owners.totalAmount != rawSupply) return null
     val burned = poolReferenceSupply.subtract(rawSupply)
     return percentage(burned, poolReferenceSupply)
   }
