@@ -39,7 +39,9 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     val creatorPct = if (creator != null && creatorRaw != null) percentage(creatorRaw, supplyRaw) else null
 
     val lpMint = market?.lpMint
-    val lpBurnPct = if (!lpMint.isNullOrBlank()) verifyLpBurn(lpMint) else null
+    val lpBurnPct = if (!lpMint.isNullOrBlank() && market != null) {
+      verifyLpBurn(lpMint, market.poolLpSupplyRaw)
+    } else null
 
     val risks = mutableListOf<String>()
     if (mintAuthority == false) risks += "DANGER: Mint authority is active"
@@ -49,9 +51,8 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
     if (topTenPct == null) risks += "UNKNOWN: Top 10 owner concentration unavailable"
     if (creator == null) risks += "UNKNOWN: Creator identity not verified from PumpSwap pool"
     else if (creatorPct == null) risks += "UNKNOWN: Verified creator token balance unavailable"
-    if (lpBurnPct == null) risks += "UNKNOWN: LP mint burn/lock distribution not proven"
-    else if (lpBurnPct < 99.99) risks += "UNKNOWN: only ${"%.2f".format(java.util.Locale.US, lpBurnPct)}% of LP supply is provably at the incinerator"
-    else risks += "LP mint: ${"%.2f".format(java.util.Locale.US, lpBurnPct)}% held by the canonical incinerator or zero-supply burn"
+    if (lpBurnPct == null) risks += "UNKNOWN: LP mint supply did not reconcile with all LP token accounts"
+    else risks += "LP burn verified from pool reference supply vs live LP mint supply: ${"%.2f".format(java.util.Locale.US, lpBurnPct)}%"
     // Insider/bundler detection is intentionally outside this first implementation.
     risks += "NOT IMPLEMENTED: insider and bundler clustering"
 
@@ -119,19 +120,21 @@ class QuickNodeSecurityEngine(private val rpc: QuickNodeRpcClient) {
   }
 
   /**
-   * Proves only LP tokens currently held by the canonical incinerator, or a
-   * zero remaining mint supply. It does not mistake an arbitrary locked wallet
-   * or the pool's lp_supply field for a burn.
+   * PumpSwap's pool.lp_supply is the reference LP issuance before user burns;
+   * getTokenSupply(lp_mint) is the live remaining supply. We also enumerate all
+   * LP token accounts and require their owner-aggregated balances to reconcile
+   * exactly with mint supply before reporting a burn percentage.
    */
-  private suspend fun verifyLpBurn(lpMint: String): Double? {
+  private suspend fun verifyLpBurn(lpMint: String, poolReferenceSupply: BigInteger): Double? {
+    if (poolReferenceSupply <= BigInteger.ZERO) return null
     val supply = rpc.getTokenSupply(lpMint) ?: return null
     val rawSupply = supply.optString("amount").toBigIntegerOrNull() ?: return null
-    if (rawSupply == BigInteger.ZERO) return 100.0
-    if (rawSupply < BigInteger.ZERO) return null
+    if (rawSupply < BigInteger.ZERO || rawSupply > poolReferenceSupply) return null
     val owners = tokenOwnerBalances(lpMint) ?: return null
-    val incinerated = owners[INCINERATOR] ?: return null
-    if (incinerated <= BigInteger.ZERO || incinerated > rawSupply) return null
-    return percentage(incinerated, rawSupply)
+    val enumeratedSupply = owners.values.fold(BigInteger.ZERO) { total, amount -> total.add(amount) }
+    if (enumeratedSupply != rawSupply) return null
+    val burned = poolReferenceSupply.subtract(rawSupply)
+    return percentage(burned, poolReferenceSupply)
   }
 
   private fun percentage(part: BigInteger, whole: BigInteger): Double? {
