@@ -428,14 +428,14 @@ class AgentOrchestrator(
     }
 
     pending.securityAudit.cancel()
-    pending.rugCheck = scope.async {
+    pending.securityAudit = scope.async {
       quickNodeSecurity.auditWithRetry(candidate.contractAddress, market)
     }
     evaluateAnalystCandidate(candidate, config, null, market, refreshVerificationSnapshot = false)
     launchSecurityAuditCompletion(
       candidate = candidate,
       config = config,
-      rugDeferred = pending.rugCheck,
+      rugDeferred = pending.securityAudit,
       market = market,
       refreshVerificationSnapshot = true,
       recordMarketTick = false
@@ -450,10 +450,10 @@ class AgentOrchestrator(
 
   private suspend fun skipUnresolvedQuickNodeCandidate(
     candidate: NewPairSignal,
-    rugCheck: Deferred<AnalystSecurityData?>
+    securityAudit: Deferred<AnalystSecurityData?>
   ) {
     val rug = withTimeoutOrNull(150L) { runCatching { securityAudit.await() }.getOrNull() }
-    if (rug == null) rugCheck.cancel()
+    if (rug == null) securityAudit.cancel()
     val skipped = AnalystAuditRecord(
       mint = candidate.contractAddress,
       symbol = rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol,
@@ -488,7 +488,7 @@ class AgentOrchestrator(
         val oldest = pendingQuickNodeCandidates.values.minByOrNull { it.firstSeenAtMs }
         if (oldest != null) {
           pendingQuickNodeCandidates.remove(oldest.candidate.contractAddress)
-          oldest.rugCheck.cancel()
+          oldest.securityAudit.cancel()
           scope.launch {
             repository.addLog(AgentType.ANALYST, LogLevel.WARN,
               "PENDING QUEUE FULL • dropped oldest QuickNode pool wait candidate", oldest.candidate.contractAddress)
@@ -569,8 +569,8 @@ class AgentOrchestrator(
       repository.recordMarketTick(com.example.data.local.MarketTickEntity(
         mint = candidate.contractAddress,
         priceUsd = market.priceUsd,
-        marketCapUsd = jupiter.marketCapUsd,
-        liquidityUsd = jupiter.liquidityUsd
+        marketCapUsd = market.marketCapUsd,
+        liquidityUsd = market.liquidityUsd
       ))
     }
     val history = repository.getMarketTicks(candidate.contractAddress)
@@ -589,9 +589,9 @@ class AgentOrchestrator(
     // a completed trade provides Ledger + lifecycle evidence for re-entry.
     val reasons = mutableListOf<String>()
     val riskLevel = rug?.riskLevel ?: if (securityAuditTimedOut) "Unavailable" else "Checking"
-    val symbol = jupiter.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
-    val liquidity = jupiter.liquidityUsd
-    val marketCap = jupiter.marketCapUsd
+    val symbol = market.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
+    val liquidity = market.liquidityUsd
+    val marketCap = market.marketCapUsd
     if (rug == null) reasons += if (securityAuditTimedOut) {
       "QuickNode security audit timed out after 15 seconds • entry blocked"
     } else {
@@ -626,7 +626,7 @@ class AgentOrchestrator(
       if (rug.riskLevel.equals("Warn", true)) reasons += "QuickNode security warning — manual review required"
       if (rug.riskLevel.equals("Unknown", true) || rug.riskLevel.equals("Partial", true)) reasons += "${rug.source} security audit is partial • missing fields remain UNKNOWN"
       if (config.targetPool != TargetPool.ALL) {
-        val resolvedPool = jupiter.pool
+        val resolvedPool = market.pool
         val poolKnown = resolvedPool.isNotBlank() && !resolvedPool.equals("unknown", true)
         if (!poolKnown) {
           reasons += "Target pool unresolved; waiting for DEX metadata"
@@ -655,20 +655,20 @@ class AgentOrchestrator(
 
     if (refreshVerificationSnapshot && rug != null && decision != AnalystDecision.REJECTED) {
       verificationSnapshots[candidate.contractAddress] = VerificationSnapshot(
-        rugCheck = rug,
-        pool = jupiter.pool,
+        securityAudit = rug,
+        pool = market.pool,
         checkedAtMs = System.currentTimeMillis()
       )
     }
 
     val audit = AnalystAuditRecord(
-      mint = candidate.contractAddress, symbol = symbol, pool = jupiter.pool,
+      mint = candidate.contractAddress, symbol = symbol, pool = market.pool,
       decision = decision, riskLevel = riskLevel, riskScore = rug?.riskScore,
       top10HoldersPct = rug?.top10HoldersPct, devHoldingPct = rug?.devHoldingPct,
       insiderPct = rug?.insiderPct, liquidityUsd = liquidity, marketCapUsd = marketCap,
       reasons = reasons.ifEmpty { listOf("${rug?.source ?: "Security"} audit • configured security and market checks passed") },
-      tokenName = jupiter.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
-      imageUrl = jupiter.imageUrl,
+      tokenName = market.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
+      imageUrl = market.imageUrl,
       predictionId = null,
       momentumPct = features.momentumPct,
       volatilityPct = features.volatilityPct,
@@ -706,8 +706,8 @@ class AgentOrchestrator(
           !reasons.any { it.contains("active", true) || it.contains(" > ") ||
             it.contains("Danger", true) || it.startsWith("Target pool mismatch") } &&
           (config.targetPool == TargetPool.ALL ||
-            (config.targetPool == TargetPool.RAYDIUM && jupiter.pool.equals("Raydium", true)) ||
-            (config.targetPool == TargetPool.PUMPSWAP && jupiter.pool.equals("PumpSwap", true)))
+            (config.targetPool == TargetPool.RAYDIUM && market.pool.equals("Raydium", true)) ||
+            (config.targetPool == TargetPool.PUMPSWAP && market.pool.equals("PumpSwap", true)))
         if (warnAutoEntry) {
           val quantAudit = recordInitialEntryQuant(audit, if (config.isLiveMode) "LIVE" else "PAPER")
           synchronized(analystAuditsLock) {
