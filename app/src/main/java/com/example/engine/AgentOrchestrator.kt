@@ -105,10 +105,7 @@ class AgentOrchestrator(
     endpointProvider = { walletStore.quickNodeEndpoint() },
     tokenProvider = { walletStore.quickNodeToken() }
   )
-  private val nativeAnalyst = NativeAnalystClient(
-    jupiterApiKeyProvider = { walletStore.jupiterApiKey() },
-    rugCheckApiKeyProvider = { walletStore.rugCheckApiKey() }
-  )
+  private val quickNodeMarket = QuickNodeMarketEngine(quickNodeRpc)
   private val quickNodeSecurity = QuickNodeSecurityEngine(quickNodeRpc)
   private val jupiterRisk = JupiterRiskClient { walletStore.jupiterApiKey() }
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
@@ -365,69 +362,48 @@ class AgentOrchestrator(
           snapshot.pool.equals(candidate.pool, ignoreCase = true)
       }
     } else null
-    val reuseVerification = cachedVerification != null
-    val rugDeferred = if (cachedVerification != null) {
-      repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-        "RE-ENTRY SNAPSHOT • ${candidate.symbol} • RugCheck reused; checking fresh market state",
-        candidate.contractAddress)
-      scope.async { cachedVerification.rugCheck }
-    } else {
-      if (isReentry) {
-        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-          "RE-ENTRY SNAPSHOT EXPIRED • ${candidate.symbol} • full verification refresh",
-          candidate.contractAddress)
-      } else {
-        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-          "Analyzing ${candidate.symbol} • RugCheck + Jupiter market check", candidate.contractAddress)
-      }
-      scope.async {
-        quickNodeSecurity.auditWithRetry(candidate.contractAddress)
-      }
-    }
 
-    val cachedMarket = if (isReentry) {
-      nativeAnalyst.cachedJupiterMarket(candidate.contractAddress, REENTRY_MARKET_SNAPSHOT_TTL_MS)
-    } else null
-    val market = cachedMarket ?: runCatching {
-      nativeAnalyst.fetchJupiterMarket(candidate.contractAddress, candidate.pool)
+    val market = runCatching {
+      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, config.solPriceUsd)
     }.getOrNull()
 
-    if (market != null) {
-      if (cachedMarket != null) {
-        repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-          "MARKET SNAPSHOT REUSED • ${candidate.symbol} • age within 15s; Jupiter request skipped",
-          candidate.contractAddress)
+    if (market == null) {
+      val noAudit = scope.async<RugCheckData?> { null }
+      if (System.currentTimeMillis() - candidate.firstSeenAtMs >= PENDING_MARKET_TTL_MS) {
+        skipUnindexedJupiterCandidate(candidate, noAudit)
+      } else {
+        enqueuePendingJupiter(PendingJupiterCandidate(
+          candidate = candidate,
+          rugCheck = noAudit,
+          firstSeenAtMs = candidate.firstSeenAtMs,
+          retryCount = 0,
+          nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
+        ))
       }
-      // Publish market intelligence immediately; never hold the Analyst dispatcher
-      // while RugCheck retries. Security completion updates this same coin later.
-      evaluateAnalystCandidate(
-        candidate, config, null, market,
-        refreshVerificationSnapshot = false,
-        recordMarketTick = cachedMarket == null
-      )
-      launchSecurityAuditCompletion(
-        candidate = candidate,
-        config = config,
-        rugDeferred = rugDeferred,
-        market = market,
-        refreshVerificationSnapshot = !reuseVerification,
-        recordMarketTick = false
-      )
       return
     }
-    if (System.currentTimeMillis() - candidate.firstSeenAtMs >= PENDING_MARKET_TTL_MS) {
-      skipUnindexedJupiterCandidate(candidate, rugDeferred)
-      return
+
+    val reuseVerification = cachedVerification != null
+    val securityDeferred = if (cachedVerification != null) {
+      scope.async { cachedVerification.rugCheck }
+    } else {
+      scope.async { quickNodeSecurity.auditWithRetry(candidate.contractAddress, market) }
     }
-    enqueuePendingJupiter(PendingJupiterCandidate(
+    repository.addLog(
+      AgentType.ANALYST,
+      LogLevel.INFO,
+      "QuickNode market verified • PumpSwap pool validated from migration transaction • security audit running",
+      candidate.contractAddress
+    )
+    evaluateAnalystCandidate(candidate, config, null, market, refreshVerificationSnapshot = false)
+    launchSecurityAuditCompletion(
       candidate = candidate,
-      rugCheck = rugDeferred,
-      firstSeenAtMs = candidate.firstSeenAtMs,
-      reuseVerificationSnapshot = reuseVerification,
-      verificationSnapshotCheckedAtMs = cachedVerification?.checkedAtMs,
-      retryCount = 0,
-      nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
-    ))
+      config = config,
+      rugDeferred = securityDeferred,
+      market = market,
+      refreshVerificationSnapshot = !reuseVerification,
+      recordMarketTick = false
+    )
   }
 
   private suspend fun retryPendingJupiterCandidate(
@@ -442,49 +418,34 @@ class AgentOrchestrator(
     }
 
     val market = runCatching {
-      nativeAnalyst.fetchJupiterMarketPublic(candidate.contractAddress, candidate.pool)
+      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, config.solPriceUsd)
     }.getOrNull()
-    if (market != null) {
-      val verificationAgeMs = pending.verificationSnapshotCheckedAtMs?.let {
-        System.currentTimeMillis() - it
-      }
-      if (pending.reuseVerificationSnapshot &&
-        (verificationAgeMs == null || verificationAgeMs !in 0..VERIFICATION_SNAPSHOT_TTL_MS)) {
-        pending.rugCheck.cancel()
-        pending.rugCheck = scope.async {
-          quickNodeSecurity.auditWithRetry(candidate.contractAddress)
-        }
-        pending.reuseVerificationSnapshot = false
-        pending.verificationSnapshotCheckedAtMs = null
-        repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-          "VERIFICATION SNAPSHOT EXPIRED • ${candidate.symbol} • refreshing RugCheck before re-entry",
-          candidate.contractAddress)
-      }
-      // Market data is useful independently of the security provider. Publish it
-      // now and let the bounded RugCheck task finish without blocking this scheduler.
-      evaluateAnalystCandidate(
-        candidate, config, null, market,
-        refreshVerificationSnapshot = false,
-        recordMarketTick = true
-      )
-      launchSecurityAuditCompletion(
-        candidate = candidate,
-        config = config,
-        rugDeferred = pending.rugCheck,
-        market = market,
-        refreshVerificationSnapshot = !pending.reuseVerificationSnapshot,
-        recordMarketTick = false
-      )
-      repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-        "JUPITER INDEXED • ${candidate.symbol} • market published after ${pending.retryCount + 1} checks; security audit continues independently",
-        candidate.contractAddress)
+    if (market == null) {
+      pending.retryCount += 1
+      pending.nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
+      enqueuePendingJupiter(pending)
       return
     }
 
-    pending.retryCount += 1
-    // Use the next globally available Jupiter slot; don't add a separate per-token backoff.
-    pending.nextRetryAtMs = System.currentTimeMillis() + JUPITER_RETRY_INTERVAL_MS
-    enqueuePendingJupiter(pending)
+    pending.rugCheck.cancel()
+    pending.rugCheck = scope.async {
+      quickNodeSecurity.auditWithRetry(candidate.contractAddress, market)
+    }
+    evaluateAnalystCandidate(candidate, config, null, market, refreshVerificationSnapshot = false)
+    launchSecurityAuditCompletion(
+      candidate = candidate,
+      config = config,
+      rugDeferred = pending.rugCheck,
+      market = market,
+      refreshVerificationSnapshot = true,
+      recordMarketTick = false
+    )
+    repository.addLog(
+      AgentType.ANALYST,
+      LogLevel.PASS,
+      "QUICKNODE POOL RESOLVED • migration transaction validated • retry ${pending.retryCount + 1}",
+      candidate.contractAddress
+    )
   }
 
   private suspend fun skipUnindexedJupiterCandidate(
@@ -514,7 +475,7 @@ class AgentOrchestrator(
     repository.addLog(
       AgentType.ANALYST,
       LogLevel.WARN,
-      "SKIP ${candidate.symbol} • Jupiter indexing timeout after 6.15 seconds",
+      "SKIP ${candidate.symbol} • QuickNode migration pool was not verifiable within 6.15 seconds",
       candidate.contractAddress
     )
   }
@@ -530,13 +491,13 @@ class AgentOrchestrator(
           oldest.rugCheck.cancel()
           scope.launch {
             repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-              "PENDING QUEUE FULL • dropped oldest Jupiter wait candidate", oldest.candidate.contractAddress)
+              "PENDING QUEUE FULL • dropped oldest QuickNode pool wait candidate", oldest.candidate.contractAddress)
           }
         }
       }
       pendingJupiterCandidates[mint] = pending
     }
-    // Pending Jupiter indexing stays internal; keep Logs focused on actionable events.
+    // Pending QuickNode pool discovery retries stay internal; keep Logs focused on actionable events.
     synchronized(analystAuditsLock) {
       val existing = _analystAudits.value.firstOrNull { it.mint == mint }
       val waiting = AnalystAuditRecord(
@@ -544,14 +505,14 @@ class AgentOrchestrator(
         symbol = existing?.symbol ?: pending.candidate.symbol,
         pool = pending.candidate.pool,
         decision = AnalystDecision.PENDING,
-        riskLevel = "Waiting for Jupiter",
+        riskLevel = "Waiting for QuickNode",
         riskScore = existing?.riskScore,
         top10HoldersPct = existing?.top10HoldersPct,
         devHoldingPct = existing?.devHoldingPct,
         insiderPct = existing?.insiderPct,
         liquidityUsd = null,
         marketCapUsd = null,
-        reasons = listOf("Waiting for Jupiter indexing • background retry"),
+        reasons = listOf("Waiting for validated PumpSwap pool • background retry"),
         tokenName = existing?.tokenName,
         imageUrl = existing?.imageUrl
       )
@@ -588,7 +549,7 @@ class AgentOrchestrator(
         repository.addLog(
           AgentType.ANALYST,
           LogLevel.WARN,
-          "RUGCHECK TIMEOUT • ${candidate.symbol} • 15s per-coin limit; entry remains blocked",
+          "QUICKNODE SECURITY TIMEOUT • ${candidate.symbol} • 15s per-coin limit; entry remains blocked",
           candidate.contractAddress
         )
       }
@@ -632,9 +593,9 @@ class AgentOrchestrator(
     val liquidity = jupiter.liquidityUsd
     val marketCap = jupiter.marketCapUsd
     if (rug == null) reasons += if (securityAuditTimedOut) {
-      "RugCheck audit timed out after 15 seconds • entry blocked"
+      "QuickNode security audit timed out after 15 seconds • entry blocked"
     } else {
-      "RugCheck audit pending • entry blocked"
+      "QuickNode security audit pending • entry blocked"
     }
 
     var decision = AnalystDecision.PENDING
@@ -657,10 +618,12 @@ class AgentOrchestrator(
       else if (rug.top10HoldersPct > config.maxTop10HoldersPct) reasons += "Top 10 holders ${formatPct(rug.top10HoldersPct)}% > ${formatPct(config.maxTop10HoldersPct)}%"
       if (rug.devHoldingPct == null) reasons += "Creator holding data unavailable"
       else if (rug.devHoldingPct > config.maxDevHoldingPct) reasons += "Dev holding ${formatPct(rug.devHoldingPct)}% > ${formatPct(config.maxDevHoldingPct)}%"
-      if (rug.insiderPct == null) reasons += if (rug.source == "Jupiter") "Insider cluster data unavailable from Jupiter • manual review required" else "Insider cluster data unavailable"
-      else if (rug.insiderPct > config.maxInsiderBundlePct) reasons += "Insider holding ${formatPct(rug.insiderPct)}% > ${formatPct(config.maxInsiderBundlePct)}%"
-      if (rug.riskLevel.equals("Danger", true)) reasons += "RugCheck risk level: Danger"
-      if (rug.riskLevel.equals("Warn", true)) reasons += "RugCheck risk level: Warn — manual review required"
+      // Insider/bundler detection is explicitly outside this first QuickNode release.
+      if (rug.insiderPct != null && rug.insiderPct > config.maxInsiderBundlePct) {
+        reasons += "Insider holding ${formatPct(rug.insiderPct)}% > ${formatPct(config.maxInsiderBundlePct)}%"
+      }
+      if (rug.riskLevel.equals("Danger", true)) reasons += "QuickNode security level: Danger"
+      if (rug.riskLevel.equals("Warn", true)) reasons += "QuickNode security warning — manual review required"
       if (rug.riskLevel.equals("Unknown", true) || rug.riskLevel.equals("Partial", true)) reasons += "${rug.source} security audit is partial • missing fields remain UNKNOWN"
       if (config.targetPool != TargetPool.ALL) {
         val resolvedPool = jupiter.pool
@@ -737,7 +700,7 @@ class AgentOrchestrator(
       AnalystDecision.PENDING -> {
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
           "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
-        val warnAutoEntry = rug?.source == "RugCheck" && rug.riskLevel.equals("Warn", true) &&
+        val warnAutoEntry = rug?.source == "QuickNode" && rug.riskLevel.equals("Warn", true) &&
           liquidity > 0.0 &&
           marketCap > 0.0 &&
           !reasons.any { it.contains("active", true) || it.contains(" > ") ||
@@ -751,7 +714,7 @@ class AgentOrchestrator(
             _analystAudits.value = listOf(quantAudit) + _analystAudits.value.filterNot { it.mint == quantAudit.mint }
           }
           repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-            "RUGCHECK WARN AUTO-ENTRY • ${quantAudit.symbol} • guarded entry lane • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}%",
+            "QUICKNODE WARN AUTO-ENTRY • ${quantAudit.symbol} • guarded entry lane • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}%",
             quantAudit.mint)
           triggerSniper(quantAudit, quantAudit.pool, config)
         } else {
