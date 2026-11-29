@@ -87,10 +87,5 @@ class QuickNodeRpcClient(
         .put("commitment", "confirmed")
         .put("maxSupportedTransactionVersion", 0)
     )
-  )?.optJSONObject("transaction")?.let { transaction ->
-    JSONObject().put("transaction", transaction)
-      .put("meta", callTransactionMetaPlaceholder(transaction))
-  }
-
-  private fun callTransactionMetaPlaceholder(transaction: JSONObject): Any = JSONObject.NULL
+  )
 }
