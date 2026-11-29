@@ -45,6 +45,4 @@ data class AnalystSecurityData(
   val risks: List<String>,
   val source: String = "QuickNode"
 )
-
-/** Legacy-compatible type name used by the existing Analyst UI; no Jupiter client remains. */
-typealias JupiterMarketData = QuickNodeMarketData
+\n
