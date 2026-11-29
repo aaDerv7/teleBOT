@@ -63,27 +63,19 @@ jobs:
             gradle assembleDebug --no-daemon --refresh-dependencies --no-configuration-cache
           fi
 
-      - name: Upload Debug APK artifact
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: teleBOT-debug-${{ github.sha }}
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Publish latest Debug APK to GitHub Releases
-        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'feature/quicknode-analyst')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: debug-latest
-          name: teleBOT Debug APK (Latest)
+          tag_name: ${{ github.event_name == 'pull_request' && 'quicknode-analyst-debug' || 'debug-latest' }}
+          name: ${{ github.event_name == 'pull_request' && 'teleBOT QuickNode Analyst Debug APK' || 'teleBOT Debug APK (Latest)' }}
           target_commitish: ${{ github.sha }}
           body: |
-            Automatically updated debug APK from the latest successful main-branch build.
+            Automatically generated debug APK.
+            Event: ${{ github.event_name }}
             Commit: ${{ github.sha }}
           prerelease: true
-          draft: false
+          draft: ${{ github.event_name == 'pull_request' }}
           make_latest: false
           overwrite_files: true
           fail_on_unmatched_files: true
