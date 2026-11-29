@@ -3,6 +3,8 @@ package com.example.engine
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.MathContext
@@ -95,14 +97,19 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     // The token must be the base side. Quote-side PumpSwap pools are not silently inverted.
     if (state.baseMint != mint) return null
 
-    val mintAccount = rpc.getAccountInfo(mint) ?: return null
+    // Mint metadata and supply are independent RPC reads; overlap their network latency.
+    val (mintAccount, supplyInfo) = coroutineScope {
+      val mintDeferred = async { rpc.getAccountInfo(mint) }
+      val supplyDeferred = async { rpc.getTokenSupply(mint) }
+      (mintDeferred.await() ?: return@coroutineScope null) to
+        (supplyDeferred.await() ?: return@coroutineScope null)
+    }.let { it ?: return null }
     if (mintAccount.optString("owner") != TOKEN_PROGRAM_ID &&
       mintAccount.optString("owner") != TOKEN_2022_PROGRAM_ID) return null
     val mintInfo = mintAccount.optJSONObject("data")
       ?.optJSONObject("parsed")?.optJSONObject("info") ?: return null
     val decimals = mintInfo.optInt("decimals", -1)
     if (decimals !in 0..18) return null
-    val supplyInfo = rpc.getTokenSupply(mint) ?: return null
     val rawSupply = supplyInfo.optString("amount").toBigIntegerOrNull() ?: return null
     val supplyDecimals = supplyInfo.optInt("decimals", -1)
     if (supplyDecimals != decimals || rawSupply <= BigInteger.ZERO) return null
@@ -112,23 +119,30 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       USDC_MINT, USDT_MINT -> 6
       else -> return null
     }
-    val baseVault = tokenAccountAmount(state.baseVault, state.baseMint, decimals) ?: return null
-    val quoteVault = tokenAccountAmount(state.quoteVault, state.quoteMint, quoteDecimals) ?: return null
     val quoteFeed = when (state.quoteMint) {
       WSOL_MINT -> SOL_USD_FEED
       USDC_MINT -> USDC_USD_FEED
       USDT_MINT -> USDT_USD_FEED
       else -> return null
     }
-    val quoteUsdValue = readVerifiedPythUsd(quoteFeed) ?: return null
-    val quoteUsd = BigDecimal.valueOf(quoteUsdValue)
-    if (baseVault <= BigDecimal.ZERO || quoteVault <= BigDecimal.ZERO) return null
+    // Reserve reads and the independent Pyth quote read run concurrently.
+    val (baseVault, quoteVault, quoteUsdValue) = coroutineScope {
+      val baseDeferred = async { tokenAccountAmount(state.baseVault, state.baseMint, decimals) }
+      val quoteDeferred = async { tokenAccountAmount(state.quoteVault, state.quoteMint, quoteDecimals) }
+      val priceDeferred = async { readVerifiedPythUsd(quoteFeed) }
+      Triple(baseDeferred.await(), quoteDeferred.await(), priceDeferred.await())
+    }
+    val validBaseVault = baseVault ?: return null
+    val validQuoteVault = quoteVault ?: return null
+    val validQuoteUsdValue = quoteUsdValue ?: return null
+    val quoteUsd = BigDecimal.valueOf(validQuoteUsdValue)
+    if (validBaseVault <= BigDecimal.ZERO || validQuoteVault <= BigDecimal.ZERO) return null
 
     val supply = BigDecimal(rawSupply).divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL128)
     val metadata = fetchTokenMetadata(mint)
-    val priceUsd = quoteVault.multiply(quoteUsd).divide(baseVault, MathContext.DECIMAL128)
+    val priceUsd = validQuoteVault.multiply(quoteUsd).divide(validBaseVault, MathContext.DECIMAL128)
     val marketCap = priceUsd.multiply(supply, MathContext.DECIMAL128)
-    val liquidity = baseVault.multiply(priceUsd).add(quoteVault.multiply(quoteUsd))
+    val liquidity = validBaseVault.multiply(priceUsd).add(validQuoteVault.multiply(quoteUsd))
     if (priceUsd <= BigDecimal.ZERO || marketCap <= BigDecimal.ZERO || liquidity <= BigDecimal.ZERO) return null
 
     return QuickNodeMarketData(
@@ -143,8 +157,8 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       lpMint = state.lpMint,
       poolLpSupplyRaw = state.lpSupplyRaw,
       creator = state.creator,
-      baseReserve = baseVault,
-      quoteReserve = quoteVault,
+      baseReserve = validBaseVault,
+      quoteReserve = validQuoteVault,
       priceUsd = priceUsd.toDouble(),
       marketCapUsd = marketCap.toDouble(),
       liquidityUsd = liquidity.toDouble(),
