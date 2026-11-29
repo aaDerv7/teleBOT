@@ -45,4 +45,3 @@ data class AnalystSecurityData(
   val risks: List<String>,
   val source: String = "QuickNode"
 )
-\n
