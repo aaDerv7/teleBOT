@@ -106,6 +106,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
         state = candidate
         mintAccount = mintState
         snapshotSlot = batch.optJSONObject("context")?.optLong("slot", 0L) ?: 0L
+        onDiagnostic("POOL_MINT_SNAPSHOT_READY:" + System.currentTimeMillis())
         return true
       }
       return false
