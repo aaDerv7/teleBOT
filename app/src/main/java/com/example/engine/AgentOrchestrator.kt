@@ -378,7 +378,9 @@ class AgentOrchestrator(
 
     val market = try {
       quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, candidate.poolAddressHint) { reason ->
-        repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
+        scope.launch {
+          repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
+        }
       }
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
       throw cancelled
@@ -443,7 +445,9 @@ class AgentOrchestrator(
 
     val market = try {
       quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, candidate.poolAddressHint) { reason ->
-        repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
+        scope.launch {
+          repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
+        }
       }
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
       throw cancelled
