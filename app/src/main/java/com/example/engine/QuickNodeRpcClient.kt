@@ -30,7 +30,7 @@ class QuickNodeRpcClient(
     .callTimeout(15, TimeUnit.SECONDS)
     .build()
 
-  private suspend fun callArray(method: String, params: JSONArray = JSONArray()): JSONArray? =
+  suspend fun callArray(method: String, params: JSONArray = JSONArray()): JSONArray? =
     withContext(Dispatchers.IO) {
       val endpoint = endpointProvider()?.trim()?.trimEnd('/') ?: return@withContext null
       if (!endpoint.startsWith("https://", ignoreCase = true)) return@withContext null
@@ -136,6 +136,28 @@ class QuickNodeRpcClient(
       "getSignaturesForAddress",
       JSONArray().put(address).put(JSONObject().put("limit", limit.coerceIn(1, 1000)).put("commitment", "confirmed"))
     )?.optJSONArray("value")
+
+  /** Lists PumpSwap pool addresses whose baseMint matches the migrated mint. */
+  suspend fun getPumpSwapPoolAccountsByBaseMint(mint: String): List<String>? {
+    val result = callArray(
+      "getProgramAccounts",
+      JSONArray().put("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA").put(
+        JSONObject()
+          .put("encoding", "base64")
+          .put("commitment", "processed")
+          .put("dataSlice", JSONObject().put("offset", 0).put("length", 0))
+          .put("filters", JSONArray().put(
+            JSONObject().put("memcmp", JSONObject().put("offset", 43).put("bytes", mint))
+          ))
+      )
+    ) ?: return null
+    return buildList {
+      for (i in 0 until result.length()) {
+        val address = result.optJSONObject(i)?.optString("pubkey").orEmpty()
+        if (address.isNotBlank()) add(address)
+      }
+    }
+  }
 
   suspend fun getTransaction(signature: String): JSONObject? = call(
     "getTransaction",
