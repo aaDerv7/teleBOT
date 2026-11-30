@@ -604,6 +604,7 @@ class QuickNodeMarketEngine(
             val keys = txResult?.optJSONObject("transaction")
                 ?.optJSONObject("message")
                 ?.optJSONArray("accountKeys")
+            val accountKeys = mutableListOf<String>()
             if (keys != null) {
                 for (i in 0 until keys.length()) {
                     val item = keys.opt(i)
@@ -612,9 +613,61 @@ class QuickNodeMarketEngine(
                         is JSONObject -> item.optString("pubkey")
                         else -> ""
                     }
-                    if (SolanaCrypto.isValidAddress(pk) && pk != mint && pk != QuickNodeRpcClient.WSOL_MINT) {
-                        candidates.add(pk)
+                    accountKeys.add(pk)
+                }
+            }
+
+            fun addPumpSwapInstructionAccounts(instruction: JSONObject) {
+                val programId = instruction.optString("programId").ifBlank {
+                    val programIndex = instruction.optInt("programIdIndex", -1)
+                    accountKeys.getOrNull(programIndex).orEmpty()
+                }
+                if (programId != QuickNodeRpcClient.PUMPSWAP_PROGRAM_ID) return
+                val accounts = instruction.optJSONArray("accounts") ?: return
+                for (i in 0 until accounts.length()) {
+                    val account = accounts.opt(i)
+                    val address = when (account) {
+                        is String -> account
+                        is JSONObject -> account.optString("pubkey")
+                        is Number -> accountKeys.getOrNull(account.toInt()).orEmpty()
+                        else -> ""
                     }
+                    if (SolanaCrypto.isValidAddress(address) &&
+                        address != mint && address != QuickNodeRpcClient.WSOL_MINT
+                    ) {
+                        // Prefer accounts explicitly referenced by PumpSwap instructions.
+                        candidates.add(address)
+                    }
+                }
+            }
+
+            // Pool accounts are often nested in Pump.fun migration CPIs. Inspect both
+            // top-level and inner PumpSwap instructions before generic transaction keys.
+            val messageInstructions = txResult?.optJSONObject("transaction")
+                ?.optJSONObject("message")
+                ?.optJSONArray("instructions")
+            if (messageInstructions != null) {
+                for (i in 0 until messageInstructions.length()) {
+                    messageInstructions.optJSONObject(i)?.let(::addPumpSwapInstructionAccounts)
+                }
+            }
+            val innerGroups = txResult?.optJSONObject("meta")?.optJSONArray("innerInstructions")
+            if (innerGroups != null) {
+                for (i in 0 until innerGroups.length()) {
+                    val instructions = innerGroups.optJSONObject(i)?.optJSONArray("instructions") ?: continue
+                    for (j in 0 until instructions.length()) {
+                        instructions.optJSONObject(j)?.let(::addPumpSwapInstructionAccounts)
+                    }
+                }
+            }
+
+            // Keep all remaining transaction keys as secondary candidates. A fixed
+            // first-18 slice can silently omit the pool in complex migration transactions.
+            for (pk in accountKeys) {
+                if (SolanaCrypto.isValidAddress(pk) &&
+                    pk != mint && pk != QuickNodeRpcClient.WSOL_MINT
+                ) {
+                    candidates.add(pk)
                 }
             }
             val loaded = txResult?.optJSONObject("meta")?.optJSONObject("loadedAddresses")
@@ -639,7 +692,7 @@ class QuickNodeMarketEngine(
             }
         }
 
-        val initialCandidates = candidates.take(18)
+        val initialCandidates = candidates.take(99)
         val batch = runCatching { rpc.getMultipleAccounts(listOf(mint) + initialCandidates) }.getOrNull()
             ?: return QuickNodeMarketResult(diagnosticCode = "RPC_ERROR")
         val mintLayout = parseMint(batch.firstOrNull())
