@@ -1,44 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SolBot</string>
-
-    <!-- Navigation -->
-    <string name="nav_dashboard">Dashboard</string>
-    <string name="nav_analyst">Analyst</string>
-    <string name="nav_settings">Settings</string>
-    <string name="nav_positions">Positions</string>
-    <string name="nav_wallet">Wallet</string>
-
-    <!-- Dashboard -->
-    <string name="dashboard_network_cash_fmt">solana • %.2f SOL free cash</string>
-    <string name="mode_paper">PAPER MODE</string>
-    <string name="mode_live">LIVE MODE</string>
-    <string name="agents_header">Agents</string>
-    <string name="agents_running_fmt">%d running</string>
-    <string name="agent_scout_title">Scout</string>
-    <string name="agent_analyst_title">Analyst</string>
-    <string name="agent_sniper_title">Sniper</string>
-    <string name="agent_risk_title">Risk</string>
-    <string name="agent_bank_title">Bank</string>
-    <string name="status_watching">watching</string>
-    <string name="status_ready">ready</string>
-    <string name="status_armed">armed</string>
-    <string name="status_idle">idle</string>
-
-    <!-- Settings -->
-    <string name="settings_title">5-Agent Configuration</string>
-    <string name="settings_save_success">Configuration saved</string>
-    <string name="settings_reset_paper">Reset Paper Account (14.85 SOL)</string>
-
-    <!-- Positions & Logs -->
-    <string name="tab_active_positions">Active Positions</string>
-    <string name="tab_live_logs">Live Agent Logs</string>
-    <string name="action_panic_sell">Panic Sell</string>
-    <string name="empty_positions_title">No Active Positions</string>
-    <string name="empty_positions_subtitle">Scout and Analyst are monitoring incoming Solana pairs.</string>
-    <string name="empty_logs_title">No Pipeline Events Yet</string>
-    <string name="empty_logs_subtitle">Enable the engine to stream live PumpPortal migration events.</string>
-
-    <string name="fgs_channel_name">SolBot Trading Engine</string>
-    <string name="fgs_channel_desc">Keeps the 5-agent trading orchestrator active</string>
-    <string name="fgs_notification_title">SolBot Engine Active</string>
 </resources>
