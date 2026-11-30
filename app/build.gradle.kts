@@ -87,3 +87,19 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+
+// Keep compiler-facing Kotlin artifacts aligned with the Kotlin 2.0.21 compiler.
+// Some transitive dependencies request newer metadata and would otherwise break KSP.
+configurations.configureEach {
+    resolutionStrategy.force(
+        "org.jetbrains.kotlin:kotlin-stdlib:2.0.21",
+        "org.jetbrains.kotlin:kotlin-stdlib-common:2.0.21",
+        "org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.0.21",
+        "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.0.21",
+        "org.jetbrains.kotlinx:kotlinx-serialization-core:1.8.0",
+        "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.8.0",
+        "org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0",
+        "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.8.0"
+    )
+}
