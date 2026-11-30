@@ -289,7 +289,7 @@ class QuickNodeRpcClient(
             .put("dataSlice", JSONObject().put("offset", 0).put("length", 0))
             .put("filters", filters)
         val params = JSONArray().put(PUMPSWAP_PROGRAM_ID).put(cfg)
-        val res = runCatching { rpc("getProgramAccounts", params) }.getOrNull() ?: return emptyList()
+        val res = rpc("getProgramAccounts", params)
         val arr = res.optJSONArray("result") ?: return emptyList()
         val out = mutableListOf<String>()
         for (i in 0 until arr.length()) {
@@ -308,7 +308,7 @@ class QuickNodeRpcClient(
                     .put("maxSupportedTransactionVersion", 0)
                     .put("commitment", "confirmed")
             )
-        return runCatching { rpc("getTransaction", params) }.getOrNull()
+        return rpc("getTransaction", params)
     }
 
     companion object {
@@ -592,6 +592,8 @@ class QuickNodeMarketEngine(
             return QuickNodeMarketResult(diagnosticCode = "QUICKNODE_UNCONFIGURED")
         }
 
+        var migrationTxReadFailed = false
+        var poolScanReadFailed = false
         val candidates = linkedSetOf<String>()
         if (!poolAddressHint.isNullOrBlank() && SolanaCrypto.isValidAddress(poolAddressHint)) {
             candidates.add(poolAddressHint.trim())
@@ -599,7 +601,9 @@ class QuickNodeMarketEngine(
         candidates.addAll(deriveCanonicalPumpSwapPoolAddresses(mint))
 
         if (!migrationSignature.isNullOrBlank()) {
-            val tx = rpc.getTransaction(migrationSignature.trim())
+            val txAttempt = runCatching { rpc.getTransaction(migrationSignature.trim()) }
+            if (txAttempt.isFailure) migrationTxReadFailed = true
+            val tx = txAttempt.getOrNull()
             val txResult = tx?.optJSONObject("result")
             val keys = txResult?.optJSONObject("transaction")
                 ?.optJSONObject("message")
@@ -736,7 +740,9 @@ class QuickNodeMarketEngine(
 
         // Fallback 2: Program scan by baseMint (memcmp at offset 43 without strict dataSize)
         if (decodedPool == null) {
-            val scanned = rpc.getPumpSwapPoolAccountsByBaseMint(mint).filter { it !in candidates }.take(10)
+            val scanAttempt = runCatching { rpc.getPumpSwapPoolAccountsByBaseMint(mint) }
+            if (scanAttempt.isFailure) poolScanReadFailed = true
+            val scanned = scanAttempt.getOrNull().orEmpty().filter { it !in candidates }.take(10)
             if (scanned.isNotEmpty()) {
                 val scannedAccs = runCatching { rpc.getMultipleAccounts(scanned) }.getOrNull().orEmpty()
                 for (i in scanned.indices) {
@@ -751,7 +757,12 @@ class QuickNodeMarketEngine(
         }
 
         if (decodedPool == null) {
-            return QuickNodeMarketResult(diagnosticCode = "POOL_ACCOUNT_NOT_FOUND")
+            val diagnostic = when {
+                poolScanReadFailed -> "POOL_SCAN_RPC_ERROR"
+                migrationTxReadFailed -> "MIGRATION_TX_RPC_ERROR"
+                else -> "POOL_ACCOUNT_NOT_FOUND"
+            }
+            return QuickNodeMarketResult(diagnosticCode = diagnostic)
         }
 
         val normalizedBase = decodedPool.baseMint == mint
