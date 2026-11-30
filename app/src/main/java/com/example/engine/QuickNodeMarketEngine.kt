@@ -8,6 +8,8 @@ import java.math.BigInteger
 import java.math.MathContext
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 data class QuickNodeMarketData(
   val mint: String,
@@ -109,27 +111,13 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       return false
     }
 
-    // Account-first path: only treat the PumpPortal field as an address when it
-    // decodes to exactly 32 bytes. A venue label such as "PumpSwap" is never queried.
-    val hintBytes = poolAddressHint?.let(::decodeBase58)
-    val usablePoolHint = poolAddressHint?.takeIf { hintBytes?.size == 32 }
-    var found = false
-    if (usablePoolHint != null) {
-      failureStage = "POOL_HINT_LOOKUP"
-      found = tryCandidates(listOf(usablePoolHint))
-    } else if (!poolAddressHint.isNullOrBlank()) {
-      failureStage = "POOL_HINT_NOT_PUBKEY"
-    }
-
-    // Fallback: use the migration transaction when no canonical pool account was
-    // supplied (or the supplied address failed owner/discriminator/PDA/mint checks).
-    // The transaction parser still checks both top-level and inner instructions.
-    if (!found) {
+    // Resolve the supplied pool account and verify the migration transaction concurrently.
+    // This method returns market data only after both sources agree, keeping BUY fail-closed.
+    suspend fun loadVerifiedPoolCandidates(): List<String>? {
       if (migrationSignature.isNullOrBlank()) {
-        onDiagnostic(if (failureStage == "POOL_HINT_LOOKUP") "POOL_HINT_INVALID_AND_NO_SIGNATURE" else "MIGRATION_SIGNATURE_MISSING")
+        onDiagnostic("MIGRATION_SIGNATURE_MISSING")
         return null
       }
-      failureStage = "SIGNATURE_STATUS"
       var signatureStatus = rpc.getSignatureStatus(migrationSignature)
       repeat(2) {
         if (signatureStatus == null) {
@@ -150,7 +138,6 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
           return null
         }
       }
-      failureStage = "GET_TRANSACTION"
       val tx = rpc.getTransaction(migrationSignature)
       if (tx == null) {
         onDiagnostic("TRANSACTION_NOT_INDEXED")
@@ -166,23 +153,53 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
         onDiagnostic("MIGRATION_TRANSACTION_FAILED")
         return null
       }
-      failureStage = "TRANSACTION_KEYS"
       val keys = transactionKeys(tx)
       if (keys.isEmpty() || PUMPSWAP_PROGRAM_ID !in keys) {
         onDiagnostic("PUMPSWAP_PROGRAM_NOT_IN_TRANSACTION")
         return null
       }
-      failureStage = "CREATE_POOL_INSTRUCTION"
-      val poolCandidates = pumpSwapPoolCandidates(tx, keys)
-      if (poolCandidates.isEmpty()) {
+      val candidates = pumpSwapPoolCandidates(tx, keys)
+      if (candidates.isEmpty()) {
         onDiagnostic("CREATE_POOL_INSTRUCTION_NOT_FOUND")
         return null
       }
-      found = tryCandidates(poolCandidates)
-      if (!found) {
-        onDiagnostic(failureStage)
-        return null
+      return candidates
+    }
+
+    val hintBytes = poolAddressHint?.let(::decodeBase58)
+    val usablePoolHint = poolAddressHint?.takeIf { hintBytes?.size == 32 }
+    var found = false
+    if (usablePoolHint != null) {
+      failureStage = "POOL_HINT_LOOKUP"
+      val (accountFound, transactionCandidates) = coroutineScope {
+        val accountRead = async { tryCandidates(listOf(usablePoolHint)) }
+        val transactionRead = async { loadVerifiedPoolCandidates() }
+        accountRead.await() to transactionRead.await()
       }
+      if (transactionCandidates == null) return null
+      if (accountFound) {
+        if (usablePoolHint !in transactionCandidates) {
+          onDiagnostic("TRANSACTION_POOL_MISMATCH")
+          return null
+        }
+        found = true
+        onDiagnostic("TRANSACTION_VERIFIED:" + System.currentTimeMillis())
+      } else {
+        // A hint that fails account validation is not trusted. Fall back to the
+        // pool extracted from the already-verified create_pool instruction.
+        onDiagnostic("POOL_HINT_REJECTED_FALLBACK_TO_TRANSACTION")
+        found = tryCandidates(transactionCandidates)
+        if (found) onDiagnostic("TRANSACTION_VERIFIED:" + System.currentTimeMillis())
+      }
+    } else {
+      if (!poolAddressHint.isNullOrBlank()) failureStage = "POOL_HINT_NOT_PUBKEY"
+      val transactionCandidates = loadVerifiedPoolCandidates() ?: return null
+      found = tryCandidates(transactionCandidates)
+      if (found) onDiagnostic("TRANSACTION_VERIFIED:" + System.currentTimeMillis())
+    }
+    if (!found) {
+      onDiagnostic(failureStage)
+      return null
     }
 
     val poolState = state ?: run { onDiagnostic("POOL_STATE_UNAVAILABLE"); return null }
