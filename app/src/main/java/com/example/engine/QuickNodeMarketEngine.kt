@@ -86,28 +86,62 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     var snapshotSlot = 0L
 
     suspend fun tryCandidates(candidates: List<String>): Boolean {
-      for (key in candidates.distinct()) {
-        failureStage = "POOL_ACCOUNT_READ"
-        val batch = rpc.getMultipleAccounts(listOf(key, mint), commitment = "processed") ?: continue
-        val values = batch.optJSONArray("value") ?: continue
-        if (values.length() != 2) continue
-        val poolAccount = values.optJSONObject(0) ?: continue
-        failureStage = "POOL_ACCOUNT_VALIDATION"
-        val candidate = decodePool(key, poolAccount) ?: continue
-        if (candidate.baseMint != mint && candidate.quoteMint != mint) {
-          failureStage = "MINT_NOT_IN_POOL"
+      val uniqueCandidates = candidates.distinct().filter { it.isNotBlank() }
+      if (uniqueCandidates.isEmpty()) {
+        failureStage = "NO_POOL_CANDIDATES"
+        return false
+      }
+      // getMultipleAccounts accepts up to 100 keys. Read up to 99 pool accounts
+      // plus the mint in each request, then validate every candidate locally.
+      for (chunk in uniqueCandidates.chunked(99)) {
+        failureStage = "POOL_ACCOUNT_BATCH_READ"
+        val batch = rpc.getMultipleAccounts(chunk + mint, commitment = "processed")
+        if (batch == null) {
+          failureStage = "POOL_ACCOUNT_BATCH_RPC_FAILED"
+          onDiagnostic(failureStage + ":count=" + chunk.size)
           continue
         }
-        val mintState = values.optJSONObject(1)
+        val values = batch.optJSONArray("value")
+        if (values == null || values.length() != chunk.size + 1) {
+          failureStage = "POOL_ACCOUNT_BATCH_MALFORMED"
+          onDiagnostic(failureStage + ":expected=" + (chunk.size + 1) + ":actual=" + (values?.length() ?: -1))
+          continue
+        }
+        val mintState = values.optJSONObject(chunk.size)
         if (mintState == null) {
           failureStage = "MINT_ACCOUNT_NULL"
+          onDiagnostic(failureStage)
           continue
         }
-        state = candidate
-        mintAccount = mintState
-        snapshotSlot = batch.optJSONObject("context")?.optLong("slot", 0L) ?: 0L
-        onDiagnostic("POOL_MINT_SNAPSHOT_READY:" + System.currentTimeMillis())
-        return true
+        for (index in chunk.indices) {
+          val key = chunk[index]
+          val poolAccount = values.optJSONObject(index)
+          if (poolAccount == null) {
+            failureStage = "POOL_ACCOUNT_NULL"
+            onDiagnostic(failureStage + ":" + key)
+            continue
+          }
+          failureStage = "POOL_ACCOUNT_VALIDATION"
+          val candidate = decodePool(key, poolAccount)
+          if (candidate == null) {
+            failureStage = when {
+              poolAccount.optString("owner") != PUMPSWAP_PROGRAM_ID -> "POOL_OWNER_MISMATCH"
+              else -> "POOL_LAYOUT_OR_PDA_INVALID"
+            }
+            onDiagnostic(failureStage + ":" + key)
+            continue
+          }
+          if (candidate.baseMint != mint && candidate.quoteMint != mint) {
+            failureStage = "MINT_NOT_IN_POOL"
+            onDiagnostic(failureStage + ":" + key)
+            continue
+          }
+          state = candidate
+          mintAccount = mintState
+          snapshotSlot = batch.optJSONObject("context")?.optLong("slot", 0L) ?: 0L
+          onDiagnostic("POOL_MINT_SNAPSHOT_READY:" + System.currentTimeMillis() + ":slot=" + snapshotSlot)
+          return true
+        }
       }
       return false
     }
@@ -169,50 +203,46 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
 
     val hintBytes = poolAddressHint?.let(::decodeBase58)
     val usablePoolHint = poolAddressHint?.takeIf { hintBytes?.size == 32 }
-    var found = false
-
-    // Website resolver fast path: derive the canonical PumpSwap PDA candidates
-    // from the migrated mint and try the SCOUT hint in the same account snapshot.
-    // Pool owner, Anchor discriminator, PDA, mint membership and vault checks
-    // remain mandatory inside tryCandidates/decodePool.
     val canonicalPdas = deriveCanonicalPumpSwapPools(mint)
     val fastCandidates = (listOfNotNull(usablePoolHint) + canonicalPdas).distinct()
-    if (fastCandidates.isNotEmpty()) {
-      failureStage = "CANONICAL_PDA_LOOKUP"
-      found = tryCandidates(fastCandidates)
-      if (found) onDiagnostic("CANONICAL_PDA_VERIFIED:" + System.currentTimeMillis())
-    }
 
-    // Fallback 1: transaction-derived create_pool account candidates. This remains
-    // the strict correlation path when canonical PDA lookup is not yet initialized.
-    if (!found) {
-      val transactionCandidates = loadVerifiedPoolCandidates()
-      if (transactionCandidates != null && transactionCandidates.isNotEmpty()) {
-        if (usablePoolHint != null && usablePoolHint in transactionCandidates) {
-          found = tryCandidates(listOf(usablePoolHint))
-        }
-        if (!found) found = tryCandidates(transactionCandidates)
-        if (found) onDiagnostic("TRANSACTION_VERIFIED:" + System.currentTimeMillis())
+    // Start the account snapshot and transaction verification together. The
+    // account result is never accepted unless the verified migration transaction
+    // independently names that exact pool address.
+    val parallelResults = coroutineScope {
+      val accountRead = async {
+        if (fastCandidates.isEmpty()) false else tryCandidates(fastCandidates)
       }
+      val transactionRead = async { loadVerifiedPoolCandidates() }
+      Pair(accountRead.await(), transactionRead.await())
     }
-
-    // Fallback 2: PumpSwap program-account scan by Pool.baseMint (offset 43).
-    // This covers non-canonical creator seeds while still validating each account
-    // locally against owner, discriminator, PDA and the requested mint.
-    if (!found) {
-      failureStage = "PUMPSWAP_PROGRAM_ACCOUNT_SCAN"
-      val programCandidates = rpc.getPumpSwapPoolAccountsByBaseMint(mint)
-      if (programCandidates != null && programCandidates.isNotEmpty()) {
-        found = tryCandidates(programCandidates)
-        if (found) onDiagnostic("PROGRAM_ACCOUNT_VERIFIED:" + System.currentTimeMillis())
-      }
-    }
-
-    if (!found) {
-      onDiagnostic(failureStage)
+    val fastAccountFound = parallelResults.first
+    val verifiedCandidates = parallelResults.second
+    if (verifiedCandidates.isNullOrEmpty()) {
+      state = null
+      mintAccount = null
+      snapshotSlot = 0L
+      if (failureStage == "RESOLVE_START") failureStage = "TRANSACTION_POOL_CANDIDATES_UNAVAILABLE"
+      onDiagnostic("POOL_RESOLUTION_BLOCKED:" + failureStage)
       return null
     }
 
+    var found = fastAccountFound && (state?.address?.let { it in verifiedCandidates } == true)
+    if (fastAccountFound && !found) {
+      onDiagnostic("POOL_HINT_NOT_IN_VERIFIED_TRANSACTION")
+      state = null
+      mintAccount = null
+      snapshotSlot = 0L
+    }
+    if (!found) {
+      failureStage = "VERIFIED_TRANSACTION_POOL_BATCH"
+      found = tryCandidates(verifiedCandidates)
+    }
+    if (!found) {
+      onDiagnostic("POOL_RESOLUTION_BLOCKED:" + failureStage)
+      return null
+    }
+    onDiagnostic("TRANSACTION_POOL_CORRELATION_VERIFIED:" + state?.address)
     val poolState = state ?: run { onDiagnostic("POOL_STATE_UNAVAILABLE"); return null }
     val mintState = mintAccount ?: run { onDiagnostic("MINT_ACCOUNT_NULL"); return null }
     if (mintState.optString("owner") != TOKEN_PROGRAM_ID &&
