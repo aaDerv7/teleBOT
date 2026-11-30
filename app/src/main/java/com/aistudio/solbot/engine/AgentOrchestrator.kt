@@ -323,7 +323,7 @@ class AgentOrchestrator(
                 diag == "POOL_VAULT_UNAVAILABLE" ||
                 diag == "POOL_RESERVE_ZERO" ||
                 diag == "MINT_ACCOUNT_UNAVAILABLE" ||
-                diag == "RPC_ERROR"
+                diag.contains("RPC_ERROR")
             val entry = pendingPairs[mint]
             val ageMs = now - (entry?.enqueuedAtMs ?: signal.firstSeenAtMs)
 
