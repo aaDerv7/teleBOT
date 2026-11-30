@@ -170,34 +170,44 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     val hintBytes = poolAddressHint?.let(::decodeBase58)
     val usablePoolHint = poolAddressHint?.takeIf { hintBytes?.size == 32 }
     var found = false
-    if (usablePoolHint != null) {
-      failureStage = "POOL_HINT_LOOKUP"
-      val (accountFound, transactionCandidates) = coroutineScope {
-        val accountRead = async { tryCandidates(listOf(usablePoolHint)) }
-        val transactionRead = async { loadVerifiedPoolCandidates() }
-        accountRead.await() to transactionRead.await()
-      }
-      if (transactionCandidates == null) return null
-      if (accountFound) {
-        if (usablePoolHint !in transactionCandidates) {
-          onDiagnostic("TRANSACTION_POOL_MISMATCH")
-          return null
+
+    // Website resolver fast path: derive the canonical PumpSwap PDA candidates
+    // from the migrated mint and try the SCOUT hint in the same account snapshot.
+    // Pool owner, Anchor discriminator, PDA, mint membership and vault checks
+    // remain mandatory inside tryCandidates/decodePool.
+    val canonicalPdas = deriveCanonicalPumpSwapPools(mint)
+    val fastCandidates = (listOfNotNull(usablePoolHint) + canonicalPdas).distinct()
+    if (fastCandidates.isNotEmpty()) {
+      failureStage = "CANONICAL_PDA_LOOKUP"
+      found = tryCandidates(fastCandidates)
+      if (found) onDiagnostic("CANONICAL_PDA_VERIFIED:" + System.currentTimeMillis())
+    }
+
+    // Fallback 1: transaction-derived create_pool account candidates. This remains
+    // the strict correlation path when canonical PDA lookup is not yet initialized.
+    if (!found) {
+      val transactionCandidates = loadVerifiedPoolCandidates()
+      if (transactionCandidates != null && transactionCandidates.isNotEmpty()) {
+        if (usablePoolHint != null && usablePoolHint in transactionCandidates) {
+          found = tryCandidates(listOf(usablePoolHint))
         }
-        found = true
-        onDiagnostic("TRANSACTION_VERIFIED:" + System.currentTimeMillis())
-      } else {
-        // A hint that fails account validation is not trusted. Fall back to the
-        // pool extracted from the already-verified create_pool instruction.
-        onDiagnostic("POOL_HINT_REJECTED_FALLBACK_TO_TRANSACTION")
-        found = tryCandidates(transactionCandidates)
+        if (!found) found = tryCandidates(transactionCandidates)
         if (found) onDiagnostic("TRANSACTION_VERIFIED:" + System.currentTimeMillis())
       }
-    } else {
-      if (!poolAddressHint.isNullOrBlank()) failureStage = "POOL_HINT_NOT_PUBKEY"
-      val transactionCandidates = loadVerifiedPoolCandidates() ?: return null
-      found = tryCandidates(transactionCandidates)
-      if (found) onDiagnostic("TRANSACTION_VERIFIED:" + System.currentTimeMillis())
     }
+
+    // Fallback 2: PumpSwap program-account scan by Pool.baseMint (offset 43).
+    // This covers non-canonical creator seeds while still validating each account
+    // locally against owner, discriminator, PDA and the requested mint.
+    if (!found) {
+      failureStage = "PUMPSWAP_PROGRAM_ACCOUNT_SCAN"
+      val programCandidates = rpc.getPumpSwapPoolAccountsByBaseMint(mint)
+      if (programCandidates != null && programCandidates.isNotEmpty()) {
+        found = tryCandidates(programCandidates)
+        if (found) onDiagnostic("PROGRAM_ACCOUNT_VERIFIED:" + System.currentTimeMillis())
+      }
+    }
+
     if (!found) {
       onDiagnostic(failureStage)
       return null
@@ -380,6 +390,21 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
     if (!value.isFinite() || value <= 0.0) return null
     pythPriceCache[feedIdHex] = CachedPythPrice(value, publishTime, System.currentTimeMillis())
     return value
+  }
+
+  private suspend fun deriveCanonicalPumpSwapPools(mint: String): List<String> {
+    val mintBytes = decodeBase58(mint) ?: return emptyList()
+    val wsolBytes = decodeBase58(WSOL_MINT) ?: return emptyList()
+    val pumpFunProgram = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+    val poolAuthority = derivePda(
+      listOf("pool-authority".toByteArray(Charsets.UTF_8), mintBytes),
+      pumpFunProgram
+    ) ?: return emptyList()
+    val authorityBytes = decodeBase58(poolAuthority) ?: return emptyList()
+    val seedPrefix = listOf("pool".toByteArray(Charsets.UTF_8), byteArrayOf(0, 0), authorityBytes)
+    val baseFirst = derivePda(seedPrefix + listOf(mintBytes, wsolBytes), PUMPSWAP_PROGRAM_ID)
+    val quoteFirst = derivePda(seedPrefix + listOf(wsolBytes, mintBytes), PUMPSWAP_PROGRAM_ID)
+    return listOfNotNull(baseFirst, quoteFirst).distinct()
   }
 
   private fun derivePda(seeds: List<ByteArray>, programId: String): String? {
