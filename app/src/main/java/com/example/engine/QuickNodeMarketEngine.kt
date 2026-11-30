@@ -227,7 +227,7 @@ class QuickNodeMarketEngine(private val rpc: QuickNodeRpcClient) {
       return null
     }
 
-    var found = fastAccountFound && state?.address in verifiedCandidates
+    var found = fastAccountFound && (state?.address?.let { it in verifiedCandidates } == true)
     if (fastAccountFound && !found) {
       onDiagnostic("POOL_HINT_NOT_IN_VERIFIED_TRANSACTION")
       state = null
