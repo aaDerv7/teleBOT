@@ -56,7 +56,7 @@ fun DashboardScreen(
     onNotify: (String) -> Unit
 ) {
     val cfg = uiState.config
-    val isProfit = uiState.totalPnlSol >= 0.0
+    val isProfit = uiState.totalPnlUsd >= 0.0
     val pnlColor = if (isProfit) TerminalPalette.ProfitGreen else TerminalPalette.DangerRed
     val clipboard = LocalClipboardManager.current
 
