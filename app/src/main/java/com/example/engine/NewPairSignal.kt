@@ -7,5 +7,6 @@ data class NewPairSignal(
   val marketCapUsd: Double,
   val pool: String,
   val migrationSignature: String? = null,
-  val firstSeenAtMs: Long = System.currentTimeMillis()
+  val firstSeenAtMs: Long = System.currentTimeMillis(),
+  val poolAddressHint: String? = null
 )

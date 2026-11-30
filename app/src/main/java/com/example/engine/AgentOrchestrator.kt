@@ -94,7 +94,7 @@ class AgentOrchestrator(
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 1_050L
-    private const val PENDING_MARKET_TTL_MS = 6_150L
+    private const val PENDING_MARKET_TTL_MS = 15_000L
     private const val MAX_PENDING_MARKET_CANDIDATES = 300
     private const val QUICKNODE_RETRY_INTERVAL_MS = 2_000L
     private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
@@ -313,7 +313,8 @@ class AgentOrchestrator(
       marketCapUsd = 0.0,
       pool = pool,
       migrationSignature = migration.signature.takeIf { it.isNotBlank() },
-      firstSeenAtMs = System.currentTimeMillis()
+      firstSeenAtMs = System.currentTimeMillis(),
+      poolAddressHint = migration.pool.takeIf { it.isNotBlank() && !it.equals("PumpSwap", true) && !it.equals("Raydium", true) }
     )
     // Publish the pair to the UI/Analyst queue before writing non-critical log rows.
     processScoutSignal(signal, config)
@@ -375,9 +376,22 @@ class AgentOrchestrator(
       }
     } else null
 
-    val market = runCatching {
-      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature)
-    }.getOrNull()
+    val market = try {
+      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, candidate.poolAddressHint) { reason ->
+        scope.launch {
+          repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
+        }
+      }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      repository.addLog(
+        AgentType.ANALYST, LogLevel.WARN,
+        "QUICKNODE MARKET RESOLVE FAILED • ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}",
+        candidate.contractAddress
+      )
+      null
+    }
 
     if (market == null) {
       val noAudit = scope.async<AnalystSecurityData?> { null }
@@ -429,9 +443,22 @@ class AgentOrchestrator(
       return
     }
 
-    val market = runCatching {
-      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature)
-    }.getOrNull()
+    val market = try {
+      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, candidate.poolAddressHint) { reason ->
+        scope.launch {
+          repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
+        }
+      }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      repository.addLog(
+        AgentType.ANALYST, LogLevel.WARN,
+        "QUICKNODE MARKET RESOLVE FAILED • ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}",
+        candidate.contractAddress
+      )
+      null
+    }
     if (market == null) {
       pending.retryCount += 1
       pending.nextRetryAtMs = System.currentTimeMillis() + QUICKNODE_RETRY_INTERVAL_MS
