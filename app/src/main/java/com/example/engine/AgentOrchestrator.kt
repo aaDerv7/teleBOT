@@ -88,6 +88,7 @@ class AgentOrchestrator(
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   // GMGN WebView snapshots run one at a time; the intake queue is deliberately bounded.
   @Volatile private var gmgnSnapshotAnalyzer: GmgnSnapshotAnalyzer? = null
+  @Volatile private var gmgnHostContainer: ViewGroup? = null
 
   private val _status = MutableStateFlow(OrchestratorStatus())
   val status: StateFlow<OrchestratorStatus> = _status.asStateFlow()
@@ -310,6 +311,8 @@ class AgentOrchestrator(
 
 
   fun attachGmgnSnapshotHost(context: Context, hostContainer: ViewGroup) {
+    if (gmgnHostContainer === hostContainer && gmgnSnapshotAnalyzer != null) return
+    gmgnHostContainer = hostContainer
     gmgnSnapshotAnalyzer = GmgnSnapshotAnalyzer(context, hostContainer)
   }
 

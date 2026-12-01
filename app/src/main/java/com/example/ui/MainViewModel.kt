@@ -85,6 +85,7 @@ class MainViewModel(
 ) : ViewModel() {
 
   private val withdrawalService = SolanaWithdrawalService(lightningWalletStore, lightningClient)
+  private var gmgnSnapshotHost: ViewGroup? = null
 
   private val _selectedTimeframe = MutableStateFlow(Timeframe.LIVE)
   val selectedTimeframe: StateFlow<Timeframe> = _selectedTimeframe.asStateFlow()
@@ -126,6 +127,8 @@ class MainViewModel(
   }
 
   fun attachGmgnSnapshotHost(context: Context, hostContainer: ViewGroup) {
+    if (gmgnSnapshotHost === hostContainer) return
+    gmgnSnapshotHost = hostContainer
     orchestrator.attachGmgnSnapshotHost(context, hostContainer)
   }
 

@@ -75,7 +75,7 @@ fun AnalystScreen(
     ) {
       Column {
         Text("NATIVE ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-        Text("QuickNode Security + PumpSwap market • batched RPC", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("GMGN on-demand token snapshot • 5 modules", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
       }
       Surface(
         color = TerminalSurface,
