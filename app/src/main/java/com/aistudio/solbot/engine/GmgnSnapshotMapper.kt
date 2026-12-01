@@ -25,7 +25,7 @@ data class GmgnMarketSnapshot(
 )
 
 object GmgnSnapshotMapper {
-    fun map(analysis: TokenAnalysisResult, mint: String, scoutPool: String): GmgnMarketSnapshot {
+    fun map(analysis: TokenAnalysisResult, mint: String, scoutPool: String, scoutPoolAddress: String? = null): GmgnMarketSnapshot {
         val info = analysis.info
         val pool = analysis.pool
         val sec = analysis.security
@@ -73,7 +73,8 @@ object GmgnSnapshotMapper {
         )
         return GmgnMarketSnapshot(
             mint = mint,
-            poolAddress = pool.poolAddress,
+            poolAddress = pool.poolAddress.takeIf { SolanaCrypto.isValidAddress(it) }
+                ?: scoutPoolAddress?.takeIf { SolanaCrypto.isValidAddress(it) }.orEmpty(),
             poolType = scoutPool.ifBlank { pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) } ?: "Unknown" },
             priceUsd = info.price,
             liquidityUsd = liquidity,
