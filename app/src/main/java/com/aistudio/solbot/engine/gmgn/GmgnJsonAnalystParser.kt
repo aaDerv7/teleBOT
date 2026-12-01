@@ -30,23 +30,12 @@ object GmgnJsonAnalystParser {
                 updated = updated.copy(contractAddress = ca)
             }
 
-            val statusArray = root.optJSONArray("endpointStatuses")
-            fun capturedUrl(key: String, fallback: String): String {
-                for (i in 0 until (statusArray?.length() ?: 0)) {
-                    val status = statusArray?.optJSONObject(i) ?: continue
-                    if (status.optString("key") == key) {
-                        status.optString("url").takeIf { it.isNotBlank() }?.let { return it }
-                    }
-                }
-                return fallback
-            }
             val sectionHints = listOf(
-                "info" to capturedUrl("info", "https://gmgn.ai/sol/token/$ca"),
-                "security" to capturedUrl("security", "https://gmgn.ai/sol/token/$ca"),
-                "kline" to capturedUrl("kline", "https://gmgn.ai/sol/token/$ca"),
-                "holders" to capturedUrl("holders", "https://gmgn.ai/sol/token/$ca"),
-                "traders" to capturedUrl("traders", "https://gmgn.ai/sol/token/$ca"),
-                "stream" to root.optString("streamUrl", "wss://gmgn.ai/stream")
+                "info" to "https://gmgn.ai/defi/quotation/v1/tokens/sol/$ca",
+                "security" to "https://gmgn.ai/defi/quotation/v1/tokens/security/sol/$ca",
+                "kline" to "https://gmgn.ai/defi/quotation/v1/tokens/kline/sol/$ca?resolution=1m&limit=30",
+                "holders" to "https://gmgn.ai/defi/quotation/v1/tokens/top_holders/sol/$ca",
+                "traders" to "https://gmgn.ai/defi/quotation/v1/tokens/top_traders/sol/$ca"
             )
 
             for ((key, urlHint) in sectionHints) {
@@ -62,24 +51,6 @@ object GmgnJsonAnalystParser {
                     current = updated,
                     url = urlHint,
                     rawJson = sectionJson,
-                    previousPrice = prevPrice
-                )
-            }
-
-            // GMGN Pulse-style: parse every captured network response using its actual URL.
-            val captures = root.optJSONArray("captures")
-            for (i in 0 until (captures?.length() ?: 0)) {
-                val capture = captures?.optJSONObject(i) ?: continue
-                val url = capture.optString("url", "")
-                val body = capture.optString("body", "")
-                if (url.isBlank() || body.isBlank()) continue
-                if (capture.optInt("status", 0) !in 200..299 &&
-                    !url.startsWith("ws://") && !url.startsWith("wss://")) continue
-                val prevPrice = updated.info.price
-                updated = parseAndMerge(
-                    current = updated,
-                    url = url,
-                    rawJson = body,
                     previousPrice = prevPrice
                 )
             }
@@ -106,9 +77,8 @@ object GmgnJsonAnalystParser {
             val status = st.optInt("status", -1)
             val ok = st.optBoolean("ok", status in 200..299)
             val hasData = st.optBoolean("hasData", ok && root.opt(key) != null)
-            val preview = st.optString("rawText", "").ifBlank {
-                root.opt(key)?.toString() ?: st.optString("error", "")
-            }
+            val preview = root.opt(key)?.toString()
+                ?: st.optString("rawText", "").ifBlank { st.optString("error", "") }
             list.add(
                 EndpointFetchStatus(
                     key = key,
@@ -384,7 +354,6 @@ object GmgnJsonAnalystParser {
             ?: current.price
         val liquidity = optNum(obj, listOf("liquidity", "liq", "liquidity_usd", "pool_liquidity")).takeIf { it > 0.0 } ?: current.liquidity
         val totalSupply = optNum(obj, listOf("total_supply", "totalSupply", "supply")).takeIf { it > 0.0 } ?: current.totalSupply
-        val marketCapUsd = optNum(obj, listOf("market_cap", "market_cap_usd", "fdv", "fully_diluted_valuation")).takeIf { it > 0.0 } ?: current.marketCapUsd
         val volume24h = optNum(obj, listOf("volume_24h", "vol_24h", "volume", "volume_1h"))
             .takeIf { it > 0.0 }
             ?: nestedPriceObj?.let { optNum(it, listOf("volume_24h", "volume_1h", "volume")) }?.takeIf { it > 0.0 }
@@ -398,7 +367,10 @@ object GmgnJsonAnalystParser {
             ?: nestedPriceObj?.let { optWhole(it, listOf("sells_24h", "sells_1h", "sells")) }?.takeIf { it > 0 }
             ?: current.sellsCount
         val holders = optWhole(obj, listOf("holder_count", "holders", "total_holders")).takeIf { it > 0 } ?: current.holderCount
-        val devAddress = optText(obj, listOf("dev_address", "creator_address", "creator", "deployer")).ifBlank { current.devAddress }
+        val nestedDevObj = obj.optJSONObject("dev")
+        val devAddress = optText(obj, listOf("dev_address", "creator_address", "creator", "deployer"))
+            .ifBlank { nestedDevObj?.let { optText(it, listOf("creator_address", "dev_address", "creator")) }.orEmpty() }
+            .ifBlank { current.devAddress }
         val rawDevPct = optNum(
             obj,
             listOf(
@@ -409,8 +381,15 @@ object GmgnJsonAnalystParser {
                 "dev_team_hold_rate",
                 "dev_percent"
             )
-        )
-        val devHoldingPct = if (rawDevPct >= 0.0 && (obj.has("dev_holding_percent") || obj.has("creator_token_balance_ratio") || obj.has("dev_hold_ratio") || obj.has("creator_balance_rate") || obj.has("dev_team_hold_rate") || obj.has("dev_percent"))) {
+        ).let { direct ->
+            if (direct > 0.0 || nestedDevObj == null) direct
+            else optNum(nestedDevObj, listOf("creator_token_balance_ratio", "creator_balance_rate", "dev_hold_ratio"))
+        }
+        val hasDirectDevPct = obj.has("dev_holding_percent") || obj.has("creator_token_balance_ratio") ||
+            obj.has("dev_hold_ratio") || obj.has("creator_balance_rate") ||
+            obj.has("dev_team_hold_rate") || obj.has("dev_percent") ||
+            (nestedDevObj != null && (nestedDevObj.has("creator_token_balance_ratio") || nestedDevObj.has("creator_balance_rate")))
+        val devHoldingPct = if (rawDevPct >= 0.0 && hasDirectDevPct) {
             normalizePercent(rawDevPct)
         } else {
             current.devHoldingPercent
@@ -423,14 +402,12 @@ object GmgnJsonAnalystParser {
             price = price,
             liquidity = liquidity,
             totalSupply = totalSupply,
-            marketCapUsd = marketCapUsd,
             volume24h = volume24h,
             buysCount = buys,
             sellsCount = sells,
             holderCount = holders,
             devAddress = devAddress,
-            devHoldingPercent = devHoldingPct,
-            devHoldingDataKnown = current.devHoldingDataKnown || listOf("dev_holding_percent", "creator_token_balance_ratio", "dev_hold_ratio", "creator_balance_rate", "dev_team_hold_rate", "dev_percent").any { obj.has(it) }
+            devHoldingPercent = devHoldingPct
         )
     }
 
@@ -522,15 +499,15 @@ object GmgnJsonAnalystParser {
             .ifBlank { current.devRiskStatus }
 
         val isMintable = when {
-            hasBooleanValue(obj, "is_mintable") -> optBool(obj, "is_mintable", current.isMintable)
-            hasNonBlankText(obj, "mint_authority") -> true
-            hasBooleanValue(obj, "renounced_mint") -> !optBool(obj, "renounced_mint", true)
+            obj.has("is_mintable") -> optBool(obj, "is_mintable", current.isMintable)
+            obj.has("mint_authority") -> !optBool(obj, "mint_authority", false) && optText(obj, listOf("mint_authority")).isNotBlank()
+            obj.has("renounced_mint") -> !optBool(obj, "renounced_mint", true)
             else -> current.isMintable
         }
 
         val isFreezable = when {
-            hasBooleanValue(obj, "is_freezable") -> optBool(obj, "is_freezable", current.isFreezable)
-            hasBooleanValue(obj, "renounced_freeze_account") -> !optBool(obj, "renounced_freeze_account", true)
+            obj.has("is_freezable") -> optBool(obj, "is_freezable", current.isFreezable)
+            obj.has("renounced_freeze_account") -> !optBool(obj, "renounced_freeze_account", true)
             else -> current.isFreezable
         }
 
@@ -549,13 +526,7 @@ object GmgnJsonAnalystParser {
             devRiskStatus = devRiskStatus,
             isMintable = isMintable,
             isFreezable = isFreezable,
-            isLpBurned = isLpBurned,
-            rugRatioKnown = current.rugRatioKnown || hasNumericValue(obj, listOf("rug_ratio", "rug_score", "rug_rate")),
-            top10HolderDataKnown = current.top10HolderDataKnown || hasNumericValue(obj, listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate")),
-            mintAuthorityKnown = current.mintAuthorityKnown || hasBooleanValue(obj, "is_mintable") ||
-                hasNonBlankText(obj, "mint_authority") || hasBooleanValue(obj, "renounced_mint"),
-            freezeAuthorityKnown = current.freezeAuthorityKnown || hasBooleanValue(obj, "is_freezable") ||
-                hasBooleanValue(obj, "renounced_freeze_account")
+            isLpBurned = isLpBurned
         )
     }
 
@@ -645,7 +616,7 @@ object GmgnJsonAnalystParser {
             val addr = optText(obj, listOf("address", "wallet_address", "owner", "holder_address"))
             val hasHolderFields = obj.has("amount_percentage") || obj.has("holding_percent") ||
                 obj.has("is_sniper") || obj.has("is_bundler") || obj.has("is_insider") ||
-                (isHolderContext && (obj.has("amount") || obj.has("balance") || obj.has("usd_value") || obj.has("ratio")))
+                (isHolderContext && (obj.has("amount") || obj.has("amount_cur") || obj.has("balance") || obj.has("usd_value") || obj.has("ratio")))
 
             if (addr.length >= 20 && hasHolderFields && !obj.has("realized_profit") && !obj.has("realized_pnl")) {
                 val tags = extractTagList(obj)
@@ -907,30 +878,6 @@ object GmgnJsonAnalystParser {
         }
         return 0L
     }
-
-    private fun hasNumericValue(obj: JSONObject, keys: List<String>): Boolean = keys.any { key ->
-        if (!obj.has(key) || obj.isNull(key)) false
-        else {
-            val raw = obj.opt(key)
-            when (raw) {
-                is Number -> raw.toDouble().isFinite() && raw.toDouble() >= 0.0
-                is String -> raw.trim().toDoubleOrNull()?.let { it.isFinite() && it >= 0.0 } == true
-                else -> false
-            }
-        }
-    }
-
-    private fun hasBooleanValue(obj: JSONObject, key: String): Boolean {
-        if (!obj.has(key) || obj.isNull(key)) return false
-        return when (val raw = obj.opt(key)) {
-            is Boolean, is Number -> true
-            is String -> raw.equals("true", true) || raw.equals("false", true) || raw == "1" || raw == "0"
-            else -> false
-        }
-    }
-
-    private fun hasNonBlankText(obj: JSONObject, key: String): Boolean =
-        obj.has(key) && !obj.isNull(key) && optText(obj, listOf(key)).isNotBlank()
 
     private fun optBool(obj: JSONObject, key: String, defaultValue: Boolean): Boolean {
         if (!obj.has(key) || obj.isNull(key)) return defaultValue
