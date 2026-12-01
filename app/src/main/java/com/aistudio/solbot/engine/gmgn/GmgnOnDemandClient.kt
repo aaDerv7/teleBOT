@@ -23,6 +23,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 data class GmgnSnapshotResult(
     val analysis: TokenAnalysisResult,
@@ -128,7 +129,7 @@ class GmgnOnDemandClient(context: Context) {
     suspend fun analyze(mint: String): GmgnSnapshotResult = workerMutex.withLock {
         require(mint.matches(Regex("[1-9A-HJ-NP-Za-km-z]{32,44}"))) { "Invalid Solana mint address" }
         val startedAt = System.currentTimeMillis()
-        var latestJson: String? = null
+        val latestJson = AtomicReference<String?>(null)
         val result = withTimeoutOrNull(HARD_TIMEOUT_MS) {
             withContext(Dispatchers.Main.immediate) {
                 suspendCancellableCoroutine<Pair<String, Boolean>> { continuation ->
@@ -145,7 +146,7 @@ class GmgnOnDemandClient(context: Context) {
                     }
                     fun finish(json: String?, complete: Boolean) {
                         if (finished.compareAndSet(false, true)) {
-                            if (continuation.isActive) continuation.resume((json ?: latestJson.orEmpty()) to complete)
+                            if (continuation.isActive) continuation.resume((json ?: latestJson.get().orEmpty()) to complete)
                             cleanup()
                         }
                     }
@@ -183,10 +184,10 @@ class GmgnOnDemandClient(context: Context) {
                         when (messageJson.optString("type")) {
                             "snapshot" -> {
                                 val payload = messageJson.optJSONObject("payload")?.toString() ?: return@addWebMessageListener
-                                latestJson = payload
+                                latestJson.set(payload)
                                 if (messageJson.optBoolean("complete")) finish(payload, true)
                             }
-                            "error" -> finish(latestJson, false)
+                            "error" -> finish(latestJson.get(), false)
                         }
                     }
 
@@ -222,7 +223,7 @@ class GmgnOnDemandClient(context: Context) {
             }
         }
 
-        val json = result?.first ?: latestJson
+        val json = result?.first ?: latestJson.get()
         val completeFromWorker = result?.second == true
         val base = TokenAnalysisResult(contractAddress = mint)
         val analysis = json?.let { GmgnJsonAnalystParser.parseInstantCombinedResult(base, it) } ?: base
