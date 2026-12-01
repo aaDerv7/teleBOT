@@ -74,7 +74,7 @@ object GmgnSnapshotMapper {
         return GmgnMarketSnapshot(
             mint = mint,
             poolAddress = pool.poolAddress,
-            poolType = pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) } ?: scoutPool,
+            poolType = scoutPool.ifBlank { pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) } ?: "Unknown" },
             priceUsd = info.price,
             liquidityUsd = liquidity,
             marketCapUsd = marketCap,
