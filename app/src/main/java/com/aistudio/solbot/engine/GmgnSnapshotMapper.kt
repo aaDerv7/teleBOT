@@ -97,7 +97,7 @@ object GmgnSnapshotMapper {
             it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 &&
                 it.high >= it.low && it.volume >= 0.0
         }.sortedBy { it.timestamp }
-        if (candles.isEmpty()) return MarketIntelligenceEngine.emptyFeatures(900_000L)
+        if (candles.isEmpty()) return MarketIntelligenceEngine.emptyFeatures(1_800_000L)
         val first = candles.first()
         val last = candles.last()
         val elapsedRaw = (last.timestamp - first.timestamp).coerceAtLeast(0L)
@@ -121,8 +121,8 @@ object GmgnSnapshotMapper {
             volatilityPct = volatility.takeIf { it.isFinite() } ?: 0.0,
             tradeCount = 0,
             regime = regime,
-            windowMillis = 900_000L,
-            dataQualityPct = (candles.size / 15.0 * 100.0).coerceIn(0.0, 100.0),
+            windowMillis = 1_800_000L,
+            dataQualityPct = (candles.size / 30.0 * 100.0).coerceIn(0.0, 100.0),
             liquidityDataAvailable = snapshot.liquidityUsd > 0.0,
             orderFlowAvailable = false
         )
