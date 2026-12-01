@@ -30,12 +30,22 @@ object GmgnJsonAnalystParser {
                 updated = updated.copy(contractAddress = ca)
             }
 
+            val statusArray = root.optJSONArray("endpointStatuses")
+            fun capturedUrl(key: String, fallback: String): String {
+                for (i in 0 until (statusArray?.length() ?: 0)) {
+                    val status = statusArray?.optJSONObject(i) ?: continue
+                    if (status.optString("key") == key) {
+                        status.optString("url").takeIf { it.isNotBlank() }?.let { return it }
+                    }
+                }
+                return fallback
+            }
             val sectionHints = listOf(
-                "info" to "https://gmgn.ai/defi/quotation/v1/tokens/sol/$ca",
-                "security" to "https://gmgn.ai/defi/quotation/v1/tokens/security/sol/$ca",
-                "kline" to "https://gmgn.ai/defi/quotation/v1/tokens/kline/sol/$ca?resolution=1m&limit=30",
-                "holders" to "https://gmgn.ai/defi/quotation/v1/tokens/top_holders/sol/$ca",
-                "traders" to "https://gmgn.ai/defi/quotation/v1/tokens/top_traders/sol/$ca",
+                "info" to capturedUrl("info", "https://gmgn.ai/sol/token/$ca"),
+                "security" to capturedUrl("security", "https://gmgn.ai/sol/token/$ca"),
+                "kline" to capturedUrl("kline", "https://gmgn.ai/sol/token/$ca"),
+                "holders" to capturedUrl("holders", "https://gmgn.ai/sol/token/$ca"),
+                "traders" to capturedUrl("traders", "https://gmgn.ai/sol/token/$ca"),
                 "stream" to root.optString("streamUrl", "wss://gmgn.ai/stream")
             )
 
