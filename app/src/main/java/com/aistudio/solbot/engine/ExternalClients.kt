@@ -431,7 +431,9 @@ class PumpPortalWebSocketClient(
                 }
                 val mint = obj.optString("mint").ifBlank { obj.optString("tokenAddress") }
                 if (!SolanaCrypto.isValidAddress(mint)) {
-                    onDiagnostic("WARN", "PumpPortal migration message missing/invalid mint", null)
+                    if (obj.has("txType") || obj.has("pool")) {
+                        onDiagnostic("WARN", "PumpPortal migration message missing/invalid mint", null)
+                    }
                     return
                 }
                 val txType = obj.optString("txType").lowercase()
@@ -467,8 +469,8 @@ class PumpPortalWebSocketClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val httpCode = response?.code
-                val httpSummary = if (httpCode != null) "HTTP ${httpCode} ${response.message}" else "no HTTP response"
-                val level = if (httpCode in setOf(429, 500, 502, 503, 504)) "ERROR" else "WARN"
+                val httpSummary = if (httpCode != null) "HTTP ${httpCode} ${response?.message.orEmpty()}" else "no HTTP response"
+                val level = if (httpCode != null && httpCode in setOf(429, 500, 502, 503, 504)) "ERROR" else "WARN"
                 onDiagnostic(
                     level,
                     "PumpPortal WebSocket failure • ${httpSummary} • endpoint wss://pumpportal.fun/api/data • ${t.javaClass.simpleName}: ${t.message ?: "connection lost"}",
