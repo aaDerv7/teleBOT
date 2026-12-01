@@ -1,4 +1,4 @@
-package com.aistudio.solbot.engine.gmgn
+package com.example
 
 import kotlin.math.abs
 
@@ -8,14 +8,12 @@ data class TokenInfo(
     val price: Double = 0.0,
     val liquidity: Double = 0.0,
     val totalSupply: Double = 0.0,
-    val marketCapUsd: Double = 0.0,
     val volume24h: Double = 0.0,
     val buysCount: Int = 0,
     val sellsCount: Int = 0,
     val holderCount: Int = 0,
     val devAddress: String = "",
-    val devHoldingPercent: Double = 0.0,
-    val devHoldingDataKnown: Boolean = false
+    val devHoldingPercent: Double = 0.0
 )
 
 data class TokenPool(
@@ -32,11 +30,7 @@ data class TokenSecurity(
     val devRiskStatus: String = "UNKNOWN",
     val isMintable: Boolean = false,
     val isFreezable: Boolean = false,
-    val isLpBurned: Boolean = false,
-    val rugRatioKnown: Boolean = false,
-    val top10HolderDataKnown: Boolean = false,
-    val mintAuthorityKnown: Boolean = false,
-    val freezeAuthorityKnown: Boolean = false
+    val isLpBurned: Boolean = false
 )
 
 data class Candle(
@@ -45,8 +39,7 @@ data class Candle(
     val high: Double,
     val low: Double,
     val close: Double,
-    val volume: Double,
-    val isInProgress: Boolean = false
+    val volume: Double
 )
 
 data class MarketKline(
@@ -157,7 +150,12 @@ data class CapturedApiEndpoint(
 )
 
 enum class SnapshotStatus {
-    IDLE, QUEUED, RUNNING, DONE, TIMEOUT_PARTIAL, ERROR
+    IDLE,
+    QUEUED,
+    RUNNING,
+    DONE,
+    TIMEOUT_PARTIAL,
+    ERROR
 }
 
 data class TokenAnalysisResult(
@@ -173,7 +171,7 @@ data class TokenAnalysisResult(
     val detectedAt: Long = System.currentTimeMillis(),
     val lastUpdatedAt: Long = 0L,
     val migrationSignature: String = "",
-    val analysisSource: String = "FAST_FETCH",
+    val analysisSource: String = "SNAPSHOT",
     val endpointStatuses: List<EndpointFetchStatus> = emptyList(),
     val snapshotStatus: SnapshotStatus = SnapshotStatus.IDLE,
     val snapshotCompletedModules: Int = 0,
@@ -189,8 +187,8 @@ data class TokenAnalysisResult(
     val snapshotProgressText: String
         get() = when (snapshotStatus) {
             SnapshotStatus.IDLE -> "Idle"
-            SnapshotStatus.QUEUED -> "Queued ($snapshotCompletedModules/$snapshotTotalModules)..."
-            SnapshotStatus.RUNNING -> "Snapshot: $snapshotCompletedModules/$snapshotTotalModules modules (${snapshotElapsedMs / 1000L}s)..."
+            SnapshotStatus.QUEUED -> "Queued (${snapshotCompletedModules}/${snapshotTotalModules})..."
+            SnapshotStatus.RUNNING -> "Snapshot: ${snapshotCompletedModules}/${snapshotTotalModules} modules (${snapshotElapsedMs / 1000L}s)..."
             SnapshotStatus.DONE -> String.format(java.util.Locale.US, "DONE (%.1fs)", snapshotElapsedMs / 1000.0)
             SnapshotStatus.TIMEOUT_PARTIAL -> "TIMEOUT 10s (Partial Data)"
             SnapshotStatus.ERROR -> "ERROR (Partial Data)"
@@ -203,12 +201,13 @@ data class TokenAnalysisResult(
             security.rugRatio >= 50.0 || security.isMintable || security.isFreezable -> "HIGH RISK"
             security.top10HolderPercent >= 35.0 || bundlerCount >= 3 || sniperCount >= 5 -> "CAUTION"
             security.isLpBurned || security.top10HolderPercent > 0.0 -> "CHECKED"
+            snapshotStatus == SnapshotStatus.TIMEOUT_PARTIAL -> "PARTIAL"
             else -> "READY"
         }
 
     val sniperBundlerStatus: String
         get() = when {
-            isAnalyzing -> "Analyzing…"
+            isAnalyzing -> "Snapshot ${snapshotCompletedModules}/5…"
             holders.isEmpty() -> "No holder data"
             sniperCount == 0 && bundlerCount == 0 -> "Clean (0S / 0B)"
             else -> "${sniperCount}S • ${bundlerCount}B • ${insiderCount}I"
@@ -225,10 +224,10 @@ enum class AnalystTab {
 
 data class AnalystConnectionState(
     val activeCa: String = "",
-    val currentUrl: String = "https://gmgn.ai",
-    val isGmgnSessionReady: Boolean = false,
-    val isPageLoading: Boolean = true,
-    val wsState: String = "IDLE",
+    val currentUrl: String = GmgnSnapshotAnalyzer.GMGN_BASE_URL,
+    val isGmgnSessionReady: Boolean = true,
+    val isPageLoading: Boolean = false,
+    val wsState: String = "EPHEMERAL",
     val capturedCount: Int = 0,
     val wsFrameCount: Int = 0,
     val isWebViewExpanded: Boolean = false,

@@ -1,4 +1,4 @@
-package com.aistudio.solbot.engine.gmgn
+package com.example
 
 import org.json.JSONArray
 import org.json.JSONObject

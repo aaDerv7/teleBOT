@@ -1,4 +1,4 @@
-package com.aistudio.solbot.engine.gmgn
+package com.example
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
