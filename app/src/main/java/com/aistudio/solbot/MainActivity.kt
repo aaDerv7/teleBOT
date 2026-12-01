@@ -118,7 +118,6 @@ class MainActivity : ComponentActivity() {
                             AppRoute.ANALYST -> AnalystScreen(
                                 audits = audits,
                                 wsConnected = wsStatus.connected,
-                                quickNodeConfigured = credentials.quickNodeConfigured,
                                 solPriceUsd = config.solPriceUsd,
                                 onNotify = viewModel::notify
                             )
