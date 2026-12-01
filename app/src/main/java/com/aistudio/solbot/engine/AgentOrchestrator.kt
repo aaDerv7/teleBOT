@@ -284,6 +284,7 @@ class AgentOrchestrator(
             if (market.priceUsd <= 0.0) incompleteReasons += "Token price unavailable"
             if (market.liquidityUsd <= 0.0) incompleteReasons += "Pool liquidity unavailable"
             if (market.marketCapUsd <= 0.0) incompleteReasons += "Market cap/supply unavailable"
+            if (sec.riskScore == null) incompleteReasons += "GMGN rug risk score unavailable"
             if (sec.top10HoldersPct == null) incompleteReasons += "Top 10 holder concentration unavailable"
             if (cfg.requireMintDisabled && sec.mintDisabled == null) incompleteReasons += "Mint authority status unavailable"
             if (cfg.requireFreezeDisabled && sec.freezeDisabled == null) incompleteReasons += "Freeze authority status unavailable"
