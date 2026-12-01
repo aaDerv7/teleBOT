@@ -199,7 +199,7 @@ class GmgnOnDemandClient(context: Context) {
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             val uri = runCatching { Uri.parse(url.orEmpty()) }.getOrNull()
-                            if (uri?.scheme != "https" || uri.host != "gmgn.ai") finish(latestJson, false)
+                            if (uri?.scheme != "https" || uri.host != "gmgn.ai") finish(latestJson.get(), false)
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
@@ -210,11 +210,11 @@ class GmgnOnDemandClient(context: Context) {
                         }
 
                         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                            if (request?.isForMainFrame == true) finish(latestJson, false)
+                            if (request?.isForMainFrame == true) finish(latestJson.get(), false)
                         }
 
                         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                            finish(latestJson, false)
+                            finish(latestJson.get(), false)
                             return true
                         }
                     }
