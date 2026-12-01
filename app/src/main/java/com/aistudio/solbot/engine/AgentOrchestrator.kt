@@ -2,7 +2,9 @@ package com.aistudio.solbot.engine
 
 import com.aistudio.solbot.data.SettingsStore
 import com.aistudio.solbot.data.TradingRepository
+import android.content.Context
 import com.aistudio.solbot.data.WalletCredentialsStore
+import com.aistudio.solbot.engine.gmgn.GmgnOnDemandClient
 import com.aistudio.solbot.model.AgentConfig
 import com.aistudio.solbot.model.AgentStatus
 import com.aistudio.solbot.model.AnalystAuditRecord
@@ -47,7 +49,8 @@ private data class PendingPairEntry(
 class AgentOrchestrator(
     private val settingsStore: SettingsStore,
     private val repository: TradingRepository,
-    private val walletStore: WalletCredentialsStore
+    private val walletStore: WalletCredentialsStore,
+    context: Context
 ) {
     companion object {
         const val RISK_POLL_INTERVAL_MS = 1_050L
@@ -62,6 +65,7 @@ class AgentOrchestrator(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pumpPortalTrade = PumpPortalLightningClient()
     private val jupiterClient = JupiterRiskClient()
+    private val gmgnClient = GmgnOnDemandClient(context)
 
     private val _status = MutableStateFlow(OrchestratorStatus())
     val status: StateFlow<OrchestratorStatus> = _status.asStateFlow()
@@ -70,7 +74,7 @@ class AgentOrchestrator(
     private val pendingPairs = ConcurrentHashMap<String, PendingPairEntry>()
     private val liveEntryReservationLock = Any()
     private var reservedLiveEntrySol: Double = 0.0
-    private val latestMarketByMint = ConcurrentHashMap<String, QuickNodeMarketData>()
+    private val latestMarketByMint = ConcurrentHashMap<String, GmgnMarketSnapshot>()
 
     private var riskJob: Job? = null
     private var pendingRetryJob: Job? = null
@@ -86,7 +90,7 @@ class AgentOrchestrator(
     @Volatile
     private var isRunning = false
 
-    private fun buildQuickNodeRpc(): QuickNodeRpcClient? {
+    private fun buildSolanaRpc(): SolanaRpcClient? {
         if (!walletStore.isQuickNodeConfigured()) return null
         return QuickNodeRpcClient(walletStore.getQuickNodeRpcUrl(), walletStore.getQuickNodeAuthToken())
     }
@@ -99,12 +103,7 @@ class AgentOrchestrator(
 
         wsClient.start()
 
-        pendingRetryJob = scope.launch {
-            while (isActive && isRunning) {
-                processPendingQueue()
-                delay(1_500L)
-            }
-        }
+        pendingRetryJob = null
 
         riskJob = scope.launch {
             while (isActive && isRunning) {
@@ -198,14 +197,6 @@ class AgentOrchestrator(
         )
     }
 
-    private fun syncSolPriceFromMarket(market: QuickNodeMarketData) {
-        if (!market.solPriceUsd.isFinite() || market.solPriceUsd <= 5.0) return
-        val current = settingsStore.getConfig().solPriceUsd
-        if (kotlin.math.abs(current - market.solPriceUsd) / max(1.0, current) > 0.002) {
-            settingsStore.updateConfig { it.copy(solPriceUsd = market.solPriceUsd) }
-        }
-    }
-
     suspend fun syncLiveBalanceInternal() {
         val address = walletStore.getPublicAddress()
         if (address.isBlank()) return
@@ -258,310 +249,160 @@ class AgentOrchestrator(
             return
         }
 
-        evaluateSignalWithQuickNode(normalizedSignal, poolLabel, isRetry = false)
+        evaluateSignalWithGmgn(normalizedSignal, poolLabel, isRetry = false)
     }
 
-    private suspend fun evaluateSignalWithQuickNode(
+    private suspend fun evaluateSignalWithGmgn(
         signal: NewPairSignal,
         poolLabel: String,
         isRetry: Boolean
     ) {
         val cfg = settingsStore.getConfig()
         val mint = signal.contractAddress
-        val rpc = buildQuickNodeRpc()
-
-        if (rpc == null) {
-            processedMints[mint] = System.currentTimeMillis()
-            pendingPairs.remove(mint)
+        pendingPairs[mint] = PendingPairEntry(signal, poolLabel, signal.firstSeenAtMs)
+        try {
             repository.upsertAuditRecord(
                 AnalystAuditRecord(
-                    mint = mint,
-                    symbol = signal.symbol,
-                    pool = poolLabel,
-                    decision = AnalystDecision.REJECTED,
-                    riskLevel = "Danger",
-                    riskScore = 100.0,
-                    top10HoldersPct = null,
-                    devHoldingPct = null,
-                    insiderPct = null,
-                    liquidityUsd = null,
-                    marketCapUsd = null,
-                    reasons = listOf("QuickNode RPC credentials are missing or invalid — configure Endpoint & Token in Settings"),
-                    tokenName = signal.symbol,
-                    imageUrl = null,
-                    predictionId = null,
-                    isReentryQuant = false,
-                    momentumPct = null,
-                    volatilityPct = null,
-                    liquidityChangePct = null,
-                    marketRegime = null,
-                    probabilityProfit = null,
-                    probabilityLoss = null,
-                    expectedNetReturnPct = null,
-                    quantConfidence = null,
-                    orderFlowAvailable = false,
-                    checkedAtMillis = System.currentTimeMillis()
+                    mint = mint, symbol = signal.symbol, pool = poolLabel,
+                    decision = AnalystDecision.PENDING, riskLevel = "Checking",
+                    riskScore = null, top10HoldersPct = null, devHoldingPct = null,
+                    insiderPct = null, liquidityUsd = null, marketCapUsd = null,
+                    reasons = listOf("GMGN on-demand snapshot started"),
+                    tokenName = signal.symbol, imageUrl = null, predictionId = null,
+                    isReentryQuant = false, momentumPct = null, volatilityPct = null,
+                    liquidityChangePct = null, marketRegime = null, probabilityProfit = null,
+                    probabilityLoss = null, expectedNetReturnPct = null, quantConfidence = null,
+                    orderFlowAvailable = false, checkedAtMillis = System.currentTimeMillis()
                 )
             )
-            repository.addLog("ANALYST", "ERROR", "QuickNode RPC unconfigured; cannot audit ${signal.symbol}", mint)
-            return
-        }
+            repository.addLog("ANALYST", "INFO", "GMGN snapshot started • per-mint worker • 10s hard deadline", mint)
 
-        val marketEngine = QuickNodeMarketEngine(rpc)
-        val securityEngine = QuickNodeSecurityEngine(rpc)
-        val marketResult = marketEngine.resolveMarketData(
-            mint = mint,
-            poolAddressHint = signal.poolAddressHint,
-            migrationSignature = signal.migrationSignature
-        )
+            val result = gmgnClient.analyze(mint)
+            val analysis = result.analysis
+            val market = GmgnSnapshotMapper.map(analysis, mint, poolLabel)
+            val sec = market.security
+            val incompleteReasons = mutableListOf<String>()
 
-        val market = marketResult.data
-        if (market == null) {
-            val diag = marketResult.diagnosticCode ?: "POOL_ACCOUNT_NOT_FOUND"
-            val now = System.currentTimeMillis()
-            val retryable = diag == "POOL_ACCOUNT_NOT_FOUND" ||
-                diag == "POOL_VAULT_UNAVAILABLE" ||
-                diag == "POOL_RESERVE_ZERO" ||
-                diag == "MINT_ACCOUNT_UNAVAILABLE" ||
-                diag.contains("RPC_ERROR")
-            val entry = pendingPairs[mint]
-            val ageMs = now - (entry?.enqueuedAtMs ?: signal.firstSeenAtMs)
+            if (!result.complete) incompleteReasons += "Missing GMGN endpoints: " + result.missingEndpoints.joinToString(", ").ifBlank { "snapshot timeout" }
+            if (market.priceUsd <= 0.0) incompleteReasons += "Token price unavailable"
+            if (market.liquidityUsd <= 0.0) incompleteReasons += "Pool liquidity unavailable"
+            if (market.marketCapUsd <= 0.0) incompleteReasons += "Market cap/supply unavailable"
+            if (sec.top10HoldersPct == null) incompleteReasons += "Top 10 holder concentration unavailable"
+            if (cfg.requireMintDisabled && sec.mintDisabled == null) incompleteReasons += "Mint authority status unavailable"
+            if (cfg.requireFreezeDisabled && sec.freezeDisabled == null) incompleteReasons += "Freeze authority status unavailable"
+            if (cfg.maxDevHoldingPct > 0.0 && sec.devHoldingPct == null) incompleteReasons += "Developer holding percentage unavailable"
+            if (market.poolType.contains("pump", true) && market.quoteReserve <= 0.0) incompleteReasons += "PumpSwap quote reserve unavailable"
+            if (market.candles.size < 4) incompleteReasons += "Insufficient OHLCV candles (" + market.candles.size + "/4 minimum)"
 
-            if (retryable && ageMs < PENDING_MARKET_TTL_MS) {
-                pendingPairs[mint] = (entry ?: PendingPairEntry(signal, poolLabel, signal.firstSeenAtMs)).also {
-                    it.attempts += 1
-                }
+            if (incompleteReasons.isNotEmpty()) {
+                processedMints[mint] = System.currentTimeMillis()
                 repository.upsertAuditRecord(
                     AnalystAuditRecord(
-                        mint = mint,
-                        symbol = signal.symbol,
-                        pool = poolLabel,
-                        decision = AnalystDecision.PENDING,
-                        riskLevel = "Warn",
-                        riskScore = null,
-                        top10HoldersPct = null,
-                        devHoldingPct = null,
-                        insiderPct = null,
-                        liquidityUsd = null,
-                        marketCapUsd = null,
-                        reasons = listOf("Waiting for validated PumpSwap pool • background retry"),
-                        tokenName = signal.symbol,
-                        imageUrl = null,
-                        predictionId = null,
-                        isReentryQuant = false,
-                        momentumPct = null,
-                        volatilityPct = null,
-                        liquidityChangePct = null,
-                        marketRegime = null,
-                        probabilityProfit = null,
-                        probabilityLoss = null,
-                        expectedNetReturnPct = null,
-                        quantConfidence = null,
-                        orderFlowAvailable = false,
-                        checkedAtMillis = now
+                        mint = mint, symbol = analysis.info.symbol.ifBlank { signal.symbol },
+                        pool = market.poolType, decision = AnalystDecision.SKIPPED, riskLevel = "Unknown",
+                        riskScore = sec.riskScore, top10HoldersPct = sec.top10HoldersPct,
+                        devHoldingPct = sec.devHoldingPct, insiderPct = sec.insiderPct,
+                        liquidityUsd = market.liquidityUsd.takeIf { it > 0.0 },
+                        marketCapUsd = market.marketCapUsd.takeIf { it > 0.0 },
+                        reasons = listOf("ANALYST_INCOMPLETE • " + result.elapsedMs + "ms") + incompleteReasons,
+                        tokenName = market.tokenName, imageUrl = null, predictionId = null,
+                        isReentryQuant = false, momentumPct = null, volatilityPct = null,
+                        liquidityChangePct = null, marketRegime = "INSUFFICIENT_DATA",
+                        probabilityProfit = null, probabilityLoss = null, expectedNetReturnPct = null,
+                        quantConfidence = null, orderFlowAvailable = false,
+                        checkedAtMillis = System.currentTimeMillis()
                     )
                 )
+                repository.addLog("ANALYST", "WARN", "ANALYST_INCOMPLETE • " + signal.symbol + " • " + result.elapsedMs + "ms • entry blocked", mint)
                 return
             }
 
-            pendingPairs.remove(mint)
-            processedMints[mint] = now
-            val cleanReason = when (diag) {
-                "QUOTE_MINT_UNSUPPORTED" -> "Rejected: pool quote mint is not WSOL, USDC, or USDT"
-                "QUICKNODE_UNCONFIGURED" -> "QuickNode RPC credentials are missing or invalid — configure Endpoint & Token in Settings"
-                else -> "QuickNode PumpSwap pool could not be validated within 20 seconds"
+            latestMarketByMint[mint] = market
+            repository.recordMarketTick(mint, market.priceUsd, market.marketCapUsd, market.liquidityUsd)
+            val reasons = mutableListOf<String>()
+            if (market.liquidityUsd < MIN_POOL_LIQUIDITY_USD) {
+                reasons += "Anti-rug floor: pool liquidity $" + "%.0f".format(market.liquidityUsd) + " < $2,000"
             }
+            if (market.liquidityUsd < cfg.minLiquidityUsd) {
+                reasons += "Liquidity $" + "%.0f".format(market.liquidityUsd) + " below minimum $" + "%.0f".format(cfg.minLiquidityUsd)
+            }
+            if (cfg.maxMarketCapUsd > 0.0 && market.marketCapUsd > cfg.maxMarketCapUsd) {
+                reasons += "Market Cap $" + "%.0f".format(market.marketCapUsd) + " exceeds ceiling $" + "%.0f".format(cfg.maxMarketCapUsd)
+            }
+            if (sec.mintDisabled == false) reasons += "Mint authority is still active"
+            if (sec.freezeDisabled == false) reasons += "Freeze authority is still active"
+            if ((sec.top10HoldersPct ?: 0.0) > cfg.maxTop10HoldersPct) {
+                reasons += "Top 10 holders " + "%.1f".format(sec.top10HoldersPct) + "% > " + cfg.maxTop10HoldersPct + "%"
+            }
+            if ((sec.devHoldingPct ?: 0.0) > cfg.maxDevHoldingPct) {
+                reasons += "Dev holding " + "%.1f".format(sec.devHoldingPct) + "% > " + cfg.maxDevHoldingPct + "%"
+            }
+            if ((sec.insiderPct ?: 0.0) > cfg.maxInsiderBundlePct) {
+                reasons += "Insider concentration " + "%.1f".format(sec.insiderPct) + "% > " + cfg.maxInsiderBundlePct + "%"
+            }
+            if (sec.riskLevel.equals("Danger", true)) reasons += "GMGN security verdict: Danger"
+            if (sec.riskLevel.equals("Warn", true)) reasons += "GMGN security warning — manual review required"
+
+            val features = GmgnSnapshotMapper.marketFeatures(market)
+            val isPaper = !cfg.isLiveMode
+            val mode = if (isPaper) "PAPER" else "LIVE"
+            val resolvedPreds = repository.getResolvedPredictions(mode)
+            val wins = resolvedPreds.count { (it.outcomeNetReturnPct ?: 0.0) > 0.0 }
+            val losses = resolvedPreds.count { (it.outcomeNetReturnPct ?: 0.0) < 0.0 }
+            val other = resolvedPreds.size - wins - losses
+            val avgWin = resolvedPreds.filter { (it.outcomeNetReturnPct ?: 0.0) > 0.0 }
+                .mapNotNull { it.outcomeNetReturnPct }.takeIf { it.isNotEmpty() }?.average() ?: max(25.0, cfg.takeProfitPct * 0.6)
+            val avgLoss = resolvedPreds.filter { (it.outcomeNetReturnPct ?: 0.0) < 0.0 }
+                .mapNotNull { kotlin.math.abs(it.outcomeNetReturnPct ?: 0.0) }.takeIf { it.isNotEmpty() }?.average() ?: max(15.0, cfg.stopLossPct * 0.8)
+            val baseProb = ProbabilityEngine.estimate(wins, losses, other, avgWin, avgLoss, roundTripCostPct = 2.0)
+            val prob = ProbabilityEngine.estimateConditioned(
+                base = baseProb, resolved = resolvedPreds, mint = mint,
+                regime = features.regime, momentumPct = features.momentumPct,
+                volatilityPct = features.volatilityPct, liquidityChangePct = features.liquidityChangePct
+            )
+            val existingForMint = repository.getPositionsByMint(mint, isPaper).isNotEmpty()
+            val predId = if (reasons.isEmpty()) UUID.randomUUID().toString() else null
+            if (predId != null) repository.createPrediction(predId, mint, mode, features, prob)
+
             repository.upsertAuditRecord(
                 AnalystAuditRecord(
-                    mint = mint,
-                    symbol = signal.symbol,
-                    pool = poolLabel,
-                    decision = AnalystDecision.REJECTED,
-                    riskLevel = "Danger",
-                    riskScore = 90.0,
-                    top10HoldersPct = null,
-                    devHoldingPct = null,
-                    insiderPct = null,
-                    liquidityUsd = null,
-                    marketCapUsd = null,
-                    reasons = listOf(cleanReason),
-                    tokenName = signal.symbol,
-                    imageUrl = null,
-                    predictionId = null,
-                    isReentryQuant = false,
-                    momentumPct = null,
-                    volatilityPct = null,
-                    liquidityChangePct = null,
-                    marketRegime = null,
-                    probabilityProfit = null,
-                    probabilityLoss = null,
-                    expectedNetReturnPct = null,
-                    quantConfidence = null,
-                    orderFlowAvailable = false,
-                    checkedAtMillis = now
+                    mint = mint, symbol = market.tokenSymbol ?: signal.symbol, pool = market.poolType,
+                    decision = if (reasons.isEmpty()) AnalystDecision.PASS else AnalystDecision.REJECTED,
+                    riskLevel = sec.riskLevel, riskScore = sec.riskScore,
+                    top10HoldersPct = sec.top10HoldersPct, devHoldingPct = sec.devHoldingPct,
+                    insiderPct = sec.insiderPct, liquidityUsd = market.liquidityUsd,
+                    marketCapUsd = market.marketCapUsd,
+                    reasons = if (reasons.isEmpty()) listOf("GMGN security + market snapshot passed") else reasons,
+                    tokenName = market.tokenName, imageUrl = null, predictionId = predId,
+                    isReentryQuant = existingForMint, momentumPct = features.momentumPct,
+                    volatilityPct = features.volatilityPct, liquidityChangePct = features.liquidityChangePct,
+                    marketRegime = features.regime.name, probabilityProfit = prob.probabilityProfit,
+                    probabilityLoss = prob.probabilityLoss, expectedNetReturnPct = prob.expectedNetReturnPct,
+                    quantConfidence = prob.confidence, orderFlowAvailable = false,
+                    checkedAtMillis = System.currentTimeMillis()
                 )
             )
-            repository.addLog("ANALYST", "WARN", "${signal.symbol} failed market resolution ($diag)", mint)
-            return
-        }
-
-        // Upgrade 1: Sync live Pyth SOL/USD price
-        syncSolPriceFromMarket(market)
-        pendingPairs.remove(mint)
-        processedMints[mint] = System.currentTimeMillis()
-        latestMarketByMint[mint] = market
-        repository.recordMarketTick(mint, market.priceUsd, market.marketCapUsd, market.liquidityUsd)
-
-        // Upgrade 5: Reuse mint metadata/supply/extensions inside QuickNodeSecurityEngine
-        val sec = securityEngine.auditWithRetry(mint, market)
-        val reasons = mutableListOf<String>()
-
-        // Upgrade 2: Hard anti-rug liquidity & WSOL reserve floor
-        if (market.liquidityUsd < MIN_POOL_LIQUIDITY_USD) {
-            reasons.add("Anti-rug floor: pool liquidity $${"%.0f".format(market.liquidityUsd)} < $2,000")
-        }
-        if (market.poolType == "PumpSwap" && market.quoteReserve < MIN_WSOL_POOL_RESERVE) {
-            reasons.add("Anti-rug floor: WSOL pool reserve ${"%.2f".format(market.quoteReserve)} < 5.0 SOL")
-        }
-        if (market.liquidityUsd < cfg.minLiquidityUsd) {
-            reasons.add("Liquidity $${"%.0f".format(market.liquidityUsd)} below minimum $${"%.0f".format(cfg.minLiquidityUsd)}")
-        }
-        if (cfg.maxMarketCapUsd > 0.0 && market.marketCapUsd > cfg.maxMarketCapUsd) {
-            reasons.add("Market Cap $${"%.0f".format(market.marketCapUsd)} exceeds ceiling $${"%.0f".format(cfg.maxMarketCapUsd)}")
-        }
-        if (cfg.requireMintDisabled && sec.mintDisabled == false) {
-            reasons.add("Mint authority is still active")
-        }
-        if (cfg.requireFreezeDisabled && sec.freezeDisabled == false) {
-            reasons.add("Freeze authority is still active")
-        }
-        if (market.transferFeeBps > 0 || market.transferFeeAuthorityActive) {
-            reasons.add("Token-2022 transfer fee active (${market.transferFeeBps} bps)")
-        }
-        if (market.permanentDelegateActive) {
-            reasons.add("Token-2022 permanent delegate extension detected")
-        }
-        if (market.transferHookActive) {
-            reasons.add("Token-2022 transfer hook extension detected")
-        }
-        if (sec.top10HoldersPct != null && sec.top10HoldersPct > cfg.maxTop10HoldersPct) {
-            reasons.add("Top 10 holders ${"%.1f".format(sec.top10HoldersPct)}% > ${cfg.maxTop10HoldersPct}%")
-        }
-        if (sec.devHoldingPct != null && sec.devHoldingPct > cfg.maxDevHoldingPct) {
-            reasons.add("Dev/Top1 holder ${"%.1f".format(sec.devHoldingPct)}% > ${cfg.maxDevHoldingPct}%")
-        }
-        if (sec.insiderPct != null && sec.insiderPct > cfg.maxInsiderBundlePct) {
-            reasons.add("Insider concentration ${"%.1f".format(sec.insiderPct)}% > ${cfg.maxInsiderBundlePct}%")
-        }
-
-        val resolvedSymbol = market.tokenSymbol ?: signal.symbol
-        val resolvedName = market.tokenName ?: sec.name
-        val passed = reasons.isEmpty()
-
-        // Quant feature check & calibrated prediction on re-entry ticks
-        val ticks = repository.getMarketTicks(mint).map {
-            MarketTick(
-                timestampMillis = it.timestampMillis,
-                price = it.priceUsd ?: (it.marketCapUsd / 1_000_000_000.0),
-                liquidityUsd = it.liquidityUsd,
-                buyVolumeUsd = it.buyVolumeUsd,
-                sellVolumeUsd = it.sellVolumeUsd,
-                buyCount = it.buyCount,
-                sellCount = it.sellCount
-            )
-        }
-        val features = MarketIntelligenceEngine.analyze(ticks)
-        val isPaper = !cfg.isLiveMode
-        val mode = if (isPaper) "PAPER" else "LIVE"
-        val resolvedPreds = repository.getResolvedPredictions(mode)
-        val wins = resolvedPreds.count { (it.outcomeNetReturnPct ?: 0.0) > 0.0 }
-        val losses = resolvedPreds.count { (it.outcomeNetReturnPct ?: 0.0) < 0.0 }
-        val other = resolvedPreds.size - wins - losses
-        val avgWin = resolvedPreds.filter { (it.outcomeNetReturnPct ?: 0.0) > 0.0 }
-            .mapNotNull { it.outcomeNetReturnPct }.takeIf { it.isNotEmpty() }?.average() ?: max(25.0, cfg.takeProfitPct * 0.6)
-        val avgLoss = resolvedPreds.filter { (it.outcomeNetReturnPct ?: 0.0) < 0.0 }
-            .mapNotNull { kotlin.math.abs(it.outcomeNetReturnPct ?: 0.0) }.takeIf { it.isNotEmpty() }?.average() ?: max(15.0, cfg.stopLossPct * 0.8)
-
-        val baseProb = ProbabilityEngine.estimate(wins, losses, other, avgWin, avgLoss, roundTripCostPct = 2.0)
-        val prob = ProbabilityEngine.estimateConditioned(
-            base = baseProb,
-            resolved = resolvedPreds,
-            mint = mint,
-            regime = features.regime,
-            momentumPct = features.momentumPct,
-            volatilityPct = features.volatilityPct,
-            liquidityChangePct = features.liquidityChangePct
-        )
-        val existingForMint = repository.getPositionsByMint(mint, isPaper).isNotEmpty()
-        val predId = if (passed) UUID.randomUUID().toString() else null
-
-        if (passed && predId != null) {
-            repository.createPrediction(predId, mint, mode, features, prob)
-        }
-
-        repository.upsertAuditRecord(
-            AnalystAuditRecord(
-                mint = mint,
-                symbol = resolvedSymbol,
-                pool = market.poolType,
-                decision = if (passed) AnalystDecision.PASS else AnalystDecision.REJECTED,
-                riskLevel = sec.riskLevel,
-                riskScore = sec.riskScore,
-                top10HoldersPct = sec.top10HoldersPct,
-                devHoldingPct = sec.devHoldingPct,
-                insiderPct = sec.insiderPct,
-                liquidityUsd = market.liquidityUsd,
-                marketCapUsd = market.marketCapUsd,
-                reasons = if (passed) listOf("Security & PumpSwap pool checks passed") else reasons,
-                tokenName = resolvedName,
-                imageUrl = null,
-                predictionId = predId,
-                isReentryQuant = existingForMint,
-                momentumPct = features.momentumPct,
-                volatilityPct = features.volatilityPct,
-                liquidityChangePct = features.liquidityChangePct,
-                marketRegime = features.regime.name,
-                probabilityProfit = prob.probabilityProfit,
-                probabilityLoss = prob.probabilityLoss,
-                expectedNetReturnPct = prob.expectedNetReturnPct,
-                quantConfidence = prob.confidence,
-                orderFlowAvailable = features.orderFlowAvailable,
-                checkedAtMillis = System.currentTimeMillis()
-            )
-        )
-
-        if (!passed) {
-            repository.addLog("ANALYST", "WARN", "Rejected $resolvedSymbol: ${reasons.first()}", mint)
-            return
-        }
-
-        repository.addLog("ANALYST", "PASS", "$resolvedSymbol passed audit (${market.poolType}, Liq $${"%.0f".format(market.liquidityUsd)})", mint)
-
-        if (cfg.sniperAutoEnabled) {
-            executeBuy(
-                mint = mint,
-                symbol = resolvedSymbol,
-                pool = market.poolType,
-                market = market,
-                features = features,
-                prob = prob,
-                predictionId = predId,
-                tokenName = resolvedName
-            )
-        }
-    }
-
-    private suspend fun processPendingQueue() {
-        val entries = pendingPairs.values.toList()
-        if (entries.isEmpty()) return
-        coroutineScope {
-            entries.take(6).map { entry ->
-                async(Dispatchers.IO) {
-                    if (isRunning) {
-                        evaluateSignalWithQuickNode(entry.signal, entry.poolLabel, isRetry = true)
-                    }
-                }
-            }.awaitAll()
+            processedMints[mint] = System.currentTimeMillis()
+            if (reasons.isNotEmpty()) {
+                repository.addLog("ANALYST", "WARN", "Rejected " + (market.tokenSymbol ?: signal.symbol) + ": " + reasons.first(), mint)
+                return
+            }
+            repository.addLog("ANALYST", "PASS", (market.tokenSymbol ?: signal.symbol) + " passed GMGN audit (" + market.poolType + ", Liq $" + "%.0f".format(market.liquidityUsd) + ")", mint)
+            if (cfg.sniperAutoEnabled) {
+                executeBuy(
+                    mint = mint, symbol = market.tokenSymbol ?: signal.symbol,
+                    pool = market.poolType, market = market, features = features,
+                    prob = prob, predictionId = predId, tokenName = market.tokenName
+                )
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            processedMints[mint] = System.currentTimeMillis()
+            repository.addLog("ANALYST", "ERROR", "GMGN snapshot failed • " + error.javaClass.simpleName + ": " + (error.message ?: "unknown") + " • entry blocked", mint)
+        } finally {
+            pendingPairs.remove(mint)
+            updateStatusSnapshot()
         }
     }
 
