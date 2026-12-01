@@ -82,6 +82,7 @@ class AgentOrchestrator(
     private val liveEntryReservationLock = Any()
     private var reservedLiveEntrySol: Double = 0.0
     private val latestMarketByMint = ConcurrentHashMap<String, GmgnMarketSnapshot>()
+    private val latestRiskLiquidityByMint = ConcurrentHashMap<String, Double>()
 
     private var riskJob: Job? = null
     private var analystWorkerJob: Job? = null
@@ -770,6 +771,7 @@ class AgentOrchestrator(
             if (currentMcap == null || currentMcap <= 0.0) continue
 
             if (currentLiq != null) {
+                latestRiskLiquidityByMint[mint] = currentLiq
                 repository.recordMarketTick(mint, currentPrice, currentMcap, currentLiq)
             }
             val updatedPos = repository.updatePositionMarketCap(pos.id, currentMcap) ?: continue
@@ -884,7 +886,7 @@ class AgentOrchestrator(
             reason = "MANUAL_SELL",
             isEmergency = true,
             quantTargetPct = null,
-            liquidityUsd = latestMarketByMint[pos.contractAddress]?.liquidityUsd,
+            liquidityUsd = latestRiskLiquidityByMint[pos.contractAddress],
             volatilityPct = 20.0
         )
     }
