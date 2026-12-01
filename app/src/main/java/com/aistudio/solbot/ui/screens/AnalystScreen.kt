@@ -49,7 +49,6 @@ import java.util.Locale
 fun AnalystScreen(
     audits: List<AnalystAuditRecord>,
     wsConnected: Boolean,
-    quickNodeConfigured: Boolean,
     solPriceUsd: Double,
     onNotify: (String) -> Unit
 ) {
@@ -85,7 +84,7 @@ fun AnalystScreen(
                         color = TerminalPalette.TextPrimary
                     )
                     Text(
-                        text = "PumpSwap Anchor + Vault Discovery • TLV Guard",
+                        text = "GMGN on-demand snapshot • 5 endpoints • 10s deadline",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp,
                         color = TerminalPalette.TextMuted
@@ -93,11 +92,7 @@ fun AnalystScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ConnectionChip(label = "WSS", active = wsConnected)
-                    ConnectionChip(
-                        label = "QN RPC",
-                        active = quickNodeConfigured,
-                        activeColor = TerminalPalette.CyanAccent
-                    )
+                    ConnectionChip(label = "GMGN", active = true, activeColor = TerminalPalette.CyanAccent)
                 }
             }
 
@@ -239,11 +234,7 @@ fun AnalystScreen(
             item {
                 TerminalCard {
                     Text(
-                        text = if (!quickNodeConfigured) {
-                            "QuickNode RPC is not configured yet. Open Config tab to paste your Solana HTTPS endpoint."
-                        } else {
-                            "Listening on PumpPortal WSS for newly migrated PumpSwap pools..."
-                        },
+                        text = "Listening for PumpPortal migrations • GMGN starts only when SCOUT detects a mint",
                         color = TerminalPalette.TextSecondary,
                         fontSize = 13.sp
                     )
