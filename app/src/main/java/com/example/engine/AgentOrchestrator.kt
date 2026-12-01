@@ -158,7 +158,7 @@ class AgentOrchestrator(
           val detail = diagnostic.lastError?.let { " • $it" }.orEmpty()
           repository.addLog(
             AgentType.SCOUT,
-            if (diagnostic.state.contains("ERROR") || diagnostic.state.contains("FAILED")) LogLevel.WARN else LogLevel.INFO,
+            if (listOf("ERROR", "FAILED", "NO STREAM", "BUFFER FULL", "WITHOUT MINT", "DISCONNECTED").any { diagnostic.state.contains(it) }) LogLevel.WARN else LogLevel.INFO,
             "PumpPortal WS: ${diagnostic.state} • migrations ${diagnostic.migrationEvents} • messages ${diagnostic.receivedMessages}$detail"
           )
         }
