@@ -29,6 +29,10 @@ object GmgnSnapshotMapper {
         val info = analysis.info
         val pool = analysis.pool
         val sec = analysis.security
+        val parsedCandles = analysis.kline.candles
+        val snapshotCandles = parsedCandles.mapIndexed { index, candle ->
+            candle.copy(isInProgress = index == parsedCandles.lastIndex)
+        }
         val liquidity = max(info.liquidity, pool.liquidityDepthUsd).coerceAtLeast(0.0)
         val marketCap = info.marketCapUsd.takeIf { it.isFinite() && it > 0.0 }
             ?: (info.price * info.totalSupply).takeIf { it.isFinite() && it > 0.0 }
@@ -81,7 +85,7 @@ object GmgnSnapshotMapper {
             tokenName = info.name.takeIf { it.isNotBlank() },
             tokenSymbol = info.symbol.takeIf { it.isNotBlank() },
             fetchedAtMs = analysis.lastUpdatedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
-            candles = analysis.kline.candles,
+            candles = snapshotCandles,
             security = security,
             securityFieldsComplete = sec.rugRatioKnown && sec.top10HolderDataKnown &&
                 sec.mintAuthorityKnown && sec.freezeAuthorityKnown
