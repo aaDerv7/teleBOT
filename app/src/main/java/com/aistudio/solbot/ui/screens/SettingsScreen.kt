@@ -70,7 +70,7 @@ fun SettingsScreen(
         item {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "RPC & TRADING SETTINGS",
+                text = "ANALYST & TRADING SETTINGS",
                 fontFamily = FontFamily.Monospace,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
