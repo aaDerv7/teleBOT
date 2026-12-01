@@ -38,8 +38,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
 private data class JupiterRiskMarketData(
@@ -327,6 +329,9 @@ class AgentOrchestrator(
       "GMGN ON-DEMAND START • ${candidate.symbol} • temporary token-page snapshot", candidate.contractAddress)
 
     var lastProgress = -1
+    val capturedSecurityJson = AtomicReference("")
+    val capturedInfoJson = AtomicReference("")
+    val capturedHolderJson = AtomicReference("")
     val initial = TokenAnalysisResult(
       contractAddress = candidate.contractAddress,
       migrationSignature = candidate.migrationSignature.orEmpty()
@@ -346,6 +351,12 @@ class AgentOrchestrator(
           }
         },
         onEndpointCaptured = { endpoint ->
+          val endpointUrl = endpoint.url.lowercase()
+          when {
+            endpointUrl.contains("security") -> capturedSecurityJson.set(endpoint.payloadJson)
+            endpointUrl.contains("top_holders") || endpointUrl.contains("holders") -> capturedHolderJson.set(endpoint.payloadJson)
+            endpointUrl.contains("/tokens/sol/") -> capturedInfoJson.set(endpoint.payloadJson)
+          }
           scope.launch {
             repository.addLog(
               AgentType.ANALYST,
@@ -372,6 +383,11 @@ class AgentOrchestrator(
     val holdersReady = endpointReady("holders")
     val snapshotComplete = outcome.completedModules >= GmgnSnapshotAnalyzer.TOTAL_MODULES &&
       !outcome.isTimeout && !outcome.didError
+    val securityJson = capturedSecurityJson.get().lowercase()
+    val infoJson = capturedInfoJson.get().lowercase()
+    val holdersJson = capturedHolderJson.get().lowercase()
+    fun hasAnyKey(json: String, keys: List<String>): Boolean =
+      keys.any { key -> json.contains("\"" + key + "\"") }
 
     val price = result.info.price.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
     val supply = result.info.totalSupply.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
@@ -392,21 +408,31 @@ class AgentOrchestrator(
 
     val security = if (securityReady) {
       val riskText = result.security.devRiskStatus.trim().ifBlank { "UNKNOWN" }
+      val normalizedRisk = when {
+        riskText.contains("DANGER", true) || riskText.contains("HIGH", true) -> "Danger"
+        riskText.contains("WARN", true) || riskText.contains("MEDIUM", true) -> "Warn"
+        riskText.contains("SAFE", true) || riskText.contains("LOW", true) -> "Safe"
+        else -> "Unknown"
+      }
+      val hasMintAuthority = hasAnyKey(securityJson, listOf("is_mintable", "mint_authority", "renounced_mint"))
+      val hasFreezeAuthority = hasAnyKey(securityJson, listOf("is_freezable", "renounced_freeze_account"))
+      val hasTop10Data = hasAnyKey(securityJson + holdersJson, listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate"))
+      val hasDevHoldingData = hasAnyKey(infoJson, listOf("dev_hold_ratio", "creator_balance_rate", "dev_team_hold_rate", "dev_percent", "creator_token_balance_ratio"))
       AnalystSecurityData(
         name = result.info.name,
         symbol = result.info.symbol.ifBlank { candidate.symbol },
-        riskLevel = riskText.lowercase().replaceFirstChar { it.uppercase() },
-        riskScore = result.security.rugRatio.takeIf { it.isFinite() },
-        mintDisabled = !result.security.isMintable,
-        freezeDisabled = !result.security.isFreezable,
-        top10HoldersPct = result.security.top10HolderPercent.takeIf { it.isFinite() },
-        devHoldingPct = result.info.devHoldingPercent.takeIf { infoReady && it.isFinite() },
+        riskLevel = normalizedRisk,
+        riskScore = result.security.rugRatio.takeIf { securityJson.isNotBlank() && it.isFinite() },
+        mintDisabled = if (hasMintAuthority) !result.security.isMintable else null,
+        freezeDisabled = if (hasFreezeAuthority) !result.security.isFreezable else null,
+        top10HoldersPct = result.security.top10HolderPercent.takeIf { hasTop10Data && it.isFinite() },
+        devHoldingPct = result.info.devHoldingPercent.takeIf { hasDevHoldingData && infoReady && it.isFinite() },
         insiderPct = if (holdersReady) result.holders.filter { it.isInsider }.sumOf { it.holdingPercent } else null,
         risks = buildList {
           if (result.security.isMintable) add("Mint authority active")
           if (result.security.isFreezable) add("Freeze authority active")
           if (result.security.rugRatio >= 50.0) add("GMGN rug ratio elevated")
-          if (riskText.equals("DANGER", true) || riskText.equals("HIGH", true)) add("GMGN security risk: $riskText")
+          if (normalizedRisk == "Danger") add("GMGN security risk: $riskText")
         },
         source = "GMGN"
       )
@@ -520,7 +546,7 @@ class AgentOrchestrator(
       if (rug.devHoldingPct == null) reasons += "Creator holding data unavailable"
       else if (rug.devHoldingPct > config.maxDevHoldingPct) reasons += "Dev holding ${formatPct(rug.devHoldingPct)}% > ${formatPct(config.maxDevHoldingPct)}%"
       // Insider concentration is used only when GMGN holder tags are available.
-      if (rug.riskLevel.equals("Danger", true)) reasons += "GMGN security level: Danger"
+      if (rug.riskLevel.equals("Danger", true) || (rug.riskScore ?: 0.0) >= 50.0) reasons += "GMGN security level: Danger"
       if (rug.riskLevel.equals("Warn", true)) reasons += "GMGN security warning — manual review required"
       if (rug.riskLevel.equals("Unknown", true) || rug.riskLevel.equals("Partial", true)) reasons += "${rug.source} security snapshot is partial • missing fields remain UNKNOWN"
       if (config.targetPool != TargetPool.ALL) {
