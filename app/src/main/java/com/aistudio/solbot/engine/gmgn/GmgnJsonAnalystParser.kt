@@ -77,8 +77,9 @@ object GmgnJsonAnalystParser {
             val status = st.optInt("status", -1)
             val ok = st.optBoolean("ok", status in 200..299)
             val hasData = st.optBoolean("hasData", ok && root.opt(key) != null)
-            val preview = root.opt(key)?.toString()
-                ?: st.optString("rawText", "").ifBlank { st.optString("error", "") }
+            val preview = st.optString("rawText", "").ifBlank {
+                root.opt(key)?.toString() ?: st.optString("error", "")
+            }
             list.add(
                 EndpointFetchStatus(
                     key = key,
