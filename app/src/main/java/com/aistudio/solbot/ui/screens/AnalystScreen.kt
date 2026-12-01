@@ -370,14 +370,44 @@ fun AnalystScreen(
                             }
                         }
 
-                        if (audit.reasons.isNotEmpty()) {
+                        val gmgnDiagnostics = audit.reasons.filter { it.startsWith("GMGN_DIAG •") }
+                        val analystReasons = audit.reasons.filterNot { it.startsWith("GMGN_DIAG •") }
+                        if (analystReasons.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            audit.reasons.forEach { reason ->
+                            analystReasons.forEach { reason ->
                                 Text(
                                     text = "• $reason",
                                     fontSize = 11.sp,
                                     color = if (audit.decision == AnalystDecision.PASS) TerminalPalette.ProfitGreen else TerminalPalette.TextSecondary
                                 )
+                            }
+                        }
+                        if (gmgnDiagnostics.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(TerminalPalette.Surface)
+                                    .border(1.dp, TerminalPalette.Border, RoundedCornerShape(8.dp))
+                                    .padding(9.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "GMGN ENDPOINT DIAGNOSTICS",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TerminalPalette.CyanAccent
+                                )
+                                gmgnDiagnostics.forEach { diagnostic ->
+                                    Text(
+                                        text = diagnostic.removePrefix("GMGN_DIAG • "),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.sp,
+                                        color = if (diagnostic.contains("DATA OK")) TerminalPalette.ProfitGreen else TerminalPalette.WarnAmber
+                                    )
+                                }
                             }
                         }
                     }
