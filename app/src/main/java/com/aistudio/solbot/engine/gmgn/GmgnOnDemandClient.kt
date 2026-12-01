@@ -229,6 +229,22 @@ class GmgnOnDemandClient(context: Context) {
                                             else -> null
                                         }
                                     }.getOrNull()
+                                    if (key == "stream") {
+                                        if (parsed != null) {
+                                            val stream = aggregate.optJSONArray("stream") ?: JSONArray()
+                                            if (parsed is JSONArray) {
+                                                for (i in 0 until parsed.length()) stream.put(parsed.opt(i))
+                                            } else {
+                                                stream.put(parsed)
+                                            }
+                                            val bounded = JSONArray()
+                                            for (i in maxOf(0, stream.length() - 30) until stream.length()) bounded.put(stream.opt(i))
+                                            aggregate.put("stream", bounded)
+                                            aggregate.put("streamUrl", url)
+                                        }
+                                        latestJson.set(aggregate.toString())
+                                        return@addWebMessageListener
+                                    }
                                     if (parsed != null) aggregate.put(key, parsed)
                                     val statuses = aggregate.optJSONArray("endpointStatuses") ?: JSONArray()
                                     val statusItem = JSONObject()
