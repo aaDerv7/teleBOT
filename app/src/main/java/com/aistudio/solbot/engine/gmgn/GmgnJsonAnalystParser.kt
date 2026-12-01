@@ -66,6 +66,24 @@ object GmgnJsonAnalystParser {
                 )
             }
 
+            // GMGN Pulse-style: parse every captured network response using its actual URL.
+            val captures = root.optJSONArray("captures")
+            for (i in 0 until (captures?.length() ?: 0)) {
+                val capture = captures?.optJSONObject(i) ?: continue
+                val url = capture.optString("url", "")
+                val body = capture.optString("body", "")
+                if (url.isBlank() || body.isBlank()) continue
+                if (capture.optInt("status", 0) !in 200..299 &&
+                    !url.startsWith("ws://") && !url.startsWith("wss://")) continue
+                val prevPrice = updated.info.price
+                updated = parseAndMerge(
+                    current = updated,
+                    url = url,
+                    rawJson = body,
+                    previousPrice = prevPrice
+                )
+            }
+
             val parsedStatuses = parseEndpointStatuses(root, ca)
             updated.copy(
                 isAnalyzing = false,
