@@ -46,12 +46,9 @@ fun SettingsScreen(
     config: AgentConfig,
     credentials: SettingsCredentialsSnapshot,
     onUpdateConfig: ((AgentConfig) -> AgentConfig) -> Unit,
-    onSaveCredentials: (jupiterKey: String, quickNodeUrl: String, quickNodeToken: String) -> Unit,
-    onTestQuickNode: (url: String, token: String) -> Unit
+    onSaveCredentials: (jupiterKey: String) -> Unit
 ) {
     var jupKey by remember(credentials.jupiterApiKey) { mutableStateOf(credentials.jupiterApiKey) }
-    var qnUrl by remember(credentials.quickNodeRpcUrl) { mutableStateOf(credentials.quickNodeRpcUrl) }
-    var qnToken by remember(credentials.quickNodeAuthToken) { mutableStateOf(credentials.quickNodeAuthToken) }
 
     var minLiq by remember(config.minLiquidityUsd) { mutableStateOf(config.minLiquidityUsd.toInt().toString()) }
     var maxMcap by remember(config.maxMarketCapUsd) { mutableStateOf(config.maxMarketCapUsd.toInt().toString()) }
