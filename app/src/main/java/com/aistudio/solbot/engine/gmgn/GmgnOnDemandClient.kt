@@ -93,8 +93,9 @@ class GmgnOnDemandClient(context: Context) {
                 var code = Number(status || 0);
                 var low = full.toLowerCase();
                 var isWs = low.indexOf('ws://') === 0 || low.indexOf('wss://') === 0;
-                var api = /\/api\/|\/defi\/|\/vas\/|\/quotation\/|\/v1\/market\//.test(low);
-                if (!api && !isWs && code < 400) return;
+                var api = /\/api\/|\/defi\/|\/vas\/|\/quotation\/|\/v1\/|\/market\/|\/token/i.test(low);
+                var looksJson = raw.charAt(0) === '{' || raw.charAt(0) === '[';
+                if (!api && !isWs && !looksJson && code < 400) return;
                 if (!raw && code < 400) return;
                 bridge({type:'capture',url:full,status:code,body:raw.slice(0,48000)});
               };
@@ -223,6 +224,23 @@ class GmgnOnDemandClient(context: Context) {
                         if (!isMainFrame || sourceOrigin.toString() != GMGN_ORIGIN) return@addWebMessageListener
                         val messageJson = runCatching { JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
                         when (messageJson.optString("type")) {
+                            "interceptor_ready" -> {
+                                val aggregate = runCatching { JSONObject(latestJson.get().orEmpty()) }.getOrElse {
+                                    JSONObject().put("ca", mint)
+                                }
+                                aggregate.put("bridgeReady", true)
+                                aggregate.put("pageUrl", messageJson.optString("url", ""))
+                                val statuses = aggregate.optJSONArray("endpointStatuses") ?: JSONArray()
+                                for (key in listOf("info", "security", "holders", "traders", "kline")) {
+                                    val exists = (0 until statuses.length()).any { statuses.optJSONObject(it)?.optString("key") == key }
+                                    if (!exists) statuses.put(JSONObject()
+                                        .put("key", key).put("label", key.replaceFirstChar { it.uppercase() })
+                                        .put("url", "").put("status", 0).put("ok", false).put("hasData", false)
+                                        .put("rawText", "INTERCEPTOR_READY • waiting for matching GMGN response"))
+                                }
+                                aggregate.put("endpointStatuses", statuses)
+                                latestJson.set(aggregate.toString())
+                            }
                             "capture" -> {
                                 val url = messageJson.optString("url", "")
                                 val status = messageJson.optInt("status", -1)
@@ -237,10 +255,17 @@ class GmgnOnDemandClient(context: Context) {
                                     lower.startsWith("ws://") || lower.startsWith("wss://") -> "stream"
                                     else -> ""
                                 }
+                                val aggregate = runCatching { JSONObject(latestJson.get().orEmpty()) }.getOrElse {
+                                    JSONObject().put("ca", mint).put("endpointStatuses", JSONArray())
+                                }
+                                val captures = aggregate.optJSONArray("captures") ?: JSONArray()
+                                captures.put(JSONObject().put("url", url).put("status", status).put("body", body.take(24000)))
+                                if (captures.length() > 80) {
+                                    val bounded = JSONArray()
+                                    for (i in captures.length() - 80 until captures.length()) bounded.put(captures.opt(i))
+                                    aggregate.put("captures", bounded)
+                                } else aggregate.put("captures", captures)
                                 if (key.isNotBlank()) {
-                                    val aggregate = runCatching { JSONObject(latestJson.get().orEmpty()) }.getOrElse {
-                                        JSONObject().put("ca", mint).put("endpointStatuses", JSONArray())
-                                    }
                                     val parsed = runCatching {
                                         when {
                                             body.trim().startsWith("{") -> JSONObject(body)
@@ -282,7 +307,10 @@ class GmgnOnDemandClient(context: Context) {
                                     rebuilt.put(statusItem)
                                     aggregate.put("endpointStatuses", rebuilt)
                                     latestJson.set(aggregate.toString())
-                                    val required = listOf("info", "security", "holders", "traders", "kline")
+                                } else {
+                                    latestJson.set(aggregate.toString())
+                                }
+                                val required = listOf("info", "security", "holders", "traders", "kline")
                                     val complete = required.all { requiredKey ->
                                         (0 until rebuilt.length()).any { i ->
                                             val item = rebuilt.optJSONObject(i)
