@@ -104,7 +104,7 @@ class GmgnOnDemandClient(context: Context) {
                       if (valid) combined[entry.key] = v.data;
                       status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:v.status,ok:v.ok,hasData:valid,rawText:v.rawText};
                     } else {
-                      status = {key:entry.key,label:labels[entry.key],url:GMGN_ORIGIN + entry.url,status:-1,ok:false,hasData:false,error:String(item.reason || 'fetch rejected')};
+                      status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:-1,ok:false,hasData:false,error:String(item.reason || 'fetch rejected')};
                     }
                     const oldIndex = combined.endpointStatuses.findIndex(s => s.key === entry.key);
                     if (oldIndex >= 0) combined.endpointStatuses[oldIndex] = status;
