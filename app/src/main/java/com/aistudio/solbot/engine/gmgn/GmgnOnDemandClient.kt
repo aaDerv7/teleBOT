@@ -307,10 +307,7 @@ class GmgnOnDemandClient(context: Context) {
                                     rebuilt.put(statusItem)
                                     aggregate.put("endpointStatuses", rebuilt)
                                     latestJson.set(aggregate.toString())
-                                } else {
-                                    latestJson.set(aggregate.toString())
-                                }
-                                val required = listOf("info", "security", "holders", "traders", "kline")
+                                    val required = listOf("info", "security", "holders", "traders", "kline")
                                     val complete = required.all { requiredKey ->
                                         (0 until rebuilt.length()).any { i ->
                                             val item = rebuilt.optJSONObject(i)
@@ -319,6 +316,8 @@ class GmgnOnDemandClient(context: Context) {
                                         }
                                     }
                                     if (complete) finish(aggregate.toString(), true)
+                                } else {
+                                    latestJson.set(aggregate.toString())
                                 }
                             }
                             "error" -> finish(latestJson.get(), false)
