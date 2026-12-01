@@ -12,15 +12,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import okhttp3.Call
 import org.json.JSONObject
-import java.io.IOException
 import java.util.LinkedHashMap
 import java.util.concurrent.TimeUnit
 
@@ -39,15 +36,8 @@ data class PumpPortalConnectionStatus(
   val ignoredMessages: Long = 0L,
   val lastEventType: String = "—",
   val lastError: String? = null,
+  val lastMessageAtMillis: Long = 0L,
   val updatedAtMillis: Long = System.currentTimeMillis()
-)
-
-data class DexTokenMetadata(
-  val name: String,
-  val symbol: String,
-  val liquidityUsd: Double,
-  val marketCapUsd: Double,
-  val pool: String
 )
 
 /**
@@ -63,7 +53,6 @@ class PumpPortalWebSocketClient private constructor() {
       }
 
     private const val WS_URL = "wss://pumpportal.fun/api/data"
-    private const val DEX_URL = "https://api.dexscreener.com/latest/dex/tokens/"
     private const val RECONNECT_DELAY_MS = 5_000L
     private const val MAX_CACHE_ENTRIES = 5_000
   }
@@ -89,22 +78,40 @@ class PumpPortalWebSocketClient private constructor() {
       size > MAX_CACHE_ENTRIES
   }
 
-  private val tokenCache = object : LinkedHashMap<String, Pair<String, String>>(256, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, String>>?): Boolean =
-      size > MAX_CACHE_ENTRIES
-  }
-
   private val lock = Any()
   @Volatile private var socket: WebSocket? = null
   @Volatile private var running = false
   private var reconnectJob: Job? = null
+  private var silenceWatchdogJob: Job? = null
   private var generation = 0L
 
   fun start() {
     synchronized(lock) {
       if (running) return
       running = true
-      updateStatus { it.copy(state = "CONNECTING", lastError = null) }
+      updateStatus { it.copy(state = "CONNECTING", lastError = null, lastMessageAtMillis = 0L) }
+      silenceWatchdogJob?.cancel()
+      silenceWatchdogJob = scope.launch {
+        while (isActive) {
+          delay(30_000L)
+          if (!running) break
+          val current = _connectionStatus.value
+          val now = System.currentTimeMillis()
+          if (socket != null &&
+            current.lastMessageAtMillis > 0L &&
+            now - current.lastMessageAtMillis >= 30_000L
+          ) {
+            updateStatus { latest ->
+              if (latest.lastMessageAtMillis == current.lastMessageAtMillis) {
+                latest.copy(
+                  state = "CONNECTED • NO STREAM MESSAGE FOR 30S",
+                  lastError = "PumpPortal WebSocket is open but no stream message arrived for 30 seconds"
+                )
+              } else latest
+            }
+          }
+        }
+      }
       connectLocked()
     }
   }
@@ -116,6 +123,8 @@ class PumpPortalWebSocketClient private constructor() {
       generation++
       reconnectJob?.cancel()
       reconnectJob = null
+      silenceWatchdogJob?.cancel()
+      silenceWatchdogJob = null
       socket?.close(1000, "Scout stopped")
       socket = null
     }
@@ -137,7 +146,13 @@ class PumpPortalWebSocketClient private constructor() {
           reconnectJob = null
         }
         val subscribed = webSocket.send(JSONObject().put("method", "subscribeMigration").toString())
-        updateStatus { it.copy(state = if (subscribed) "CONNECTED • SUBSCRIBE SENT" else "SUBSCRIBE SEND FAILED", lastError = if (subscribed) null else "WebSocket rejected subscribeMigration") }
+        updateStatus {
+          it.copy(
+            state = if (subscribed) "CONNECTED • HTTP ${response.code} • SUBSCRIBE SENT" else "SUBSCRIBE SEND FAILED • HTTP ${response.code}",
+            lastError = if (subscribed) null else "PumpPortal WebSocket rejected subscribeMigration send",
+            lastMessageAtMillis = System.currentTimeMillis()
+          )
+        }
         if (!subscribed) webSocket.close(1011, "Migration subscription send failed")
       }
 
@@ -146,12 +161,13 @@ class PumpPortalWebSocketClient private constructor() {
       }
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-        updateStatus { it.copy(state = "CONNECTION ERROR", lastError = t.message ?: t.javaClass.simpleName) }
+        val detail = "HTTP ${response?.code ?: "unknown"} • ${t.message ?: t.javaClass.simpleName}"
+        updateStatus { it.copy(state = "CONNECTION ERROR • ${response?.code ?: "NO HTTP STATUS"}", lastError = detail) }
         scheduleReconnect(webSocket, attempt)
       }
 
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-        updateStatus { it.copy(state = "DISCONNECTED", lastError = "WebSocket closed: $code $reason".take(180)) }
+        updateStatus { it.copy(state = "DISCONNECTED • $code", lastError = "WebSocket closed: $code $reason".take(180)) }
         scheduleReconnect(webSocket, attempt)
       }
     })
@@ -161,6 +177,7 @@ class PumpPortalWebSocketClient private constructor() {
     synchronized(lock) {
       if (socket === failedSocket) socket = null
       if (!running || attempt != generation || reconnectJob?.isActive == true) return
+      updateStatus { it.copy(state = "RECONNECT SCHEDULED • ${RECONNECT_DELAY_MS / 1000}s") }
       reconnectJob = scope.launch {
         delay(RECONNECT_DELAY_MS)
         synchronized(lock) {
@@ -190,7 +207,10 @@ class PumpPortalWebSocketClient private constructor() {
       updateStatus {
         it.copy(
           receivedMessages = it.receivedMessages + 1,
-          lastEventType = rawType.ifBlank { "(no event type)" }
+          lastEventType = rawType.ifBlank { "(no event type)" },
+          lastMessageAtMillis = System.currentTimeMillis(),
+          state = if (it.state == "CONNECTED • NO STREAM MESSAGE FOR 30S") "CONNECTED • STREAM RESUMED" else it.state,
+          lastError = if (it.state == "CONNECTED • NO STREAM MESSAGE FOR 30S") null else it.lastError
         )
       }
 
@@ -226,9 +246,8 @@ class PumpPortalWebSocketClient private constructor() {
           return
         }
 
-        val cached = synchronized(tokenCache) { tokenCache[mint] }
-        val name = firstString("name").takeIf { it.isNotBlank() } ?: cached?.first
-        val symbol = firstString("symbol").takeIf { it.isNotBlank() } ?: cached?.second
+        val name = firstString("name").takeIf { it.isNotBlank() }
+        val symbol = firstString("symbol").takeIf { it.isNotBlank() }
         val emitted = _newPairs.tryEmit(
           PumpPortalNewPair(
             mint = mint,
@@ -267,52 +286,5 @@ class PumpPortalWebSocketClient private constructor() {
     }
   }
 
-  suspend fun fetchDexMetadata(mint: String): DexTokenMetadata? = withContext(Dispatchers.IO) {
-    val request = Request.Builder()
-      .url(DEX_URL + mint)
-      .header("Accept", "application/json")
-      .build()
-    try {
-      http.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) return@withContext null
-        val root = JSONObject(response.body?.string().orEmpty())
-        val pairs = root.optJSONArray("pairs") ?: return@withContext null
-        var best: JSONObject? = null
-        var bestLiquidity = -1.0
-        for (i in 0 until pairs.length()) {
-          val pair = pairs.optJSONObject(i) ?: continue
-          val liquidity = pair.optJSONObject("liquidity")?.optDouble("usd", 0.0) ?: 0.0
-          if (liquidity > bestLiquidity) {
-            bestLiquidity = liquidity
-            best = pair
-          }
-        }
-        val pair = best ?: return@withContext null
-        val base = pair.optJSONObject("baseToken")
-        val quote = pair.optJSONObject("quoteToken")
-        val baseAddress = base?.optString("address").orEmpty()
-        val token = if (baseAddress.equals(mint, true)) base else quote
-        val tokenName = token?.optString("name").orEmpty()
-        val tokenSymbol = token?.optString("symbol").orEmpty()
-        val marketCap = pair.optDouble("marketCap", pair.optDouble("fdv", 0.0))
-        val dexId = pair.optString("dexId")
-        val pool = when {
-          dexId.contains("raydium", true) -> "Raydium"
-          dexId.contains("pump", true) -> "PumpSwap"
-          else -> dexId.ifBlank { "unknown" }
-        }
-        DexTokenMetadata(
-          name = tokenName,
-          symbol = tokenSymbol,
-          liquidityUsd = bestLiquidity.coerceAtLeast(0.0),
-          marketCapUsd = marketCap.coerceAtLeast(0.0),
-          pool = pool
-        )
-      }
-    } catch (_: IOException) {
-      null
-    } catch (_: Exception) {
-      null
-    }
-  }
+
 }

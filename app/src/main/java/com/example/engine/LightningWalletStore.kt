@@ -71,6 +71,16 @@ class LightningWalletStore(context: Context) {
     }
   }
 
+  @Synchronized fun clearLegacyQuickNodeCredentials() {
+    prefs.edit().remove("quicknode_endpoint").remove("quicknode_token").apply()
+    runCatching {
+      KeyStore.getInstance("AndroidKeyStore").apply {
+        load(null)
+        deleteEntry("telebot_quicknode_token")
+      }
+    }
+  }
+
   fun publicAddress(): String? = prefs.getString("address", null)
   fun recipientAddress(): String? = prefs.getString("recipient_address", null)
   @Synchronized fun saveRecipientAddress(address: String) {

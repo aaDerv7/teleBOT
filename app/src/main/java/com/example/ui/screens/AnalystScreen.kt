@@ -1,0 +1,327 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.engine.AnalystAuditRecord
+import com.example.engine.AnalystDecision
+import com.example.data.local.AgentLogEntity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.example.ui.components.TerminalCard
+import com.example.ui.components.TokenAvatar
+import com.example.ui.theme.AnalystTint
+import com.example.ui.theme.LossRed
+import com.example.ui.theme.ProfitGreen
+import com.example.ui.theme.TerminalBackground
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
+import android.content.ClipData
+import android.content.Context
+import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun AnalystScreen(
+  audits: List<AnalystAuditRecord>,
+  logs: List<AgentLogEntity> = emptyList(),
+  modifier: Modifier = Modifier
+) {
+  var selectedSection by remember { mutableIntStateOf(0) }
+  val formatter = SimpleDateFormat("HH:mm:ss", Locale.US)
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .background(TerminalBackground)
+      .padding(horizontal = 16.dp, vertical = 14.dp)
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+      Column {
+        Text("NATIVE ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+        Text("GMGN on-demand token snapshot • 5 modules", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+      }
+      Surface(
+        color = TerminalSurface,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, TerminalBorder)
+      ) {
+        Text(
+          "${audits.size} / 50",
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+          color = AnalystTint,
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.Bold
+        )
+      }
+    }
+    Spacer(Modifier.height(12.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      listOf("COIN AUDITS", "MARKET INTELLIGENCE").forEachIndexed { index, label ->
+        Surface(
+          modifier = Modifier.weight(1f).clickable { selectedSection = index },
+          color = if (selectedSection == index) AnalystTint.copy(alpha = 0.16f) else TerminalSurface,
+          shape = RoundedCornerShape(9.dp),
+          border = BorderStroke(1.dp, if (selectedSection == index) AnalystTint else TerminalBorder)
+        ) {
+          Text(label, modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+            color = if (selectedSection == index) AnalystTint else TextSecondary,
+            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        }
+      }
+    }
+    Spacer(Modifier.height(12.dp))
+    if (selectedSection == 1) {
+      MarketIntelligenceDashboard(audits = audits, logs = logs)
+    } else if (audits.isEmpty()) {
+      Surface(
+        color = TerminalSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, TerminalBorder),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("Belum ada hasil audit", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+          Text("Saat PumpPortal mendeteksi migrasi ke PumpSwap, hasil Security Engine dan data market akan muncul di sini.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+      }
+    } else {
+      LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        items(audits, key = { it.mint }) { audit ->
+          AnalystAuditCard(audit = audit, timeLabel = formatter.format(Date(audit.checkedAtMillis)))
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
+  val context = LocalContext.current
+  val decisionColor = when (audit.decision) {
+    AnalystDecision.PASS -> ProfitGreen
+    AnalystDecision.REJECTED -> LossRed
+    AnalystDecision.PENDING -> WarningAmber
+    AnalystDecision.SKIPPED -> TextMuted
+  }
+  TerminalCard {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
+          TokenAvatar(imageUrl = audit.imageUrl, tokenName = audit.tokenName ?: audit.symbol, modifier = Modifier.size(38.dp))
+          Column(modifier = Modifier.weight(1f)) {
+          Text("${audit.tokenName?.takeIf { it.isNotBlank() } ?: audit.symbol} • ${audit.symbol} • ${audit.pool}", color = TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+              "${audit.mint.take(8)}…${audit.mint.takeLast(6)}",
+              color = AnalystTint,
+              style = MaterialTheme.typography.labelSmall,
+              modifier = Modifier.clickable {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Mint address", audit.mint))
+                Toast.makeText(context, "Address copied", Toast.LENGTH_SHORT).show()
+              }
+            )
+            Text("• $timeLabel", color = TextMuted, style = MaterialTheme.typography.labelSmall)
+          }
+          }
+        }
+        Surface(color = decisionColor.copy(alpha = 0.13f), shape = RoundedCornerShape(7.dp)) {
+          Text(
+            when (audit.decision) {
+              AnalystDecision.PASS -> "LOLOS"
+              AnalystDecision.REJECTED -> "DITOLAK"
+              AnalystDecision.PENDING -> "PENDING"
+              AnalystDecision.SKIPPED -> "SKIP"
+            },
+            color = decisionColor,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold
+          )
+        }
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Security", audit.riskLevel)
+        Metric("Score", audit.riskScore?.let { String.format(Locale.US, "%.0f", it) } ?: "—")
+        Metric("Top 10", audit.top10HoldersPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Dev", audit.devHoldingPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
+        Metric("Insider", audit.insiderPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
+        Metric("Liquidity", audit.liquidityUsd?.let { "$${compact(it)}" } ?: "—")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Market Cap / FDV", audit.marketCapUsd?.let { "USD ${compact(it)}" } ?: "—")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Regime", audit.marketRegime ?: "Collecting")
+        Metric("P(profit)", audit.probabilityProfit?.let { "${String.format(Locale.US, "%.1f", it * 100)}%" } ?: "—")
+        Metric("P(loss)", audit.probabilityLoss?.let { "${String.format(Locale.US, "%.1f", it * 100)}%" } ?: "—")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Order flow", if (audit.orderFlowAvailable) "Available" else "Not connected")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Net EV", audit.expectedNetReturnPct?.let { "${String.format(Locale.US, "%+.2f", it)}%" } ?: "—")
+        Metric("Confidence", audit.quantConfidence?.let { "${String.format(Locale.US, "%.0f", it * 100)}%" } ?: "—")
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        audit.reasons.forEach { reason ->
+          Text("• $reason", color = if (audit.decision == AnalystDecision.REJECTED) LossRed else TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun Metric(label: String, value: String) {
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Text(label, color = TextMuted, style = MaterialTheme.typography.labelSmall)
+    Text(value, color = TextPrimary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+  }
+}
+
+private fun compact(value: Double): String = when {
+  value >= 1_000_000 -> String.format(Locale.US, "%.2fM", value / 1_000_000)
+  value >= 1_000 -> String.format(Locale.US, "%.1fK", value / 1_000)
+  else -> String.format(Locale.US, "%.0f", value)
+}
+
+
+@Composable
+private fun MarketIntelligenceDashboard(
+  audits: List<AnalystAuditRecord>,
+  logs: List<AgentLogEntity>
+) {
+  val latest = audits.firstOrNull()
+  val quantLogs = logs.filter { it.message.contains("QUANT", true) }
+  val regimeLogs = logs.filter { it.message.contains("MARKET REGIME", true) }
+  val backtestLogs = quantLogs.filter { it.message.contains("backtest", true) || it.message.contains("champion", true) }
+  val latestQuant = quantLogs.firstOrNull()?.message
+  val latestBacktest = backtestLogs.firstOrNull()?.message
+  val brier = latestQuant?.let { Regex("Brier=([0-9.]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
+  val sampleCount = latestQuant?.let { Regex("calibration n=(\\d+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
+  val backtestCount = latestQuant?.let { Regex("backtest n=(\\d+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
+  val profitFactor = latestQuant?.let { Regex("PF=([0-9.]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
+  val champion = latestBacktest?.let { Regex("champion ([^•]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1)?.trim() }
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    verticalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    item {
+      IntelligenceSectionTitle("LIVE MARKET SNAPSHOT", "Data terbaru dari proses ANALYST")
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntelligenceMetric("REGIME", latest?.marketRegime ?: "Menunggu data", Modifier.weight(1f))
+        IntelligenceMetric("P(PROFIT)", latest?.probabilityProfit?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "—", Modifier.weight(1f))
+        IntelligenceMetric("P(LOSS)", latest?.probabilityLoss?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "—", Modifier.weight(1f))
+      }
+      Spacer(Modifier.height(8.dp))
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntelligenceMetric("NET EV", latest?.expectedNetReturnPct?.let { String.format(Locale.US, "%+.2f%%", it) } ?: "—", Modifier.weight(1f))
+        IntelligenceMetric("CONFIDENCE", latest?.quantConfidence?.let { String.format(Locale.US, "%.0f%%", it * 100) } ?: "—", Modifier.weight(1f))
+      }
+    }
+    item {
+      IntelligenceSectionTitle("MODEL CALIBRATION", "Confidence support dan akurasi probabilitas")
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntelligenceMetric("SAMPLES", sampleCount ?: "Belum ada", Modifier.weight(1f))
+        IntelligenceMetric("BRIER SCORE", brier ?: "Belum ada", Modifier.weight(1f))
+      }
+      Text("Brier Score makin rendah makin baik. Nilai belum tersedia sampai prediksi memiliki hasil yang bisa dievaluasi.", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
+    }
+    item {
+      IntelligenceSectionTitle("BACKTEST & TOURNAMENT", "Hasil replay historis lokal; bukan jaminan performa live")
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntelligenceMetric("BACKTEST N", backtestCount ?: "Belum ada", Modifier.weight(1f))
+        IntelligenceMetric("PROFIT FACTOR", profitFactor ?: "Belum ada", Modifier.weight(1f))
+      }
+      IntelligenceMetric("CHAMPION", champion ?: "Belum terpilih", Modifier.fillMaxWidth())
+      Text("Champion/challenger saat ini merupakan hasil evaluasi internal yang dicatat engine; promosi strategi otomatis ke trading live belum diaktifkan.", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
+    }
+    item {
+      IntelligenceSectionTitle("LATEST ENGINE SIGNALS", "QUANT dan MARKET REGIME")
+      val visible = (quantLogs.take(3) + regimeLogs.take(3)).sortedByDescending { it.timestampMillis }.take(6)
+      if (visible.isEmpty()) {
+        Surface(color = TerminalSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, TerminalBorder)) {
+          Text("Menunggu aktivitas agent. Dashboard tetap bisa dibuka tanpa coin atau log.", modifier = Modifier.padding(14.dp), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+      } else {
+        visible.forEach { log ->
+          Surface(color = TerminalSurface, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, TerminalBorder)) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text(log.agentName + " • " + log.level, color = AnalystTint, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+              Text(log.message, color = TextPrimary, style = MaterialTheme.typography.bodySmall)
+              Text(SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(log.timestampMillis)), color = TextMuted, style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun IntelligenceSectionTitle(title: String, subtitle: String) {
+  Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+    Text(title, color = AnalystTint, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+    Text(subtitle, color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+  }
+}
+
+@Composable
+private fun IntelligenceMetric(label: String, value: String, modifier: Modifier = Modifier) {
+  Surface(modifier = modifier, color = TerminalSurface, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, TerminalBorder)) {
+    Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text(label, color = TextMuted, style = MaterialTheme.typography.labelSmall)
+      Text(value, color = TextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+    }
+  }
+}

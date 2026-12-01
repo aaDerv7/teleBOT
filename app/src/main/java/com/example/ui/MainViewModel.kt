@@ -1,0 +1,368 @@
+package com.example.ui
+
+import android.content.Context
+import android.view.ViewGroup
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.SolBotApplication
+import com.example.data.local.AgentLogEntity
+import com.example.data.local.PortfolioSnapshotEntity
+import com.example.data.local.PositionEntity
+import com.example.data.local.WalletBalanceEntity
+import com.example.data.local.TradeExecutionEntity
+import org.json.JSONObject
+import com.example.data.preferences.SettingsPreferencesRepository
+import com.example.data.repository.TradingRepository
+import com.example.domain.model.AgentConfig
+import com.example.domain.model.AgentType
+import com.example.domain.model.LogLevel
+import com.example.domain.model.Timeframe
+import com.example.engine.AgentOrchestrator
+import com.example.engine.LightningWalletStore
+import com.example.engine.PumpPortalLightningClient
+import com.example.engine.SolanaWithdrawalService
+import com.example.engine.OrchestratorStatus
+import com.example.service.TradingForegroundService
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class DashboardUiState(
+  val config: AgentConfig = AgentConfig(),
+  val wallet: WalletBalanceEntity = WalletBalanceEntity("paper", 10.0 / 144.78, 10.0 / 144.78, 0.0),
+  val activePositions: List<PositionEntity> = emptyList(),
+  val closedPositions: List<PositionEntity> = emptyList(),
+  val chartPoints: List<PortfolioSnapshotEntity> = emptyList(),
+  val selectedTimeframe: Timeframe = Timeframe.LIVE,
+  val orchestratorStatus: OrchestratorStatus = OrchestratorStatus(),
+  val totalBalanceUsd: Double = 10.0,
+  val totalPnlUsd: Double = 0.0,
+  val totalPnlPct: Double = 0.0,
+  val multiplier: Double = 1.0,
+  val isServiceRunning: Boolean = false
+)
+
+data class TradeSnapshotInfo(
+  val eventType: String,
+  val capturedAtMillis: Long,
+  val marketTimestampMillis: Long?,
+  val marketPriceUsd: Double?,
+  val marketCapUsd: Double?,
+  val liquidityUsd: Double?,
+  val dataStatus: String
+)
+
+data class WalletUiState(
+  val publicAddress: String = "",
+  val apiKeySaved: Boolean = false,
+  val balanceSol: Double? = null,
+  val isRefreshing: Boolean = false,
+  val recipientAddress: String = "",
+  val withdrawalKeySaved: Boolean = false,
+  val withdrawalBusy: Boolean = false,
+  val withdrawalSignature: String = "",
+  val withdrawalError: String = "",
+  val withdrawalFeeSol: Double? = null,
+  val withdrawalMaxSendableSol: Double? = null
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(
+  private val appContext: Context,
+  private val preferences: SettingsPreferencesRepository,
+  private val repository: TradingRepository,
+  private val lightningWalletStore: LightningWalletStore,
+  private val lightningClient: PumpPortalLightningClient,
+  private val orchestrator: AgentOrchestrator
+) : ViewModel() {
+
+  private val withdrawalService = SolanaWithdrawalService(lightningWalletStore, lightningClient)
+  private var gmgnSnapshotHost: ViewGroup? = null
+
+  private val _selectedTimeframe = MutableStateFlow(Timeframe.LIVE)
+  val selectedTimeframe: StateFlow<Timeframe> = _selectedTimeframe.asStateFlow()
+
+  val configState: StateFlow<AgentConfig> = preferences.agentConfigFlow
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AgentConfig())
+
+
+  val executionsState: StateFlow<List<TradeExecutionEntity>> = repository.observeExecutions()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val logsState: StateFlow<List<AgentLogEntity>> = repository.observeLatestLogs()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val analystAudits = orchestrator.analystAudits
+
+  private val _jupiterApiKeySaved = MutableStateFlow(lightningWalletStore.hasJupiterApiKey())
+  val jupiterApiKeySaved: StateFlow<Boolean> = _jupiterApiKeySaved.asStateFlow()
+
+  private val _walletUiState = MutableStateFlow(WalletUiState(
+    publicAddress = lightningWalletStore.publicAddress().orEmpty(),
+    apiKeySaved = lightningWalletStore.apiKey() != null,
+    recipientAddress = lightningWalletStore.recipientAddress().orEmpty(),
+    withdrawalKeySaved = lightningWalletStore.hasWithdrawalPrivateKey()
+  ))
+  val walletUiState: StateFlow<WalletUiState> = _walletUiState.asStateFlow()
+
+  val liveActivePositionsState: StateFlow<List<PositionEntity>> = repository.observeActivePositions(isPaper = false)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  init { refreshLightningBalance() }
+
+
+
+  fun saveJupiterApiKey(apiKey: String) {
+    runCatching { lightningWalletStore.saveJupiterApiKey(apiKey) }.onSuccess {
+      _jupiterApiKeySaved.value = true
+    }
+  }
+
+  fun attachGmgnSnapshotHost(context: Context, hostContainer: ViewGroup) {
+    if (gmgnSnapshotHost === hostContainer) return
+    gmgnSnapshotHost = hostContainer
+    orchestrator.attachGmgnSnapshotHost(context, hostContainer)
+  }
+
+  fun saveLightningWallet(publicAddress: String, apiKey: String) {
+    runCatching { lightningWalletStore.save(publicAddress, apiKey) }.onSuccess {
+      _walletUiState.value = _walletUiState.value.copy(publicAddress = publicAddress.trim(), apiKeySaved = true, balanceSol = null, isRefreshing = false)
+      refreshLightningBalance()
+    }
+  }
+
+  fun saveRecipientAddress(address: String) {
+    runCatching { lightningWalletStore.saveRecipientAddress(address) }.onSuccess {
+      _walletUiState.value = _walletUiState.value.copy(recipientAddress = address.trim())
+    }
+  }
+
+  fun verifyWithdrawalPrivateKey(privateKey: String) {
+    viewModelScope.launch {
+      val verified = withdrawalService.verifyAndStorePrivateKey(privateKey)
+      val quote = if (verified) withdrawalService.quote() else null
+      _walletUiState.value = _walletUiState.value.copy(
+        withdrawalKeySaved = verified,
+        withdrawalError = if (verified) "" else "Private key tidak cocok dengan public address trading wallet.",
+        withdrawalFeeSol = quote?.networkFeeSol?.toDouble(),
+        withdrawalMaxSendableSol = quote?.maxSendableSol?.toDouble()
+      )
+      repository.addLog(AgentType.SYSTEM, if (verified) LogLevel.INFO else LogLevel.WARN,
+        if (verified) "Withdrawal signing key verified against trading wallet" else "Withdrawal signing key verification failed")
+    }
+  }
+
+  fun withdrawSol(amountSol: String) {
+    val destination = lightningWalletStore.recipientAddress() ?: return
+    if (_walletUiState.value.withdrawalBusy) return
+    _walletUiState.value = _walletUiState.value.copy(withdrawalBusy = true, withdrawalSignature = "", withdrawalError = "")
+    viewModelScope.launch {
+      val result = withdrawalService.withdraw(destination, amountSol)
+      _walletUiState.value = _walletUiState.value.copy(
+        withdrawalBusy = false,
+        withdrawalSignature = result.signature.orEmpty(),
+        withdrawalError = result.error ?: if (!result.confirmed && result.signature != null) "Transaction submitted; confirmation is still pending. Do not retry until checked." else ""
+      )
+      if (result.signature != null) refreshLightningBalance()
+    }
+  }
+
+  fun refreshLightningBalance() {
+    val address = lightningWalletStore.publicAddress() ?: return
+    _walletUiState.value = _walletUiState.value.copy(isRefreshing = true)
+    viewModelScope.launch {
+      val balance = lightningClient.getSolBalance(address)
+      _walletUiState.value = _walletUiState.value.copy(balanceSol = balance, isRefreshing = false)
+      if (balance != null) repository.setLiveWalletBalance(balance, configState.value.solPriceUsd)
+    }
+  }
+
+  fun disconnectLightningWallet() {
+    lightningWalletStore.clear()
+    _walletUiState.value = _walletUiState.value.copy(
+      publicAddress = "", apiKeySaved = false, balanceSol = null, isRefreshing = false,
+      withdrawalKeySaved = false, withdrawalBusy = false, withdrawalSignature = "",
+      withdrawalError = "", withdrawalFeeSol = null, withdrawalMaxSendableSol = null
+    )
+  }
+
+
+  private val activePositionsFlow = configState.flatMapLatest { cfg ->
+    repository.observeActivePositions(isPaper = !cfg.isLiveMode)
+  }
+
+  private val closedPositionsFlow = configState.flatMapLatest { cfg ->
+    repository.observeClosedPositions(isPaper = !cfg.isLiveMode)
+  }
+
+  val closedSnapshotInfoState: StateFlow<Map<Long, TradeSnapshotInfo>> = closedPositionsFlow
+    .mapLatest { positions ->
+      val result = linkedMapOf<Long, TradeSnapshotInfo>()
+      for (position in positions) {
+        val snapshot = repository.getLatestLifecycleSnapshotForPosition(position.id) ?: continue
+        val marketTimestamp = runCatching {
+          JSONObject(snapshot.snapshotJson).optLong("marketTimestampMillis").takeIf { it > 0L }
+        }.getOrNull()
+        val hasPrice = snapshot.marketPriceUsd?.let { it.isFinite() && it > 0.0 } == true
+        val hasMarketCap = snapshot.marketCapUsd?.let { it.isFinite() && it > 0.0 } == true
+        val hasLiquidity = snapshot.liquidityUsd?.let { it.isFinite() && it > 0.0 } == true
+        val ageMs = marketTimestamp?.let { (snapshot.timestampMillis - it).coerceAtLeast(0L) }
+        val status = when {
+          hasPrice && hasMarketCap && hasLiquidity && ageMs != null && ageMs <= 15_000L -> "FRESH"
+          hasPrice && hasMarketCap && hasLiquidity && ageMs != null && ageMs <= 60_000L -> "DELAYED"
+          hasPrice && hasMarketCap && hasLiquidity && ageMs == null -> "TIME UNKNOWN"
+          hasPrice && hasMarketCap && hasLiquidity -> "STALE"
+          hasPrice || hasMarketCap || hasLiquidity -> "PARTIAL DATA"
+          else -> "NO MARKET DATA"
+        }
+        result[position.id] = TradeSnapshotInfo(
+          eventType = snapshot.eventType,
+          capturedAtMillis = snapshot.timestampMillis,
+          marketTimestampMillis = marketTimestamp,
+          marketPriceUsd = snapshot.marketPriceUsd,
+          marketCapUsd = snapshot.marketCapUsd,
+          liquidityUsd = snapshot.liquidityUsd,
+          dataStatus = status
+        )
+      }
+      result
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+  private val walletFlow = configState.flatMapLatest { cfg ->
+    repository.observeWallet(isPaper = !cfg.isLiveMode)
+  }
+
+  private val snapshotsFlow = configState.flatMapLatest { cfg ->
+    repository.observePortfolioSnapshots(isPaper = !cfg.isLiveMode)
+  }
+
+  val dashboardState: StateFlow<DashboardUiState> = combine(
+    configState,
+    walletFlow,
+    activePositionsFlow,
+    closedPositionsFlow,
+    snapshotsFlow,
+    _selectedTimeframe,
+    orchestrator.status,
+    TradingForegroundService.isServiceRunning
+  ) { values ->
+    @Suppress("UNCHECKED_CAST")
+    val cfg = values[0] as AgentConfig
+    val wallet = values[1] as WalletBalanceEntity
+    val active = values[2] as List<PositionEntity>
+    val closed = values[3] as List<PositionEntity>
+    val snapshots = values[4] as List<PortfolioSnapshotEntity>
+    val timeframe = values[5] as Timeframe
+    val orchStatus = values[6] as OrchestratorStatus
+    val serviceRunning = values[7] as Boolean
+
+    val openValueSol = active.sumOf { it.currentValueSol }
+    val totalSol = wallet.solBalance + openValueSol
+    val totalUsd = totalSol * cfg.solPriceUsd
+
+    val initialSol = wallet.initialSolBalance.takeIf { it > 0.0 } ?: totalSol
+    val pnlSol = totalSol - initialSol
+    val pnlUsd = pnlSol * cfg.solPriceUsd
+    val pnlPct = if (initialSol > 0.0) (pnlSol / initialSol) * 100.0 else 0.0
+    val multiplier = if (initialSol > 0.0) totalSol / initialSol else 1.0
+
+    val now = System.currentTimeMillis()
+    val filteredChart = if (timeframe == Timeframe.ALL) {
+      snapshots
+    } else {
+      val cutoff = now - timeframe.durationMillis
+      snapshots.filter { it.timestampMillis >= cutoff }.ifEmpty { snapshots.takeLast(12) }
+    }
+
+    DashboardUiState(
+      config = cfg,
+      wallet = wallet,
+      activePositions = active,
+      closedPositions = closed,
+      chartPoints = filteredChart,
+      selectedTimeframe = timeframe,
+      orchestratorStatus = orchStatus,
+      totalBalanceUsd = totalUsd,
+      totalPnlUsd = pnlUsd,
+      totalPnlPct = pnlPct,
+      multiplier = multiplier,
+      isServiceRunning = serviceRunning
+    )
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardUiState())
+
+  fun selectTimeframe(timeframe: Timeframe) {
+    _selectedTimeframe.value = timeframe
+  }
+
+  fun toggleTradingMode(isLive: Boolean) {
+    viewModelScope.launch {
+      preferences.setLiveMode(isLive)
+      repository.addLog(
+        AgentType.SCOUT,
+        LogLevel.INFO,
+        "Switched terminal to ${if (isLive) "LIVE MODE" else "PAPER MODE"}"
+      )
+    }
+  }
+
+  fun toggleEngineService() {
+    if (TradingForegroundService.isServiceRunning.value) {
+      TradingForegroundService.stopService(appContext)
+    } else {
+      TradingForegroundService.startService(appContext)
+    }
+  }
+
+  fun saveAgentSettings(updated: AgentConfig) {
+    viewModelScope.launch {
+      preferences.updateAllAgentSettings(updated)
+      repository.addLog(
+        AgentType.SYSTEM,
+        LogLevel.INFO,
+        "Updated 5-agent configuration parameters"
+      )
+    }
+  }
+
+  fun resetPaperAccount() {
+    viewModelScope.launch {
+      repository.resetPaperAccount(configState.value.solPriceUsd)
+    }
+  }
+
+  fun panicSell(position: PositionEntity) {
+    viewModelScope.launch {
+      orchestrator.panicSell(position)
+    }
+  }
+
+  fun clearLogs() {
+    viewModelScope.launch {
+      repository.clearLogs()
+    }
+  }
+
+
+  class Factory(private val application: SolBotApplication) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+      return MainViewModel(
+        appContext = application.applicationContext,
+        preferences = application.preferences,
+        repository = application.repository,
+        lightningWalletStore = application.lightningWalletStore,
+        lightningClient = application.lightningClient,
+        orchestrator = application.orchestrator
+      ) as T
+    }
+  }
+}
