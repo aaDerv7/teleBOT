@@ -67,7 +67,9 @@ class AgentOrchestrator(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val pumpPortalTrade = PumpPortalLightningClient()
+    private val pumpPortalTrade = PumpPortalLightningClient { level, message, mint ->
+        repository.addLog("EXECUTION", level, message, mint)
+    }
     private val jupiterClient = JupiterRiskClient()
     private val gmgnClient = GmgnOnDemandClient(context)
     private val solanaRpc = SolanaRpcClient()
@@ -88,9 +90,13 @@ class AgentOrchestrator(
     private var balanceSyncJob: Job? = null
     private var statusJob: Job? = null
 
-    private val wsClient = PumpPortalWebSocketClient(scope) { signal ->
-        handleIncomingSignal(signal)
-    }
+    private val wsClient = PumpPortalWebSocketClient(
+        scope = scope,
+        onPair = { signal -> handleIncomingSignal(signal) },
+        onDiagnostic = { level, message, mint ->
+            repository.addLog("SCOUT", level, message, mint)
+        }
+    )
 
     val wsStatus: StateFlow<PumpPortalConnectionStatus> = wsClient.status
 
