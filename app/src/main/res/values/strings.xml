@@ -1,4 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SolBot</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_analyst">Analyst</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_positions">Positions</string>
+    <string name="nav_wallet">Wallet</string>
+
+    <!-- Foreground trading service -->
+    <string name="fgs_channel_name">Trading engine</string>
+    <string name="fgs_channel_desc">Shows the status of the active trading engine.</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_network_cash_fmt">Network cash: %1$.4f SOL</string>
+    <string name="agents_header">Agents</string>
+    <string name="agents_running_fmt">%1$d running • tap to stop</string>
+    <string name="agent_scout_title">SCOUT</string>
+    <string name="agent_analyst_title">ANALYST</string>
+    <string name="agent_sniper_title">SNIPER</string>
+    <string name="agent_risk_title">RISK</string>
+    <string name="agent_bank_title">BANK</string>
+
+    <!-- Positions and activity -->
+    <string name="tab_active_positions">Active positions</string>
+    <string name="tab_live_logs">Live logs</string>
+    <string name="empty_positions_title">No active positions</string>
+    <string name="empty_positions_subtitle">New positions will appear here after an entry is confirmed.</string>
+    <string name="empty_logs_title">No activity yet</string>
+    <string name="empty_logs_subtitle">Agent and trading activity will appear here.</string>
+    <string name="action_panic_sell">Panic sell</string>
+
+    <!-- Settings -->
+    <string name="settings_save_success">Settings saved</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_reset_paper">Reset paper account</string>
 </resources>
