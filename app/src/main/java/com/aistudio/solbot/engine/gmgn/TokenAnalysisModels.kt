@@ -156,6 +156,10 @@ data class CapturedApiEndpoint(
     val contractAddress: String = ""
 )
 
+enum class SnapshotStatus {
+    IDLE, QUEUED, RUNNING, DONE, TIMEOUT_PARTIAL, ERROR
+}
+
 data class TokenAnalysisResult(
     val contractAddress: String = "",
     val info: TokenInfo = TokenInfo(),
@@ -170,12 +174,27 @@ data class TokenAnalysisResult(
     val lastUpdatedAt: Long = 0L,
     val migrationSignature: String = "",
     val analysisSource: String = "FAST_FETCH",
-    val endpointStatuses: List<EndpointFetchStatus> = emptyList()
+    val endpointStatuses: List<EndpointFetchStatus> = emptyList(),
+    val snapshotStatus: SnapshotStatus = SnapshotStatus.IDLE,
+    val snapshotCompletedModules: Int = 0,
+    val snapshotTotalModules: Int = 5,
+    val snapshotElapsedMs: Long = 0L,
+    val completedModuleNames: Set<String> = emptySet()
 ) {
     val sniperCount: Int get() = holders.count { it.isSniper }
     val bundlerCount: Int get() = holders.count { it.isBundler }
     val insiderCount: Int get() = holders.count { it.isInsider }
     val smartMoneyHolderCount: Int get() = holders.count { it.isSmartMoney }
+
+    val snapshotProgressText: String
+        get() = when (snapshotStatus) {
+            SnapshotStatus.IDLE -> "Idle"
+            SnapshotStatus.QUEUED -> "Queued ($snapshotCompletedModules/$snapshotTotalModules)..."
+            SnapshotStatus.RUNNING -> "Snapshot: $snapshotCompletedModules/$snapshotTotalModules modules (${snapshotElapsedMs / 1000L}s)..."
+            SnapshotStatus.DONE -> String.format(java.util.Locale.US, "DONE (%.1fs)", snapshotElapsedMs / 1000.0)
+            SnapshotStatus.TIMEOUT_PARTIAL -> "TIMEOUT 10s (Partial Data)"
+            SnapshotStatus.ERROR -> "ERROR (Partial Data)"
+        }
 
     val securityVerdict: String
         get() = when {
@@ -215,6 +234,10 @@ data class AnalystConnectionState(
     val isWebViewExpanded: Boolean = false,
     val rewarmNonce: Int = 0,
     val activeFallbackCa: String? = null,
+    val activeSnapshotCount: Int = 0,
+    val queuedSnapshotCount: Int = 0,
+    val maxConcurrentSnapshots: Int = 2,
+    val activeSnapshotCas: List<String> = emptyList(),
     val lastError: String? = null
 )
 
