@@ -397,7 +397,8 @@ object GmgnJsonAnalystParser {
             sellsCount = sells,
             holderCount = holders,
             devAddress = devAddress,
-            devHoldingPercent = devHoldingPct
+            devHoldingPercent = devHoldingPct,
+            devHoldingDataKnown = current.devHoldingDataKnown || listOf("dev_holding_percent", "creator_token_balance_ratio", "dev_hold_ratio", "creator_balance_rate", "dev_team_hold_rate", "dev_percent").any { obj.has(it) }
         )
     }
 
@@ -516,7 +517,11 @@ object GmgnJsonAnalystParser {
             devRiskStatus = devRiskStatus,
             isMintable = isMintable,
             isFreezable = isFreezable,
-            isLpBurned = isLpBurned
+            isLpBurned = isLpBurned,
+            rugRatioKnown = current.rugRatioKnown || listOf("rug_ratio", "rug_score", "rug_rate").any { obj.has(it) },
+            top10HolderDataKnown = current.top10HolderDataKnown || listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate").any { obj.has(it) },
+            mintAuthorityKnown = current.mintAuthorityKnown || listOf("is_mintable", "mint_authority", "renounced_mint").any { obj.has(it) },
+            freezeAuthorityKnown = current.freezeAuthorityKnown || listOf("is_freezable", "renounced_freeze_account").any { obj.has(it) }
         )
     }
 
