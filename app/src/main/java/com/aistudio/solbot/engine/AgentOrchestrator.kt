@@ -326,6 +326,20 @@ class AgentOrchestrator(
             if (market.poolType.contains("pump", true) && market.quoteReserve <= 0.0) incompleteReasons += "PumpSwap quote reserve unavailable"
             if (market.candles.size < 4) incompleteReasons += "Insufficient OHLCV candles (" + market.candles.size + "/4 minimum)"
 
+            // Preserve the last response from every GMGN endpoint in the audit record
+            // so diagnostics remain visible after the one-shot WebView is destroyed.
+            val endpointDiagnosticReasons = listOf("info", "security", "holders", "traders", "kline").map { key ->
+                val status = analysis.endpointStatuses.firstOrNull { it.key == key }
+                if (status == null) {
+                    "GMGN_DIAG • ${key.uppercase()} • NO RESPONSE • endpoint status missing"
+                } else {
+                    val http = if (status.httpStatus in 100..599) "HTTP ${status.httpStatus}" else "NO HTTP STATUS"
+                    val resultState = if (status.ok && status.hasData) "DATA OK" else "NO VALID DATA"
+                    val preview = status.responsePreview.replace("\\s+".toRegex(), " ").take(280)
+                    "GMGN_DIAG • ${status.label} • $http • $resultState • ${status.url} • ${preview.ifBlank { "empty response / fetch error not exposed" }}"
+                }
+            }
+
             if (incompleteReasons.isNotEmpty()) {
                 processedMints[mint] = System.currentTimeMillis()
                 repository.upsertAuditRecord(
@@ -336,7 +350,7 @@ class AgentOrchestrator(
                         devHoldingPct = sec.devHoldingPct, insiderPct = sec.insiderPct,
                         liquidityUsd = market.liquidityUsd.takeIf { it > 0.0 },
                         marketCapUsd = market.marketCapUsd.takeIf { it > 0.0 },
-                        reasons = listOf("ANALYST_INCOMPLETE • " + result.elapsedMs + "ms") + incompleteReasons,
+                        reasons = listOf("ANALYST_INCOMPLETE • " + result.elapsedMs + "ms") + incompleteReasons + endpointDiagnosticReasons,
                         tokenName = market.tokenName, imageUrl = null, predictionId = null,
                         isReentryQuant = false, momentumPct = null, volatilityPct = null,
                         liquidityChangePct = null, marketRegime = "INSUFFICIENT_DATA",
