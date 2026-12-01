@@ -67,7 +67,9 @@ data class WithdrawalResult(
     val feeSol: Double
 )
 
-class PumpPortalLightningClient {
+class PumpPortalLightningClient(
+    private val onDiagnostic: (String, String, String?) -> Unit = { _, _, _ -> }
+) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -115,6 +117,13 @@ class PumpPortalLightningClient {
                     val err = json?.optString("error")?.ifBlank { null }
                         ?: json?.optJSONArray("errors")?.optString(0)?.ifBlank { null }
                         ?: "PumpPortal HTTP ${resp.code}"
+                    if (resp.code in setOf(429, 500, 502, 503, 504)) {
+                        onDiagnostic(
+                            "ERROR",
+                            "PumpPortal HTTP ${resp.code} ${resp.message.ifBlank { "request failed" }} • endpoint https://pumpportal.fun/api/trade",
+                            mint
+                        )
+                    }
                     return@use PumpPortalTradeResponse(error = err)
                 }
                 val sig = json?.optString("signature")?.ifBlank { null }
@@ -127,6 +136,11 @@ class PumpPortalLightningClient {
                 }
             }
         } catch (e: Exception) {
+            onDiagnostic(
+                "WARN",
+                "PumpPortal trade request exception • endpoint https://pumpportal.fun/api/trade • ${e.javaClass.simpleName}: ${e.message ?: "unknown"}",
+                mint
+            )
             PumpPortalTradeResponse(error = e.message ?: "PumpPortal Lightning request failed")
         }
     }
@@ -334,7 +348,8 @@ class JupiterRiskClient {
 
 class PumpPortalWebSocketClient(
     private val scope: CoroutineScope,
-    private val onPair: suspend (NewPairSignal) -> Unit
+    private val onPair: suspend (NewPairSignal) -> Unit,
+    private val onDiagnostic: (String, String, String?) -> Unit = { _, _, _ -> }
 ) {
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -349,10 +364,26 @@ class PumpPortalWebSocketClient(
     private var running = false
     private var ws: WebSocket? = null
     private var reconnectJob: Job? = null
+    private var timeoutWatchJob: Job? = null
+    @Volatile private var migrationTimeoutLogged = false
 
     fun start() {
         if (running) return
         running = true
+        onDiagnostic("INFO", "PumpPortal migration WebSocket connecting • endpoint wss://pumpportal.fun/api/data", null)
+        timeoutWatchJob = scope.launch(Dispatchers.IO) {
+            while (isActive && running) {
+                delay(30_000L)
+                val lastMessage = _status.value.lastMessageAtMs
+                if (_status.value.connected &&
+                    !migrationTimeoutLogged &&
+                    (lastMessage == null || System.currentTimeMillis() - lastMessage >= 30_000L)
+                ) {
+                    migrationTimeoutLogged = true
+                    onDiagnostic("WARN", "PumpPortal migration event timeout • no event/message for 30s • endpoint wss://pumpportal.fun/api/data", null)
+                }
+            }
+        }
         connectNow()
     }
 
@@ -360,6 +391,8 @@ class PumpPortalWebSocketClient(
         running = false
         reconnectJob?.cancel()
         reconnectJob = null
+        timeoutWatchJob?.cancel()
+        timeoutWatchJob = null
         ws?.close(1000, "Stopped")
         ws = null
         _status.value = _status.value.copy(connected = false)
@@ -372,7 +405,13 @@ class PumpPortalWebSocketClient(
             .build()
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send("""{"method":"subscribeMigration"}""")
+                onDiagnostic("INFO", "PumpPortal WebSocket connected • HTTP ${response.code} • endpoint wss://pumpportal.fun/api/data", null)
+                val subscriptionSent = webSocket.send("""{"method":"subscribeMigration"}""")
+                if (subscriptionSent) {
+                    onDiagnostic("INFO", "PumpPortal subscribeMigration sent", null)
+                } else {
+                    onDiagnostic("ERROR", "PumpPortal subscribeMigration send failed", null)
+                }
                 _status.value = PumpPortalConnectionStatus(
                     connected = true,
                     lastMessageAtMs = System.currentTimeMillis(),
@@ -386,14 +425,22 @@ class PumpPortalWebSocketClient(
                     lastMessageAtMs = System.currentTimeMillis(),
                     error = null
                 )
-                val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
+                val obj = runCatching { JSONObject(text) }.getOrElse {
+                    onDiagnostic("WARN", "PumpPortal message parse failed • ${it.javaClass.simpleName}: ${it.message ?: "invalid JSON"}", null)
+                    return
+                }
                 val mint = obj.optString("mint").ifBlank { obj.optString("tokenAddress") }
-                if (!SolanaCrypto.isValidAddress(mint)) return
+                if (!SolanaCrypto.isValidAddress(mint)) {
+                    onDiagnostic("WARN", "PumpPortal migration message missing/invalid mint", null)
+                    return
+                }
                 val txType = obj.optString("txType").lowercase()
                 if (txType == "buy" || txType == "sell") return
                 if (txType.isNotEmpty() && txType != "migrate" && txType != "migration" && txType != "create") {
                     if (!obj.has("pool")) return
                 }
+                migrationTimeoutLogged = false
+                onDiagnostic("INFO", "PumpPortal migration event received • ${obj.optString("txType").ifBlank { "migration" }} • ${obj.optString("symbol").ifBlank { mint.take(6) }}", mint)
                 val rawPool = obj.optString("pool").ifBlank { "pumpswap" }
                 val poolAddress = obj.optString("poolAddress").ifBlank {
                     obj.optString("amm").ifBlank { obj.optString("bondingCurveKey").ifBlank { null } }
@@ -419,6 +466,14 @@ class PumpPortalWebSocketClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val httpCode = response?.code
+                val httpSummary = if (httpCode != null) "HTTP ${httpCode} ${response.message}" else "no HTTP response"
+                val level = if (httpCode in setOf(429, 500, 502, 503, 504)) "ERROR" else "WARN"
+                onDiagnostic(
+                    level,
+                    "PumpPortal WebSocket failure • ${httpSummary} • endpoint wss://pumpportal.fun/api/data • ${t.javaClass.simpleName}: ${t.message ?: "connection lost"}",
+                    null
+                )
                 _status.value = _status.value.copy(
                     connected = false,
                     error = t.message ?: "WebSocket connection lost"
@@ -427,6 +482,7 @@ class PumpPortalWebSocketClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onDiagnostic("WARN", "PumpPortal WebSocket closed • code ${code} • ${reason.ifBlank { "no reason" }}", null)
                 _status.value = _status.value.copy(connected = false)
                 if (running) scheduleReconnect()
             }
@@ -436,6 +492,7 @@ class PumpPortalWebSocketClient(
     private fun scheduleReconnect() {
         if (!running) return
         if (reconnectJob?.isActive == true) return
+        onDiagnostic("WARN", "PumpPortal reconnect scheduled • retry in 5s", null)
         reconnectJob = scope.launch(Dispatchers.IO) {
             delay(5_000L)
             if (isActive && running) {
