@@ -14,12 +14,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -129,93 +130,96 @@ class GmgnOnDemandClient(context: Context) {
         val startedAt = System.currentTimeMillis()
         var latestJson: String? = null
         val result = withTimeoutOrNull(HARD_TIMEOUT_MS) {
-            val deferred = CompletableDeferred<Pair<String, Boolean>>()
             withContext(Dispatchers.Main.immediate) {
-                val webView = WebView(appContext)
-                val completed = AtomicBoolean(false)
-                fun finish(json: String?, complete: Boolean) {
-                    if (completed.compareAndSet(false, true)) {
-                        deferred.complete((json ?: latestJson.orEmpty()) to complete)
-                    }
-                }
-
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                    finish(null, false)
-                    webView.destroy()
-                    return@withContext
-                }
-
-                webView.settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    databaseEnabled = true
-                    userAgentString = DESKTOP_UA
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                    javaScriptCanOpenWindowsAutomatically = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    cacheMode = WebSettings.LOAD_DEFAULT
-                }
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
-
-                WebViewCompat.addWebMessageListener(
-                    webView,
-                    "AndroidBridge",
-                    setOf(GMGN_ORIGIN)
-                ) { _, message, sourceOrigin, isMainFrame, _ ->
-                    if (!isMainFrame || sourceOrigin.toString() != GMGN_ORIGIN) return@addWebMessageListener
-                    val messageJson = runCatching { JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
-                    when (messageJson.optString("type")) {
-                        "snapshot" -> {
-                            val payload = messageJson.optJSONObject("payload")?.toString() ?: return@addWebMessageListener
-                            latestJson = payload
-                            if (messageJson.optBoolean("complete")) finish(payload, true)
+                suspendCancellableCoroutine<Pair<String, Boolean>> { continuation ->
+                    val webView = WebView(appContext)
+                    val finished = AtomicBoolean(false)
+                    val destroyed = AtomicBoolean(false)
+                    fun cleanup() {
+                        if (destroyed.compareAndSet(false, true)) {
+                            runCatching { WebViewCompat.removeWebMessageListener(webView, "AndroidBridge") }
+                            runCatching { webView.stopLoading() }
+                            runCatching { webView.loadUrl("about:blank") }
+                            runCatching { webView.destroy() }
                         }
-                        "error" -> finish(latestJson, false)
                     }
-                }
-
-                webView.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val uri = request?.url ?: return true
-                        return !(uri.scheme == "https" && uri.host == "gmgn.ai")
+                    fun finish(json: String?, complete: Boolean) {
+                        if (finished.compareAndSet(false, true)) {
+                            if (continuation.isActive) continuation.resume((json ?: latestJson.orEmpty()) to complete)
+                            cleanup()
+                        }
                     }
-
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        val uri = runCatching { Uri.parse(url.orEmpty()) }.getOrNull()
-                        if (uri?.scheme != "https" || uri.host != "gmgn.ai") finish(latestJson, false)
+                    continuation.invokeOnCancellation {
+                        mainHandler.post { cleanup() }
                     }
 
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        val uri = runCatching { Uri.parse(url.orEmpty()) }.getOrNull()
-                        if (uri?.scheme == "https" && uri.host == "gmgn.ai") {
-                            view?.evaluateJavascript(SNAPSHOT_JS, null)
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                        finish(null, false)
+                        return@suspendCancellableCoroutine
+                    }
+
+                    webView.settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = false
+                        userAgentString = DESKTOP_UA
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        javaScriptCanOpenWindowsAutomatically = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                    }
+                    CookieManager.getInstance().setAcceptCookie(true)
+
+                    WebViewCompat.addWebMessageListener(
+                        webView,
+                        "AndroidBridge",
+                        setOf(GMGN_ORIGIN)
+                    ) { _, message, sourceOrigin, isMainFrame, _ ->
+                        if (!isMainFrame || sourceOrigin.toString() != GMGN_ORIGIN) return@addWebMessageListener
+                        val messageJson = runCatching { JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
+                        when (messageJson.optString("type")) {
+                            "snapshot" -> {
+                                val payload = messageJson.optJSONObject("payload")?.toString() ?: return@addWebMessageListener
+                                latestJson = payload
+                                if (messageJson.optBoolean("complete")) finish(payload, true)
+                            }
+                            "error" -> finish(latestJson, false)
                         }
                     }
 
-                    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                        if (request?.isForMainFrame == true) finish(latestJson, false)
-                    }
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val uri = request?.url ?: return true
+                            return !(uri.scheme == "https" && uri.host == "gmgn.ai")
+                        }
 
-                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                        finish(latestJson, false)
-                        return true
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            val uri = runCatching { Uri.parse(url.orEmpty()) }.getOrNull()
+                            if (uri?.scheme != "https" || uri.host != "gmgn.ai") finish(latestJson, false)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            val uri = runCatching { Uri.parse(url.orEmpty()) }.getOrNull()
+                            if (uri?.scheme == "https" && uri.host == "gmgn.ai") {
+                                view?.evaluateJavascript(SNAPSHOT_JS, null)
+                            }
+                        }
+
+                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                            if (request?.isForMainFrame == true) finish(latestJson, false)
+                        }
+
+                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            finish(latestJson, false)
+                            return true
+                        }
                     }
+                    webView.loadUrl("$GMGN_ORIGIN/sol/token/${Uri.encode(mint)}")
                 }
-                deferred.invokeOnCompletion {
-                    mainHandler.post {
-                        runCatching { WebViewCompat.removeWebMessageListener(webView, "AndroidBridge") }
-                        runCatching { webView.stopLoading() }
-                        runCatching { webView.loadUrl("about:blank") }
-                        runCatching { webView.destroy() }
-                    }
-                }
-                webView.loadUrl("$GMGN_ORIGIN/sol/token/${Uri.encode(mint)}")
             }
-            deferred.await()
         }
 
         val json = result?.first ?: latestJson
