@@ -150,13 +150,13 @@ class PumpPortalLightningClient {
         }.getOrNull()
     }
 
-    fun getSolBalance(walletAddress: String, quickNodeRpc: SolanaRpcClient? = null): Double? {
+    fun getSolBalance(walletAddress: String, solanaRpc: SolanaRpcClient? = null): Double? {
         if (!SolanaCrypto.isValidAddress(walletAddress)) return null
         val params = JSONArray()
             .put(walletAddress)
             .put(JSONObject().put("commitment", "confirmed"))
-        val res = if (quickNodeRpc != null && quickNodeRpc.isConfigured()) {
-            runCatching { quickNodeRpc.rpc("getBalance", params) }.getOrNull()
+        val res = if (solanaRpc != null && solanaRpc.isConfigured()) {
+            runCatching { solanaRpc.rpc("getBalance", params) }.getOrNull()
         } else {
             rpcCall(mainRpcUrl, "getBalance", params)
         } ?: return null
@@ -167,15 +167,15 @@ class PumpPortalLightningClient {
     fun getTokenBalance(
         walletAddress: String,
         mint: String,
-        quickNodeRpc: SolanaRpcClient? = null
+        solanaRpc: SolanaRpcClient? = null
     ): Double? {
         if (!SolanaCrypto.isValidAddress(walletAddress) || !SolanaCrypto.isValidAddress(mint)) return null
         val params = JSONArray()
             .put(walletAddress)
             .put(JSONObject().put("mint", mint))
             .put(JSONObject().put("encoding", "jsonParsed").put("commitment", "confirmed"))
-        val res = if (quickNodeRpc != null && quickNodeRpc.isConfigured()) {
-            runCatching { quickNodeRpc.rpc("getTokenAccountsByOwner", params) }.getOrNull()
+        val res = if (solanaRpc != null && solanaRpc.isConfigured()) {
+            runCatching { solanaRpc.rpc("getTokenAccountsByOwner", params) }.getOrNull()
         } else {
             rpcCall(mainRpcUrl, "getTokenAccountsByOwner", params)
         } ?: return null
@@ -202,13 +202,13 @@ class PumpPortalLightningClient {
 
     suspend fun awaitConfirmation(
         signature: String,
-        quickNodeRpc: SolanaRpcClient? = null,
+        solanaRpc: SolanaRpcClient? = null,
         timeoutMs: Long = 18_000L
     ): Boolean {
         val started = System.currentTimeMillis()
         while (System.currentTimeMillis() - started < timeoutMs) {
-            val status = if (quickNodeRpc != null && quickNodeRpc.isConfigured()) {
-                runCatching { quickNodeRpc.getSignatureStatus(signature) }.getOrNull()
+            val status = if (solanaRpc != null && solanaRpc.isConfigured()) {
+                runCatching { solanaRpc.getSignatureStatus(signature) }.getOrNull()
             } else {
                 val params = JSONArray()
                     .put(JSONArray().put(signature))
@@ -237,10 +237,10 @@ class PumpPortalLightningClient {
         signature: String,
         walletAddress: String,
         mint: String,
-        quickNodeRpc: SolanaRpcClient? = null
+        solanaRpc: SolanaRpcClient? = null
     ): WalletSettlementResult {
-        val tx = if (quickNodeRpc != null && quickNodeRpc.isConfigured()) {
-            quickNodeRpc.getTransaction(signature)
+        val tx = if (solanaRpc != null && solanaRpc.isConfigured()) {
+            solanaRpc.getTransaction(signature)
         } else {
             val params = JSONArray()
                 .put(signature)
