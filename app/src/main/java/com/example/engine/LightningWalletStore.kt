@@ -15,7 +15,6 @@ class LightningWalletStore(context: Context) {
   companion object {
     private const val ALIAS = "telebot_lightning_api_key"
     private const val JUPITER_ALIAS = "telebot_jupiter_api_key"
-    private const val QUICKNODE_ALIAS = "telebot_quicknode_token"
     private const val WITHDRAWAL_ALIAS = "telebot_withdrawal_secret"
     private const val IV_SIZE = 12
   }
