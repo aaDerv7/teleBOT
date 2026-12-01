@@ -13,7 +13,8 @@ data class TokenInfo(
     val sellsCount: Int = 0,
     val holderCount: Int = 0,
     val devAddress: String = "",
-    val devHoldingPercent: Double = 0.0
+    val devHoldingPercent: Double = 0.0,
+    val devHoldingDataKnown: Boolean = false
 )
 
 data class TokenPool(
@@ -30,7 +31,11 @@ data class TokenSecurity(
     val devRiskStatus: String = "UNKNOWN",
     val isMintable: Boolean = false,
     val isFreezable: Boolean = false,
-    val isLpBurned: Boolean = false
+    val isLpBurned: Boolean = false,
+    val rugRatioKnown: Boolean = false,
+    val top10HolderDataKnown: Boolean = false,
+    val mintAuthorityKnown: Boolean = false,
+    val freezeAuthorityKnown: Boolean = false
 )
 
 data class Candle(
