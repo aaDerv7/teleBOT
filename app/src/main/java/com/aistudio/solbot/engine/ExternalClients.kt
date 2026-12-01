@@ -150,7 +150,7 @@ class PumpPortalLightningClient {
         }.getOrNull()
     }
 
-    fun getSolBalance(walletAddress: String, quickNodeRpc: QuickNodeRpcClient? = null): Double? {
+    fun getSolBalance(walletAddress: String, quickNodeRpc: SolanaRpcClient? = null): Double? {
         if (!SolanaCrypto.isValidAddress(walletAddress)) return null
         val params = JSONArray()
             .put(walletAddress)
@@ -167,7 +167,7 @@ class PumpPortalLightningClient {
     fun getTokenBalance(
         walletAddress: String,
         mint: String,
-        quickNodeRpc: QuickNodeRpcClient? = null
+        quickNodeRpc: SolanaRpcClient? = null
     ): Double? {
         if (!SolanaCrypto.isValidAddress(walletAddress) || !SolanaCrypto.isValidAddress(mint)) return null
         val params = JSONArray()
@@ -202,7 +202,7 @@ class PumpPortalLightningClient {
 
     suspend fun awaitConfirmation(
         signature: String,
-        quickNodeRpc: QuickNodeRpcClient? = null,
+        quickNodeRpc: SolanaRpcClient? = null,
         timeoutMs: Long = 18_000L
     ): Boolean {
         val started = System.currentTimeMillis()
@@ -216,7 +216,7 @@ class PumpPortalLightningClient {
                 val res = rpcCall(mainRpcUrl, "getSignatureStatuses", params)
                 val item = res?.optJSONObject("result")?.optJSONArray("value")?.optJSONObject(0)
                 if (item != null) {
-                    QuickNodeSignatureStatus(
+                    SolanaSignatureStatus(
                         confirmationStatus = if (item.isNull("confirmationStatus")) null else item.optString("confirmationStatus"),
                         err = if (item.isNull("err")) null else item.opt("err")
                     )
@@ -237,7 +237,7 @@ class PumpPortalLightningClient {
         signature: String,
         walletAddress: String,
         mint: String,
-        quickNodeRpc: QuickNodeRpcClient? = null
+        quickNodeRpc: SolanaRpcClient? = null
     ): WalletSettlementResult {
         val tx = if (quickNodeRpc != null && quickNodeRpc.isConfigured()) {
             quickNodeRpc.getTransaction(signature)
