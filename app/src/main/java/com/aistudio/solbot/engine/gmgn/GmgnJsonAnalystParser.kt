@@ -492,15 +492,15 @@ object GmgnJsonAnalystParser {
             .ifBlank { current.devRiskStatus }
 
         val isMintable = when {
-            obj.has("is_mintable") -> optBool(obj, "is_mintable", current.isMintable)
-            obj.has("mint_authority") -> !optBool(obj, "mint_authority", false) && optText(obj, listOf("mint_authority")).isNotBlank()
-            obj.has("renounced_mint") -> !optBool(obj, "renounced_mint", true)
+            hasBooleanValue(obj, "is_mintable") -> optBool(obj, "is_mintable", current.isMintable)
+            hasNonBlankText(obj, "mint_authority") -> true
+            hasBooleanValue(obj, "renounced_mint") -> !optBool(obj, "renounced_mint", true)
             else -> current.isMintable
         }
 
         val isFreezable = when {
-            obj.has("is_freezable") -> optBool(obj, "is_freezable", current.isFreezable)
-            obj.has("renounced_freeze_account") -> !optBool(obj, "renounced_freeze_account", true)
+            hasBooleanValue(obj, "is_freezable") -> optBool(obj, "is_freezable", current.isFreezable)
+            hasBooleanValue(obj, "renounced_freeze_account") -> !optBool(obj, "renounced_freeze_account", true)
             else -> current.isFreezable
         }
 
@@ -520,10 +520,12 @@ object GmgnJsonAnalystParser {
             isMintable = isMintable,
             isFreezable = isFreezable,
             isLpBurned = isLpBurned,
-            rugRatioKnown = current.rugRatioKnown || listOf("rug_ratio", "rug_score", "rug_rate").any { obj.has(it) },
-            top10HolderDataKnown = current.top10HolderDataKnown || listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate").any { obj.has(it) },
-            mintAuthorityKnown = current.mintAuthorityKnown || listOf("is_mintable", "mint_authority", "renounced_mint").any { obj.has(it) },
-            freezeAuthorityKnown = current.freezeAuthorityKnown || listOf("is_freezable", "renounced_freeze_account").any { obj.has(it) }
+            rugRatioKnown = current.rugRatioKnown || hasNumericValue(obj, listOf("rug_ratio", "rug_score", "rug_rate")),
+            top10HolderDataKnown = current.top10HolderDataKnown || hasNumericValue(obj, listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate")),
+            mintAuthorityKnown = current.mintAuthorityKnown || hasBooleanValue(obj, "is_mintable") ||
+                hasNonBlankText(obj, "mint_authority") || hasBooleanValue(obj, "renounced_mint"),
+            freezeAuthorityKnown = current.freezeAuthorityKnown || hasBooleanValue(obj, "is_freezable") ||
+                hasBooleanValue(obj, "renounced_freeze_account")
         )
     }
 
@@ -875,6 +877,30 @@ object GmgnJsonAnalystParser {
         }
         return 0L
     }
+
+    private fun hasNumericValue(obj: JSONObject, keys: List<String>): Boolean = keys.any { key ->
+        if (!obj.has(key) || obj.isNull(key)) false
+        else {
+            val raw = obj.opt(key)
+            when (raw) {
+                is Number -> raw.toDouble().isFinite() && raw.toDouble() >= 0.0
+                is String -> raw.trim().toDoubleOrNull()?.let { it.isFinite() && it >= 0.0 } == true
+                else -> false
+            }
+        }
+    }
+
+    private fun hasBooleanValue(obj: JSONObject, key: String): Boolean {
+        if (!obj.has(key) || obj.isNull(key)) return false
+        return when (val raw = obj.opt(key)) {
+            is Boolean, is Number -> true
+            is String -> raw.equals("true", true) || raw.equals("false", true) || raw == "1" || raw == "0"
+            else -> false
+        }
+    }
+
+    private fun hasNonBlankText(obj: JSONObject, key: String): Boolean =
+        obj.has(key) && !obj.isNull(key) && optText(obj, listOf(key)).isNotBlank()
 
     private fun optBool(obj: JSONObject, key: String, defaultValue: Boolean): Boolean {
         if (!obj.has(key) || obj.isNull(key)) return defaultValue
