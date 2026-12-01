@@ -35,7 +35,8 @@ object GmgnJsonAnalystParser {
                 "security" to "https://gmgn.ai/defi/quotation/v1/tokens/security/sol/$ca",
                 "kline" to "https://gmgn.ai/defi/quotation/v1/tokens/kline/sol/$ca?resolution=1m&limit=30",
                 "holders" to "https://gmgn.ai/defi/quotation/v1/tokens/top_holders/sol/$ca",
-                "traders" to "https://gmgn.ai/defi/quotation/v1/tokens/top_traders/sol/$ca"
+                "traders" to "https://gmgn.ai/defi/quotation/v1/tokens/top_traders/sol/$ca",
+                "stream" to root.optString("streamUrl", "wss://gmgn.ai/stream")
             )
 
             for ((key, urlHint) in sectionHints) {
