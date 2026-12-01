@@ -104,7 +104,7 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = if (credentials.jupiterApiKey.isNotBlank()) "Jupiter API key saved • used only for open-position monitoring" else "No Jupiter API key saved • RISK will use keyless access",
+                    text = if (credentials.jupiterApiKey.isNotBlank()) "Jupiter API key saved • used only for open-position monitoring" else "No Jupiter API key saved • RISK market updates are paused until a key is saved",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     color = TerminalPalette.TextSecondary
