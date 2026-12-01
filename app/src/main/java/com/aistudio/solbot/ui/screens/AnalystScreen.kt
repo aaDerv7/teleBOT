@@ -77,7 +77,7 @@ fun AnalystScreen(
             ) {
                 Column {
                     Text(
-                        text = "NATIVE ANALYST",
+                        text = "GMGN ANALYST",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
