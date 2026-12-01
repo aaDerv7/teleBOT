@@ -90,10 +90,7 @@ class AgentOrchestrator(
     @Volatile
     private var isRunning = false
 
-    private fun buildSolanaRpc(): SolanaRpcClient? {
-        if (!walletStore.isQuickNodeConfigured()) return null
-        return QuickNodeRpcClient(walletStore.getQuickNodeRpcUrl(), walletStore.getQuickNodeAuthToken())
-    }
+    private fun buildSolanaRpc(): SolanaRpcClient = SolanaRpcClient()
 
     fun start() {
         if (isRunning) return
@@ -200,7 +197,7 @@ class AgentOrchestrator(
     suspend fun syncLiveBalanceInternal() {
         val address = walletStore.getPublicAddress()
         if (address.isBlank()) return
-        val rpc = buildQuickNodeRpc()
+        val rpc = buildSolanaRpc()
         val bal = pumpPortalTrade.getSolBalance(address, rpc)
         if (bal != null && bal.isFinite()) {
             repository.setLiveWalletBalance(bal)
@@ -410,7 +407,7 @@ class AgentOrchestrator(
         mint: String,
         symbol: String,
         pool: String,
-        market: QuickNodeMarketData,
+        market: GmgnMarketSnapshot,
         features: MarketFeatures,
         prob: ProbabilityEstimate,
         predictionId: String?,
@@ -580,7 +577,7 @@ class AgentOrchestrator(
                 return
             }
 
-            val rpc = buildQuickNodeRpc()
+            val rpc = buildSolanaRpc()
             val confirmed = pumpPortalTrade.awaitConfirmation(sig, rpc, CONFIRM_TIMEOUT_MS)
             if (!confirmed) {
                 // Upgrade 3: Reconcile timed-out buy before releasing reservation
@@ -633,13 +630,13 @@ class AgentOrchestrator(
         mint: String,
         symbol: String,
         pool: String,
-        market: QuickNodeMarketData,
+        market: GmgnMarketSnapshot,
         requestedSol: Double,
         feeBudgetSol: Double,
         predictionId: String?,
         tokenName: String?,
         tradeId: Long,
-        rpc: QuickNodeRpcClient?
+        rpc: SolanaRpcClient?
     ) {
         val pubAddr = walletStore.getPublicAddress()
         val settlement = pumpPortalTrade.getWalletSettlement(sig, pubAddr, mint, rpc)
@@ -683,13 +680,13 @@ class AgentOrchestrator(
         mint: String,
         symbol: String,
         pool: String,
-        market: QuickNodeMarketData,
+        market: GmgnMarketSnapshot,
         requestedSol: Double,
         feeBudgetSol: Double,
         predictionId: String?,
         tokenName: String?,
         tradeId: Long,
-        rpc: QuickNodeRpcClient?
+        rpc: SolanaRpcClient?
     ): Boolean {
         val status = rpc?.let { runCatching { it.getSignatureStatus(signature) }.getOrNull() }
         if (status != null && status.err == null &&
@@ -717,8 +714,7 @@ class AgentOrchestrator(
         if (active.isEmpty()) return
 
         val mints = active.map { it.contractAddress }.distinct()
-        val rpc = buildQuickNodeRpc()
-        val marketEngine = rpc?.let { QuickNodeMarketEngine(it) }
+        val rpc = buildSolanaRpc()
 
         val jupKey = walletStore.getJupiterApiKey()
         val jupMap = if (jupKey.isNotBlank()) {
@@ -728,18 +724,10 @@ class AgentOrchestrator(
         for (pos in active) {
             if (!isRunning) break
             val mint = pos.contractAddress
-            val qnMarket = if (jupMap[mint]?.marketCapUsd == null && marketEngine != null) {
-                marketEngine.resolveMarketData(mint).data?.also { latestMarketByMint[mint] = it }
-            } else {
-                latestMarketByMint[mint]
-            }
-
             val jup = jupMap[mint]
-            val currentMcap = jup?.marketCapUsd ?: qnMarket?.marketCapUsd
-            val currentLiq = jup?.liquidityUsd ?: qnMarket?.liquidityUsd
-            val currentPrice = jup?.priceUsd ?: qnMarket?.priceUsd
-
-            if (qnMarket != null) syncSolPriceFromMarket(qnMarket)
+            val currentMcap = jup?.marketCapUsd
+            val currentLiq = jup?.liquidityUsd
+            val currentPrice = jup?.priceUsd
             if (currentMcap == null || currentMcap <= 0.0) continue
 
             if (currentLiq != null) {
@@ -922,7 +910,7 @@ class AgentOrchestrator(
                 return
             }
 
-            val rpc = buildQuickNodeRpc()
+            val rpc = buildSolanaRpc()
             val amountStr = if (fraction >= 0.99) "100%" else "${(fraction * 100.0).toInt().coerceIn(5, 99)}%"
             val tradeId = repository.recordTradeExecution(
                 positionId = pos.id,
@@ -1014,7 +1002,7 @@ class AgentOrchestrator(
         quantTargetPct: Double?,
         feeBudgetSol: Double,
         tradeId: Long,
-        rpc: QuickNodeRpcClient?
+        rpc: SolanaRpcClient?
     ) {
         val pubAddr = walletStore.getPublicAddress()
         val settlement = pumpPortalTrade.getWalletSettlement(sig, pubAddr, pos.contractAddress, rpc)
@@ -1060,7 +1048,7 @@ class AgentOrchestrator(
         quantTargetPct: Double?,
         feeBudgetSol: Double,
         tradeId: Long,
-        rpc: QuickNodeRpcClient?
+        rpc: SolanaRpcClient?
     ): Boolean {
         val started = System.currentTimeMillis()
         while (System.currentTimeMillis() - started < SELL_RECONCILE_TIMEOUT_MS) {
