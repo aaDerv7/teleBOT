@@ -108,7 +108,11 @@ class AgentOrchestrator(
 
         analystWorkerJob = scope.launch {
             for (item in analystQueue) {
-                if (!isRunning) continue
+                if (!isRunning || !settingsStore.getConfig().analystAutoEnabled) {
+                    pendingPairs.remove(item.signal.contractAddress)
+                    queuedMints.remove(item.signal.contractAddress)
+                    continue
+                }
                 if (System.currentTimeMillis() - item.enqueuedAtMs > MAX_ANALYST_QUEUE_WAIT_MS) {
                     pendingPairs.remove(item.signal.contractAddress)
                     queuedMints.remove(item.signal.contractAddress)
