@@ -81,7 +81,6 @@ class AgentOrchestrator(
     private val analystQueue = Channel<AnalystQueueItem>(capacity = 8)
     private val liveEntryReservationLock = Any()
     private var reservedLiveEntrySol: Double = 0.0
-    private val latestMarketByMint = ConcurrentHashMap<String, GmgnMarketSnapshot>()
     private val latestRiskLiquidityByMint = ConcurrentHashMap<String, Double>()
 
     private var riskJob: Job? = null
@@ -350,7 +349,6 @@ class AgentOrchestrator(
                 return
             }
 
-            latestMarketByMint[mint] = market
             repository.recordMarketTick(mint, market.priceUsd, market.marketCapUsd, market.liquidityUsd)
             val reasons = mutableListOf<String>()
             if (market.liquidityUsd < MIN_POOL_LIQUIDITY_USD) {
