@@ -402,10 +402,16 @@ fun AnalystScreen(
                                 )
                                 gmgnDiagnostics.forEach { diagnostic ->
                                     Text(
-                                        text = diagnostic.removePrefix("GMGN_DIAG • "),
+                                        text = diagnostic.removePrefix("GMGN_DIAG • ").take(320),
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 9.sp,
-                                        color = if (diagnostic.contains("DATA OK")) TerminalPalette.ProfitGreen else TerminalPalette.WarnAmber
+                                        color = if (diagnostic.contains("DATA OK")) TerminalPalette.ProfitGreen else TerminalPalette.WarnAmber,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.clickable {
+                                            clipboard.setText(AnnotatedString(diagnostic))
+                                            onNotify("Copied full GMGN ${diagnostic.substringAfter("GMGN_DIAG • ").substringBefore(" • ")} response diagnostic")
+                                        }
                                     )
                                 }
                             }
