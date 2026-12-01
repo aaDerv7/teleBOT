@@ -73,6 +73,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.sol4k:sol4k:0.9.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation("io.coil-kt:coil-compose:2.7.0")
