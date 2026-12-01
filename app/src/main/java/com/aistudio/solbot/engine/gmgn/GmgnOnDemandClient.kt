@@ -215,6 +215,7 @@ class GmgnOnDemandClient(context: Context) {
                                     lower.contains("trader") || lower.contains("profit") -> "traders"
                                     lower.contains("kline") || lower.contains("candle") || lower.contains("ohlc") -> "kline"
                                     lower.contains("/tokens/") || lower.contains("token_info") || lower.contains("mutil_window") || lower.contains("token_stat") -> "info"
+                                    lower.startsWith("ws://") || lower.startsWith("wss://") -> "stream"
                                     else -> ""
                                 }
                                 if (key.isNotBlank()) {
