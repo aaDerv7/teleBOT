@@ -335,7 +335,7 @@ class AgentOrchestrator(
                 } else {
                     val http = if (status.httpStatus in 100..599) "HTTP ${status.httpStatus}" else "NO HTTP STATUS"
                     val resultState = if (status.ok && status.hasData) "DATA OK" else "NO VALID DATA"
-                    val preview = status.responsePreview.replace("\\s+".toRegex(), " ").take(280)
+                    val preview = status.responsePreview.replace("\\s+".toRegex(), " ").take(4000)
                     "GMGN_DIAG • ${status.label} • $http • $resultState • ${status.url} • ${preview.ifBlank { "empty response / fetch error not exposed" }}"
                 }
             }
