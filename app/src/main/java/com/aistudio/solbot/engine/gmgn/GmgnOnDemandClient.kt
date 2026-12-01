@@ -102,7 +102,7 @@ class GmgnOnDemandClient(context: Context) {
                       const v = item.value;
                       const valid = v.ok && hasData(v.data);
                       if (valid) combined[entry.key] = v.data;
-                      status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:v.status,ok:v.ok,hasData:valid,rawText:v.rawText};
+                      status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:v.status,ok:v.ok,hasData:valid,rawText:v.data ? JSON.stringify(v.data).slice(0,1000) : v.rawText};
                     } else {
                       status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:-1,ok:false,hasData:false,error:String(item.reason || 'fetch rejected')};
                     }
