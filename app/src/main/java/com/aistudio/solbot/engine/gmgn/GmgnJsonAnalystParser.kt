@@ -354,6 +354,7 @@ object GmgnJsonAnalystParser {
             ?: current.price
         val liquidity = optNum(obj, listOf("liquidity", "liq", "liquidity_usd", "pool_liquidity")).takeIf { it > 0.0 } ?: current.liquidity
         val totalSupply = optNum(obj, listOf("total_supply", "totalSupply", "supply")).takeIf { it > 0.0 } ?: current.totalSupply
+        val marketCapUsd = optNum(obj, listOf("market_cap", "market_cap_usd", "fdv", "fully_diluted_valuation")).takeIf { it > 0.0 } ?: current.marketCapUsd
         val volume24h = optNum(obj, listOf("volume_24h", "vol_24h", "volume", "volume_1h"))
             .takeIf { it > 0.0 }
             ?: nestedPriceObj?.let { optNum(it, listOf("volume_24h", "volume_1h", "volume")) }?.takeIf { it > 0.0 }
@@ -392,6 +393,7 @@ object GmgnJsonAnalystParser {
             price = price,
             liquidity = liquidity,
             totalSupply = totalSupply,
+            marketCapUsd = marketCapUsd,
             volume24h = volume24h,
             buysCount = buys,
             sellsCount = sells,
