@@ -45,7 +45,8 @@ data class Candle(
     val high: Double,
     val low: Double,
     val close: Double,
-    val volume: Double
+    val volume: Double,
+    val isInProgress: Boolean = false
 )
 
 data class MarketKline(
