@@ -1,5 +1,10 @@
 package com.example.engine
 
+import android.content.Context
+import android.view.ViewGroup
+import com.example.GmgnSnapshotAnalyzer
+import com.example.TokenAnalysisResult
+
 import com.example.data.local.PositionEntity
 import com.example.data.local.TradeExecutionEntity
 import com.example.data.local.TradeLifecycleSnapshotEntity
@@ -32,23 +37,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
-
-private data class PendingQuickNodeCandidate(
-  val candidate: NewPairSignal,
-  var securityAudit: Deferred<AnalystSecurityData?>,
-  val firstSeenAtMs: Long,
-  var reuseVerificationSnapshot: Boolean = false,
-  var verificationSnapshotCheckedAtMs: Long? = null,
-  var retryCount: Int = 0,
-  var nextRetryAtMs: Long = System.currentTimeMillis()
-)
 
 private data class JupiterRiskMarketData(
   val symbol: String,
@@ -63,12 +55,6 @@ private data class ReentryRiskWatch(
   val pool: String,
   val queuedAtMillis: Long,
   val deferred: CompletableDeferred<JupiterRiskMarketData?>
-)
-
-private data class VerificationSnapshot(
-  val securityAudit: AnalystSecurityData,
-  val pool: String,
-  val checkedAtMs: Long
 )
 
 data class OrchestratorStatus(
@@ -94,34 +80,21 @@ class AgentOrchestrator(
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 1_050L
-    private const val PENDING_MARKET_TTL_MS = 15_000L
-    private const val MAX_PENDING_MARKET_CANDIDATES = 300
-    private const val QUICKNODE_RETRY_INTERVAL_MS = 2_000L
-    private const val VERIFICATION_SNAPSHOT_TTL_MS = 5 * 60_000L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  // Bound concurrent per-mint QuickNode pipelines; dispatcher submits fresh migrations first.
-  private val analystWorkerPermits = Semaphore(4)
+  // GMGN WebView snapshots run one at a time; the intake queue is deliberately bounded.
+  @Volatile private var gmgnSnapshotAnalyzer: GmgnSnapshotAnalyzer? = null
 
   private val _status = MutableStateFlow(OrchestratorStatus())
   val status: StateFlow<OrchestratorStatus> = _status.asStateFlow()
 
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
-  private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 256)
-  // Pending QuickNode pool validation queue is lower priority than every newly migrated pair.
-  private val pendingQuickNodeCandidates = LinkedHashMap<String, PendingQuickNodeCandidate>()
-  private val quickNodeRpc = QuickNodeRpcClient(
-    endpointProvider = { walletStore.quickNodeEndpoint() },
-    tokenProvider = { walletStore.quickNodeToken() }
-  )
-  private val quickNodeMarket = QuickNodeMarketEngine(quickNodeRpc)
-  private val quickNodeSecurity = QuickNodeSecurityEngine(quickNodeRpc)
+  private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 8)
   private val jupiterRisk = JupiterRiskClient { walletStore.jupiterApiKey() }
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
-  private val verificationSnapshots = ConcurrentHashMap<String, VerificationSnapshot>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
   private val reentryRiskWatchlist = ConcurrentHashMap<String, ReentryRiskWatch>()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
@@ -199,39 +172,12 @@ class AgentOrchestrator(
     }
     pumpPortal.start()
 
-    // One scheduler owns token-discovery QuickNode RPC calls. New migrations always win;
+    // A single worker processes on-demand GMGN snapshots from the bounded migration queue.
     // pending tokens consume otherwise-idle request slots without retry bursts.
     val analystDispatcherJob = scope.launch {
       while (isActive) {
-        val newCandidate = analystIntakeQueue.tryReceive().getOrNull()
-        if (newCandidate != null) {
-          // One dispatcher owns the entire Analyst candidate pool. New migrations
-          // are serviced first; pending-index retries use only otherwise available turns.
-          scope.launch { analystWorkerPermits.withPermit { beginQuickNodeCandidate(newCandidate, _currentConfig.value) } }
-          continue
-        }
-
-        val nextPending = synchronized(pendingQuickNodeCandidates) {
-          pendingQuickNodeCandidates.values.minByOrNull { it.nextRetryAtMs }
-        }
-        val now = System.currentTimeMillis()
-        if (nextPending != null && nextPending.nextRetryAtMs <= now) {
-          synchronized(pendingQuickNodeCandidates) {
-            pendingQuickNodeCandidates.remove(nextPending.candidate.contractAddress)
-          }
-          scope.launch { analystWorkerPermits.withPermit { retryPendingQuickNodeCandidate(nextPending, _currentConfig.value) } }
-          continue
-        }
-
-        val waitMs = nextPending?.let { (it.nextRetryAtMs - now).coerceAtLeast(1L) }
-        if (waitMs == null) {
-          val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-          scope.launch { analystWorkerPermits.withPermit { beginQuickNodeCandidate(candidate, _currentConfig.value) } }
-        } else {
-          // Re-check the priority queue frequently while waiting so a fresh migration
-          // is never held behind a sleeping pending-token timer.
-          delay(waitMs.coerceAtMost(100L))
-        }
+        val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
+        beginGmgnCandidate(candidate, _currentConfig.value)
       }
     }
 
@@ -361,248 +307,164 @@ class AgentOrchestrator(
   }
 
 
-  private suspend fun beginQuickNodeCandidate(candidate: NewPairSignal, config: AgentConfig) {
-    val isReentry = reentryCandidateMints.remove(candidate.contractAddress)
-    val alreadyPending = synchronized(pendingQuickNodeCandidates) {
-      pendingQuickNodeCandidates.containsKey(candidate.contractAddress)
-    }
-    if (alreadyPending) return
+  fun attachGmgnSnapshotHost(context: Context, hostContainer: ViewGroup) {
+    gmgnSnapshotAnalyzer = GmgnSnapshotAnalyzer(context, hostContainer)
+  }
 
-    val cachedVerification = if (isReentry) {
-      verificationSnapshots[candidate.contractAddress]?.takeIf { snapshot ->
-        val ageMs = System.currentTimeMillis() - snapshot.checkedAtMs
-        ageMs in 0..VERIFICATION_SNAPSHOT_TTL_MS &&
-          snapshot.pool.equals(candidate.pool, ignoreCase = true)
-      }
+  private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
+    reentryCandidateMints.remove(candidate.contractAddress)
+    if (System.currentTimeMillis() - candidate.firstSeenAtMs > 15_000L) {
+      recordGmgnSkipped(candidate, "Candidate expired in queue before GMGN snapshot started")
+      return
+    }
+    val analyzer = gmgnSnapshotAnalyzer
+    if (analyzer == null) {
+      recordGmgnSkipped(candidate, "GMGN WebView host is not attached; snapshot was not started")
+      return
+    }
+
+    repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+      "GMGN ON-DEMAND START • ${candidate.symbol} • temporary token-page snapshot", candidate.contractAddress)
+
+    var lastProgress = -1
+    val initial = TokenAnalysisResult(
+      contractAddress = candidate.contractAddress,
+      migrationSignature = candidate.migrationSignature.orEmpty()
+    )
+    val outcome = try {
+      analyzer.analyzeMintSnapshot(
+        mint = candidate.contractAddress,
+        initialResult = initial,
+        onProgress = { progress ->
+          if (progress.completedModules != lastProgress) {
+            lastProgress = progress.completedModules
+            scope.launch {
+              repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+                "GMGN SNAPSHOT • ${progress.completedModules}/${progress.totalModules} modules • ${progress.elapsedMs}ms",
+                candidate.contractAddress)
+            }
+          }
+        },
+        onEndpointCaptured = { endpoint ->
+          scope.launch {
+            repository.addLog(
+              AgentType.ANALYST,
+              if (endpoint.sourceType == "SYS") LogLevel.WARN else LogLevel.INFO,
+              "GMGN CAPTURE • ${endpoint.summaryLabel} • ${endpoint.httpStatus?.let { "HTTP $it" } ?: endpoint.sourceType}",
+              candidate.contractAddress
+            )
+          }
+        }
+      )
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      recordGmgnSkipped(candidate, "GMGN snapshot failed • ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}")
+      return
+    }
+
+    val result = outcome.result
+    val endpointReady: (String) -> Boolean = { key ->
+      outcome.endpointStatuses.any { it.key.equals(key, ignoreCase = true) && it.ok && it.hasData }
+    }
+    val infoReady = endpointReady("info")
+    val securityReady = endpointReady("security")
+    val holdersReady = endpointReady("holders")
+    val snapshotComplete = outcome.completedModules >= GmgnSnapshotAnalyzer.TOTAL_MODULES &&
+      !outcome.isTimeout && !outcome.didError
+
+    val price = result.info.price.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    val supply = result.info.totalSupply.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    val marketCap = (price * supply).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    val liquidity = maxOf(
+      result.info.liquidity.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
+      result.pool.liquidityDepthUsd.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    )
+    val market = AnalystMarketData(
+      mint = candidate.contractAddress,
+      symbol = result.info.symbol.ifBlank { candidate.symbol },
+      tokenName = result.info.name.takeIf { it.isNotBlank() },
+      pool = result.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) } ?: candidate.pool,
+      priceUsd = price,
+      marketCapUsd = marketCap,
+      liquidityUsd = liquidity
+    )
+
+    val security = if (securityReady) {
+      val riskText = result.security.devRiskStatus.trim().ifBlank { "UNKNOWN" }
+      AnalystSecurityData(
+        name = result.info.name,
+        symbol = result.info.symbol.ifBlank { candidate.symbol },
+        riskLevel = riskText.lowercase().replaceFirstChar { it.uppercase() },
+        riskScore = result.security.rugRatio.takeIf { it.isFinite() },
+        mintDisabled = !result.security.isMintable,
+        freezeDisabled = !result.security.isFreezable,
+        top10HoldersPct = result.security.top10HolderPercent.takeIf { it.isFinite() },
+        devHoldingPct = result.info.devHoldingPercent.takeIf { infoReady && it.isFinite() },
+        insiderPct = if (holdersReady) result.holders.filter { it.isInsider }.sumOf { it.holdingPercent } else null,
+        risks = buildList {
+          if (result.security.isMintable) add("Mint authority active")
+          if (result.security.isFreezable) add("Freeze authority active")
+          if (result.security.rugRatio >= 50.0) add("GMGN rug ratio elevated")
+          if (riskText.equals("DANGER", true) || riskText.equals("HIGH", true)) add("GMGN security risk: $riskText")
+        },
+        source = "GMGN"
+      )
     } else null
 
-    val market = try {
-      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, candidate.poolAddressHint) { reason ->
-        scope.launch {
-          repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
-        }
-      }
-    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-      throw cancelled
-    } catch (error: Exception) {
-      repository.addLog(
-        AgentType.ANALYST, LogLevel.WARN,
-        "QUICKNODE MARKET RESOLVE FAILED • ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}",
-        candidate.contractAddress
-      )
-      null
+    val diagnostics = buildList {
+      if (!snapshotComplete) add("GMGN snapshot incomplete • ${outcome.completedModules}/${outcome.totalModules} modules • entry blocked")
+      outcome.endpointStatuses.filterNot { it.ok && it.hasData }.forEach { add(it.statusText) }
+      if (outcome.isTimeout) add("GMGN hard deadline reached at ${GmgnSnapshotAnalyzer.HARD_TIMEOUT_MS}ms")
+      if (outcome.didError) add("GMGN snapshot reported an error")
     }
 
-    if (market == null) {
-      val noAudit = scope.async<AnalystSecurityData?> { null }
-      if (System.currentTimeMillis() - candidate.firstSeenAtMs >= PENDING_MARKET_TTL_MS) {
-        skipUnresolvedQuickNodeCandidate(candidate, noAudit)
-      } else {
-        enqueuePendingQuickNode(PendingQuickNodeCandidate(
-          candidate = candidate,
-          securityAudit = noAudit,
-          firstSeenAtMs = candidate.firstSeenAtMs,
-          retryCount = 0,
-          nextRetryAtMs = System.currentTimeMillis() + QUICKNODE_RETRY_INTERVAL_MS
-        ))
-      }
-      return
-    }
-
-    val reuseVerification = cachedVerification != null
-    val securityDeferred = if (cachedVerification != null) {
-      scope.async { cachedVerification.securityAudit }
-    } else {
-      scope.async { quickNodeSecurity.auditWithRetry(candidate.contractAddress, market) }
-    }
-    repository.addLog(
-      AgentType.ANALYST,
-      LogLevel.INFO,
-      "QuickNode market verified • PumpSwap pool validated from migration transaction • security audit running",
-      candidate.contractAddress
-    )
-    evaluateAnalystCandidate(candidate, config, null, market, refreshVerificationSnapshot = false)
-    launchSecurityAuditCompletion(
+    evaluateAnalystCandidate(
       candidate = candidate,
       config = config,
-      rugDeferred = securityDeferred,
+      rug = security,
       market = market,
-      refreshVerificationSnapshot = !reuseVerification,
-      recordMarketTick = false
-    )
-  }
-
-  private suspend fun retryPendingQuickNodeCandidate(
-    pending: PendingQuickNodeCandidate,
-    config: AgentConfig
-  ) {
-    val candidate = pending.candidate
-    val ageMs = System.currentTimeMillis() - pending.firstSeenAtMs
-    if (ageMs >= PENDING_MARKET_TTL_MS) {
-      skipUnresolvedQuickNodeCandidate(candidate, pending.securityAudit)
-      return
-    }
-
-    val market = try {
-      quickNodeMarket.resolve(candidate.contractAddress, candidate.migrationSignature, candidate.poolAddressHint) { reason ->
-        scope.launch {
-          repository.addLog(AgentType.ANALYST, LogLevel.WARN, "QUICKNODE MARKET RESOLVE • $reason", candidate.contractAddress)
-        }
-      }
-    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-      throw cancelled
-    } catch (error: Exception) {
-      repository.addLog(
-        AgentType.ANALYST, LogLevel.WARN,
-        "QUICKNODE MARKET RESOLVE FAILED • ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}",
-        candidate.contractAddress
-      )
-      null
-    }
-    if (market == null) {
-      pending.retryCount += 1
-      pending.nextRetryAtMs = System.currentTimeMillis() + QUICKNODE_RETRY_INTERVAL_MS
-      enqueuePendingQuickNode(pending)
-      return
-    }
-
-    pending.securityAudit.cancel()
-    pending.securityAudit = scope.async {
-      quickNodeSecurity.auditWithRetry(candidate.contractAddress, market)
-    }
-    evaluateAnalystCandidate(candidate, config, null, market, refreshVerificationSnapshot = false)
-    launchSecurityAuditCompletion(
-      candidate = candidate,
-      config = config,
-      rugDeferred = pending.securityAudit,
-      market = market,
-      refreshVerificationSnapshot = true,
-      recordMarketTick = false
+      snapshotComplete = snapshotComplete,
+      snapshotDiagnostics = diagnostics
     )
     repository.addLog(
       AgentType.ANALYST,
-      LogLevel.PASS,
-      "QUICKNODE POOL RESOLVED • migration transaction validated • retry ${pending.retryCount + 1}",
+      if (snapshotComplete) LogLevel.INFO else LogLevel.WARN,
+      if (snapshotComplete) "GMGN SNAPSHOT COMPLETE • ${outcome.completedModules}/5 modules • ${outcome.elapsedMs}ms"
+      else "GMGN SNAPSHOT INCOMPLETE • ${outcome.completedModules}/5 modules • automatic entry blocked",
       candidate.contractAddress
     )
   }
 
-  private suspend fun skipUnresolvedQuickNodeCandidate(
-    candidate: NewPairSignal,
-    securityAudit: Deferred<AnalystSecurityData?>
-  ) {
-    val rug = withTimeoutOrNull(150L) { runCatching { securityAudit.await() }.getOrNull() }
-    if (rug == null) securityAudit.cancel()
+  private suspend fun recordGmgnSkipped(candidate: NewPairSignal, reason: String) {
     val skipped = AnalystAuditRecord(
       mint = candidate.contractAddress,
-      symbol = rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol,
+      symbol = candidate.symbol,
       pool = candidate.pool,
       decision = AnalystDecision.SKIPPED,
-      riskLevel = rug?.riskLevel ?: "Unavailable",
-      riskScore = rug?.riskScore,
-      top10HoldersPct = rug?.top10HoldersPct,
-      devHoldingPct = rug?.devHoldingPct,
-      insiderPct = rug?.insiderPct,
+      riskLevel = "Unavailable",
+      riskScore = null,
+      top10HoldersPct = null,
+      devHoldingPct = null,
+      insiderPct = null,
       liquidityUsd = null,
       marketCapUsd = null,
-      reasons = listOf("QuickNode PumpSwap pool could not be validated within 6.15 seconds"),
-      tokenName = rug?.name?.takeIf { it.isNotBlank() }
+      reasons = listOf(reason)
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
     }
-    repository.addLog(
-      AgentType.ANALYST,
-      LogLevel.WARN,
-      "SKIP ${candidate.symbol} • QuickNode migration pool was not verifiable within 6.15 seconds",
-      candidate.contractAddress
-    )
-  }
-
-  private suspend fun enqueuePendingQuickNode(pending: PendingQuickNodeCandidate) {
-    val mint = pending.candidate.contractAddress
-    synchronized(pendingQuickNodeCandidates) {
-      if (pendingQuickNodeCandidates.containsKey(mint)) return
-      if (pendingQuickNodeCandidates.size >= MAX_PENDING_MARKET_CANDIDATES) {
-        val oldest = pendingQuickNodeCandidates.values.minByOrNull { it.firstSeenAtMs }
-        if (oldest != null) {
-          pendingQuickNodeCandidates.remove(oldest.candidate.contractAddress)
-          oldest.securityAudit.cancel()
-          scope.launch {
-            repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-              "PENDING QUEUE FULL • dropped oldest QuickNode pool wait candidate", oldest.candidate.contractAddress)
-          }
-        }
-      }
-      pendingQuickNodeCandidates[mint] = pending
-    }
-    // Pending QuickNode pool discovery retries stay internal; keep Logs focused on actionable events.
-    synchronized(analystAuditsLock) {
-      val existing = _analystAudits.value.firstOrNull { it.mint == mint }
-      val waiting = AnalystAuditRecord(
-        mint = mint,
-        symbol = existing?.symbol ?: pending.candidate.symbol,
-        pool = pending.candidate.pool,
-        decision = AnalystDecision.PENDING,
-        riskLevel = "Waiting for QuickNode",
-        riskScore = existing?.riskScore,
-        top10HoldersPct = existing?.top10HoldersPct,
-        devHoldingPct = existing?.devHoldingPct,
-        insiderPct = existing?.insiderPct,
-        liquidityUsd = null,
-        marketCapUsd = null,
-        reasons = listOf("Waiting for validated PumpSwap pool • background retry"),
-        tokenName = existing?.tokenName,
-        imageUrl = existing?.imageUrl
-      )
-      _analystAudits.value = (listOf(waiting) + _analystAudits.value.filterNot { it.mint == mint }).take(50)
-    }
-  }
-
-  private fun launchSecurityAuditCompletion(
-    candidate: NewPairSignal,
-    config: AgentConfig,
-    rugDeferred: Deferred<AnalystSecurityData?>,
-    market: QuickNodeMarketData,
-    refreshVerificationSnapshot: Boolean,
-    recordMarketTick: Boolean
-  ) {
-    scope.launch {
-      val rug = try {
-        rugDeferred.await()
-      } catch (cancelled: kotlinx.coroutines.CancellationException) {
-        throw cancelled
-      } catch (_: Exception) {
-        null
-      }
-      evaluateAnalystCandidate(
-        candidate = candidate,
-        config = config,
-        rug = rug,
-        market = market,
-        refreshVerificationSnapshot = refreshVerificationSnapshot && rug != null,
-        recordMarketTick = recordMarketTick,
-        securityAuditTimedOut = rug == null
-      )
-      if (rug == null) {
-        repository.addLog(
-          AgentType.ANALYST,
-          LogLevel.WARN,
-          "QUICKNODE SECURITY TIMEOUT • ${candidate.symbol} • 15s per-coin limit; entry remains blocked",
-          candidate.contractAddress
-        )
-      }
-    }
+    repository.addLog(AgentType.ANALYST, LogLevel.WARN, "SKIP ${candidate.symbol} • $reason", candidate.contractAddress)
   }
 
   private suspend fun evaluateAnalystCandidate(
     candidate: NewPairSignal,
     config: AgentConfig,
     rug: AnalystSecurityData?,
-    market: QuickNodeMarketData,
-    refreshVerificationSnapshot: Boolean = true,
+    market: AnalystMarketData,
     recordMarketTick: Boolean = true,
-    securityAuditTimedOut: Boolean = false
+    snapshotComplete: Boolean = true,
+    snapshotDiagnostics: List<String> = emptyList()
   ) {
     if (recordMarketTick) {
       repository.recordMarketTick(com.example.data.local.MarketTickEntity(
@@ -627,14 +489,14 @@ class AgentOrchestrator(
     // First entry is intentionally not EV-gated. Quant/EV starts only after
     // a completed trade provides Ledger + lifecycle evidence for re-entry.
     val reasons = mutableListOf<String>()
-    val riskLevel = rug?.riskLevel ?: if (securityAuditTimedOut) "Unavailable" else "Checking"
+    val riskLevel = rug?.riskLevel ?: if (!snapshotComplete) "Incomplete" else "Checking"
     val symbol = market.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
     val liquidity = market.liquidityUsd
     val marketCap = market.marketCapUsd
-    if (rug == null) reasons += if (securityAuditTimedOut) {
-      "QuickNode security audit timed out after 15 seconds • entry blocked"
+    if (rug == null) reasons += if (!snapshotComplete) {
+      "GMGN snapshot incomplete • entry blocked"
     } else {
-      "QuickNode security audit pending • entry blocked"
+      "GMGN security data unavailable • entry blocked"
     }
 
     var decision = AnalystDecision.PENDING
@@ -657,10 +519,10 @@ class AgentOrchestrator(
       else if (rug.top10HoldersPct > config.maxTop10HoldersPct) reasons += "Top 10 holders ${formatPct(rug.top10HoldersPct)}% > ${formatPct(config.maxTop10HoldersPct)}%"
       if (rug.devHoldingPct == null) reasons += "Creator holding data unavailable"
       else if (rug.devHoldingPct > config.maxDevHoldingPct) reasons += "Dev holding ${formatPct(rug.devHoldingPct)}% > ${formatPct(config.maxDevHoldingPct)}%"
-      // Insider/bundler detection is explicitly outside this first QuickNode release.
-      if (rug.riskLevel.equals("Danger", true)) reasons += "QuickNode security level: Danger"
-      if (rug.riskLevel.equals("Warn", true)) reasons += "QuickNode security warning — manual review required"
-      if (rug.riskLevel.equals("Unknown", true) || rug.riskLevel.equals("Partial", true)) reasons += "${rug.source} security audit is partial • missing fields remain UNKNOWN"
+      // Insider concentration is used only when GMGN holder tags are available.
+      if (rug.riskLevel.equals("Danger", true)) reasons += "GMGN security level: Danger"
+      if (rug.riskLevel.equals("Warn", true)) reasons += "GMGN security warning — manual review required"
+      if (rug.riskLevel.equals("Unknown", true) || rug.riskLevel.equals("Partial", true)) reasons += "${rug.source} security snapshot is partial • missing fields remain UNKNOWN"
       if (config.targetPool != TargetPool.ALL) {
         val resolvedPool = market.pool
         val poolKnown = resolvedPool.isNotBlank() && !resolvedPool.equals("unknown", true)
@@ -684,18 +546,12 @@ class AgentOrchestrator(
       val hardFailure = reasons.any { it.contains("active", true) || it.contains(" > ") || it.contains("Danger", true) || it.startsWith("Target pool mismatch") }
       decision = when {
         hardFailure -> AnalystDecision.REJECTED
+        !snapshotComplete -> AnalystDecision.PENDING
         reasons.isEmpty() -> AnalystDecision.PASS
         else -> AnalystDecision.PENDING
       }
     }
-
-    if (refreshVerificationSnapshot && rug != null && decision != AnalystDecision.REJECTED) {
-      verificationSnapshots[candidate.contractAddress] = VerificationSnapshot(
-        securityAudit = rug,
-        pool = market.pool,
-        checkedAtMs = System.currentTimeMillis()
-      )
-    }
+    reasons += snapshotDiagnostics
 
     val audit = AnalystAuditRecord(
       mint = candidate.contractAddress, symbol = symbol, pool = market.pool,
@@ -739,7 +595,7 @@ class AgentOrchestrator(
         repository.addLog(
           AgentType.SNIPER,
           LogLevel.WARN,
-          "MANUAL REVIEW REQUIRED • ${audit.symbol} • QuickNode security warning; automatic entry blocked",
+          "MANUAL REVIEW REQUIRED • ${audit.symbol} • GMGN snapshot incomplete or security warning; automatic entry blocked",
           audit.mint
         )
       }

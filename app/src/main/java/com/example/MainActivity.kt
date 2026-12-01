@@ -1,6 +1,7 @@
 package com.example
 
 import android.os.Bundle
+import android.widget.FrameLayout
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.Dashboard
@@ -45,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -110,8 +113,6 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
   val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
   val configState by viewModel.configState.collectAsStateWithLifecycle()
   val jupiterApiKeySaved by viewModel.jupiterApiKeySaved.collectAsStateWithLifecycle()
-  val quickNodeEndpoint by viewModel.quickNodeEndpoint.collectAsStateWithLifecycle()
-  val quickNodeCredentialsSaved by viewModel.quickNodeCredentialsSaved.collectAsStateWithLifecycle()
   val walletState by viewModel.walletUiState.collectAsStateWithLifecycle()
   val liveActivePositions by viewModel.liveActivePositionsState.collectAsStateWithLifecycle()
   val logsState by viewModel.logsState.collectAsStateWithLifecycle()
@@ -239,6 +240,16 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
         .background(TerminalBackground)
         .padding(innerPadding)
     ) {
+      AndroidView(
+        factory = { context ->
+          FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+          }
+        },
+        modifier = Modifier.size(1.dp),
+        update = { host -> viewModel.attachGmgnSnapshotHost(host.context, host) }
+      )
       NavHost(
         navController = navController,
         startDestination = AppRoute.Dashboard
@@ -263,9 +274,6 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             onShowFeedback = showFeedback,
             jupiterApiKeySaved = jupiterApiKeySaved,
             onSaveJupiterApiKey = viewModel::saveJupiterApiKey,
-            quickNodeEndpoint = quickNodeEndpoint,
-            quickNodeCredentialsSaved = quickNodeCredentialsSaved,
-            onSaveQuickNodeCredentials = viewModel::saveQuickNodeCredentials,
           )
         }
         composable<AppRoute.Positions> {

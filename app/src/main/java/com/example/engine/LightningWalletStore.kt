@@ -15,7 +15,6 @@ class LightningWalletStore(context: Context) {
   companion object {
     private const val ALIAS = "telebot_lightning_api_key"
     private const val JUPITER_ALIAS = "telebot_jupiter_api_key"
-    private const val QUICKNODE_ALIAS = "telebot_quicknode_token"
     private const val WITHDRAWAL_ALIAS = "telebot_withdrawal_secret"
     private const val IV_SIZE = 12
   }
@@ -44,29 +43,6 @@ class LightningWalletStore(context: Context) {
   }
   fun hasJupiterApiKey(): Boolean = !prefs.getString("jupiter_api_key", null).isNullOrBlank()
 
-  @Synchronized fun saveQuickNodeCredentials(endpoint: String, token: String) {
-    require(endpoint.trim().startsWith("https://") && token.isNotBlank())
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, secretKey(QUICKNODE_ALIAS))
-    val encrypted = cipher.iv + cipher.doFinal(token.trim().toByteArray(Charsets.UTF_8))
-    prefs.edit()
-      .putString("quicknode_endpoint", endpoint.trim().trimEnd('/'))
-      .putString("quicknode_token", Base64.encodeToString(encrypted, Base64.NO_WRAP))
-      .apply()
-  }
-  fun quickNodeEndpoint(): String? = prefs.getString("quicknode_endpoint", null)
-  @Synchronized fun quickNodeToken(): String? {
-    val stored = prefs.getString("quicknode_token", null) ?: return null
-    return runCatching {
-      val bytes = Base64.decode(stored, Base64.NO_WRAP)
-      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-      cipher.init(Cipher.DECRYPT_MODE, secretKey(QUICKNODE_ALIAS), GCMParameterSpec(128, bytes.copyOfRange(0, IV_SIZE)))
-      String(cipher.doFinal(bytes.copyOfRange(IV_SIZE, bytes.size)), Charsets.UTF_8)
-    }.getOrNull()
-  }
-  fun hasQuickNodeCredentials(): Boolean =
-    !quickNodeEndpoint().isNullOrBlank() && !prefs.getString("quicknode_token", null).isNullOrBlank()
-
   @Synchronized fun saveWithdrawalPrivateKey(privateKey: String) {
     require(privateKey.isNotBlank())
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -91,6 +67,16 @@ class LightningWalletStore(context: Context) {
       KeyStore.getInstance("AndroidKeyStore").apply {
         load(null)
         deleteEntry("telebot_helius_api_key")
+      }
+    }
+  }
+
+  @Synchronized fun clearLegacyQuickNodeCredentials() {
+    prefs.edit().remove("quicknode_endpoint").remove("quicknode_token").apply()
+    runCatching {
+      KeyStore.getInstance("AndroidKeyStore").apply {
+        load(null)
+        deleteEntry("telebot_quicknode_token")
       }
     }
   }

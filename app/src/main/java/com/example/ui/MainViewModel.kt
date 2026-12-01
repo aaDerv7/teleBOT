@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.view.ViewGroup
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -102,10 +103,6 @@ class MainViewModel(
 
   private val _jupiterApiKeySaved = MutableStateFlow(lightningWalletStore.hasJupiterApiKey())
   val jupiterApiKeySaved: StateFlow<Boolean> = _jupiterApiKeySaved.asStateFlow()
-  private val _quickNodeEndpoint = MutableStateFlow(lightningWalletStore.quickNodeEndpoint().orEmpty())
-  val quickNodeEndpoint: StateFlow<String> = _quickNodeEndpoint.asStateFlow()
-  private val _quickNodeCredentialsSaved = MutableStateFlow(lightningWalletStore.hasQuickNodeCredentials())
-  val quickNodeCredentialsSaved: StateFlow<Boolean> = _quickNodeCredentialsSaved.asStateFlow()
 
   private val _walletUiState = MutableStateFlow(WalletUiState(
     publicAddress = lightningWalletStore.publicAddress().orEmpty(),
@@ -128,11 +125,8 @@ class MainViewModel(
     }
   }
 
-  fun saveQuickNodeCredentials(endpoint: String, token: String) {
-    runCatching { lightningWalletStore.saveQuickNodeCredentials(endpoint, token) }.onSuccess {
-      _quickNodeEndpoint.value = endpoint.trim().trimEnd('/')
-      _quickNodeCredentialsSaved.value = true
-    }
+  fun attachGmgnSnapshotHost(context: Context, hostContainer: ViewGroup) {
+    orchestrator.attachGmgnSnapshotHost(context, hostContainer)
   }
 
   fun saveLightningWallet(publicAddress: String, apiKey: String) {

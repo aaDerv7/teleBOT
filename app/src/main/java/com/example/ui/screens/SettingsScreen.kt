@@ -72,9 +72,6 @@ fun SettingsScreen(
   onShowFeedback: (String) -> Unit,
   jupiterApiKeySaved: Boolean,
   onSaveJupiterApiKey: (String) -> Unit,
-  quickNodeEndpoint: String,
-  quickNodeCredentialsSaved: Boolean,
-  onSaveQuickNodeCredentials: (String, String) -> Unit,
   modifier: Modifier = Modifier
 ) {
   // Local form states synchronized when DataStore updates
@@ -119,8 +116,6 @@ fun SettingsScreen(
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
   var jupiterApiKeyInput by remember { mutableStateOf("") }
-  var quickNodeEndpointInput by remember { mutableStateOf(quickNodeEndpoint) }
-  var quickNodeTokenInput by remember { mutableStateOf("") }
 
   LaunchedEffect(config) {
     fullAutoMode = config.fullAutoModeEnabled
@@ -502,56 +497,15 @@ fun SettingsScreen(
       }
 
       item {
-        AgentConfigSection(title = "QUICKNODE RPC • ANALYST", accentColor = AnalystTint) {
+        AgentConfigSection(title = "GMGN ANALYST • ON-DEMAND", accentColor = AnalystTint) {
           Text(
-            text = if (quickNodeCredentialsSaved) "QuickNode endpoint saved on device • API token encrypted with Android Keystore" else "QuickNode credentials required • Analyst entries remain blocked until configured",
-            color = if (quickNodeCredentialsSaved) ProfitGreen else TextSecondary,
+            text = "GMGN is started only after SCOUT receives a PumpPortal migration event. A temporary WebView captures token-page REST and WebSocket responses for token info, security, holders, traders and 1m candles.",
+            color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
-          OutlinedTextField(
-            value = quickNodeEndpointInput,
-            onValueChange = { quickNodeEndpointInput = it },
-            label = { Text("QuickNode Solana Mainnet HTTPS Endpoint") },
-            placeholder = { Text("https://your-endpoint.solana-mainnet.quiknode.pro") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
-            colors = terminalTextFieldColors(),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth()
-          )
-          OutlinedTextField(
-            value = quickNodeTokenInput,
-            onValueChange = { quickNodeTokenInput = it },
-            label = { Text("QuickNode x-token") },
-            placeholder = { Text("Paste QuickNode token") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
-            colors = terminalTextFieldColors(),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth()
-          )
-          Button(
-            onClick = {
-              val endpoint = quickNodeEndpointInput.trim()
-              val token = quickNodeTokenInput.trim()
-              if (endpoint.startsWith("https://") && token.isNotBlank()) {
-                onSaveQuickNodeCredentials(endpoint, token)
-                quickNodeTokenInput = ""
-                onShowFeedback("QuickNode credentials saved securely")
-              } else {
-                onShowFeedback("Enter a valid HTTPS endpoint and token")
-              }
-            },
-            enabled = quickNodeEndpointInput.startsWith("https://") && quickNodeTokenInput.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
-          ) { Text("Save QuickNode Credentials") }
           Text(
-            text = "Used only by ANALYST over HTTPS JSON-RPC. API token is encrypted with Android Keystore and sent in the x-token header; the endpoint URL is stored as a non-secret setting. Jupiter remains reserved for RISK.",
-            color = TextSecondary,
+            text = "One snapshot worker • bounded queue (8) • 10-second hard deadline • incomplete snapshots cannot trigger entry. No GMGN API key is required.",
+            color = ProfitGreen,
             style = MaterialTheme.typography.bodySmall
           )
         }

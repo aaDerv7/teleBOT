@@ -31,7 +31,7 @@ data class AnalystAuditRecord(
   val checkedAtMillis: Long = System.currentTimeMillis()
 )
 
-/** Legacy-compatible model name; provider is QuickNode only. */
+/** Normalized security fields mapped from the on-demand GMGN token snapshot. */
 data class AnalystSecurityData(
   val name: String,
   val symbol: String,
@@ -43,5 +43,18 @@ data class AnalystSecurityData(
   val devHoldingPct: Double?,
   val insiderPct: Double?,
   val risks: List<String>,
-  val source: String = "QuickNode"
+  val source: String = "GMGN"
+)
+
+
+/** Market fields required by the existing Analyst/QUANT pipeline. */
+data class AnalystMarketData(
+  val mint: String,
+  val symbol: String,
+  val tokenName: String?,
+  val imageUrl: String? = null,
+  val pool: String,
+  val priceUsd: Double,
+  val marketCapUsd: Double,
+  val liquidityUsd: Double
 )
