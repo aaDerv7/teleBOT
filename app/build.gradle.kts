@@ -14,7 +14,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.solbot.kxmpzq"
+    applicationId = "com.aistudio.solbot"
     minSdk = 26
     targetSdk = 36
     versionCode = 15
