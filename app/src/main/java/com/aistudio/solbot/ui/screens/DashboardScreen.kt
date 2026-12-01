@@ -46,7 +46,6 @@ import com.aistudio.solbot.ui.theme.TerminalPalette
 fun DashboardScreen(
     uiState: DashboardUiState,
     wsConnected: Boolean,
-    quickNodeConfigured: Boolean,
     onToggleMode: (Boolean) -> Unit,
     onToggleEngine: () -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
@@ -56,7 +55,7 @@ fun DashboardScreen(
     onNotify: (String) -> Unit
 ) {
     val cfg = uiState.config
-    val isProfit = uiState.totalPnlSol >= 0.0
+    val isProfit = uiState.totalPnlUsd >= 0.0
     val pnlColor = if (isProfit) TerminalPalette.ProfitGreen else TerminalPalette.DangerRed
     val clipboard = LocalClipboardManager.current
 
@@ -90,11 +89,7 @@ fun DashboardScreen(
                             activeColor = TerminalPalette.CyanAccent
                         )
                         ConnectionChip(label = "WSS", active = wsConnected)
-                        ConnectionChip(
-                            label = "QN",
-                            active = quickNodeConfigured,
-                            activeColor = TerminalPalette.LavenderAccent
-                        )
+                        ConnectionChip(label = "GMGN", active = true, activeColor = TerminalPalette.LavenderAccent)
                     }
                 }
                 ModeTogglePill(
@@ -262,7 +257,7 @@ fun DashboardScreen(
                     )
                     AgentRowCard(
                         name = "Analyst",
-                        subtitle = "QuickNode Pool + Vault + Token-2022 Audit (${uiState.orchestratorStatus.pendingAudits} pending)",
+                        subtitle = "GMGN on-demand snapshot (${uiState.orchestratorStatus.pendingAudits} pending)",
                         status = uiState.orchestratorStatus.analystStatus,
                         enabled = cfg.analystAutoEnabled,
                         onToggle = { enabled -> onUpdateConfig { it.copy(analystAutoEnabled = enabled) } }

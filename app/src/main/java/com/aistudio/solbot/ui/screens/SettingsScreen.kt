@@ -46,12 +46,9 @@ fun SettingsScreen(
     config: AgentConfig,
     credentials: SettingsCredentialsSnapshot,
     onUpdateConfig: ((AgentConfig) -> AgentConfig) -> Unit,
-    onSaveCredentials: (jupiterKey: String, quickNodeUrl: String, quickNodeToken: String) -> Unit,
-    onTestQuickNode: (url: String, token: String) -> Unit
+    onSaveCredentials: (jupiterKey: String) -> Unit
 ) {
     var jupKey by remember(credentials.jupiterApiKey) { mutableStateOf(credentials.jupiterApiKey) }
-    var qnUrl by remember(credentials.quickNodeRpcUrl) { mutableStateOf(credentials.quickNodeRpcUrl) }
-    var qnToken by remember(credentials.quickNodeAuthToken) { mutableStateOf(credentials.quickNodeAuthToken) }
 
     var minLiq by remember(config.minLiquidityUsd) { mutableStateOf(config.minLiquidityUsd.toInt().toString()) }
     var maxMcap by remember(config.maxMarketCapUsd) { mutableStateOf(config.maxMarketCapUsd.toInt().toString()) }
@@ -73,7 +70,7 @@ fun SettingsScreen(
         item {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "RPC & TRADING SETTINGS",
+                text = "ANALYST & TRADING SETTINGS",
                 fontFamily = FontFamily.Monospace,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
@@ -84,70 +81,52 @@ fun SettingsScreen(
         item {
             TerminalCard {
                 Text(
-                    text = "QUICKNODE SOLANA RPC & JUPITER MONITOR",
+                    text = "GMGN ANALYST • ON-DEMAND",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = TerminalPalette.CyanAccent
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = qnUrl,
-                    onValueChange = { qnUrl = it },
-                    label = { Text("QuickNode RPC HTTPS Endpoint") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "SCOUT triggers a temporary WebView snapshot per migrated mint. Info, security, holders, traders and 1m OHLCV are fetched in parallel. Hard timeout: 10 seconds; incomplete snapshots are blocked from entry.",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = TerminalPalette.TextSecondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "JUPITER API • RISK ONLY",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TerminalPalette.LavenderAccent
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = qnToken,
-                    onValueChange = { qnToken = it },
-                    label = { Text("QuickNode Auth Token (if separate)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = if (credentials.jupiterApiKey.isNotBlank()) "Jupiter API key saved • used only for open-position monitoring" else "No Jupiter API key saved • RISK market updates are paused until a key is saved",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = TerminalPalette.TextSecondary
                 )
-                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = jupKey,
                     onValueChange = { jupKey = it },
-                    label = { Text("Jupiter Ultra API Key (1.05s Risk Poll)") },
+                    label = { Text("Jupiter Server API Key") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (!credentials.quickNodeTestMessage.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = credentials.quickNodeTestMessage,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = if (credentials.quickNodeTestOk == true) TerminalPalette.ProfitGreen else TerminalPalette.DangerRed
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = { onSaveCredentials(jupKey) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TerminalPalette.ProfitGreen,
+                        contentColor = TerminalPalette.Background
                     )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { onSaveCredentials(jupKey, qnUrl, qnToken) },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TerminalPalette.ProfitGreen,
-                            contentColor = TerminalPalette.Background
-                        )
-                    ) {
-                        Text("SAVE KEYS", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedButton(
-                        onClick = { onTestQuickNode(qnUrl, qnToken) },
-                        enabled = !credentials.quickNodeTestBusy,
-                        border = BorderStroke(1.dp, TerminalPalette.BorderStrong)
-                    ) {
-                        Text(
-                            text = if (credentials.quickNodeTestBusy) "TESTING..." else "TEST QN",
-                            fontFamily = FontFamily.Monospace,
-                            color = TerminalPalette.CyanAccent
-                        )
-                    }
+                ) {
+                    Text("SAVE JUPITER KEY", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                 }
             }
         }

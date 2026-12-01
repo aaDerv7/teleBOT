@@ -106,7 +106,6 @@ class MainActivity : ComponentActivity() {
                             AppRoute.DASHBOARD -> DashboardScreen(
                                 uiState = dashboardUi,
                                 wsConnected = wsStatus.connected,
-                                quickNodeConfigured = credentials.quickNodeConfigured,
                                 onToggleMode = viewModel::toggleLiveMode,
                                 onToggleEngine = viewModel::toggleEngine,
                                 onSelectTimeframe = viewModel::selectTimeframe,
@@ -119,7 +118,6 @@ class MainActivity : ComponentActivity() {
                             AppRoute.ANALYST -> AnalystScreen(
                                 audits = audits,
                                 wsConnected = wsStatus.connected,
-                                quickNodeConfigured = credentials.quickNodeConfigured,
                                 solPriceUsd = config.solPriceUsd,
                                 onNotify = viewModel::notify
                             )
@@ -138,8 +136,8 @@ class MainActivity : ComponentActivity() {
                                 config = config,
                                 credentials = credentials,
                                 onUpdateConfig = viewModel::updateConfig,
-                                onSaveCredentials = viewModel::saveApiCredentials,
-                                onTestQuickNode = viewModel::testQuickNodeConnection
+                                onSaveCredentials = viewModel::saveApiCredentials
+
                             )
 
                             AppRoute.WALLET -> WalletScreen(

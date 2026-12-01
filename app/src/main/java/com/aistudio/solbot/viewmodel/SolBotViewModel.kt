@@ -7,7 +7,6 @@ import com.aistudio.solbot.data.SettingsStore
 import com.aistudio.solbot.data.TradingRepository
 import com.aistudio.solbot.data.WalletCredentialsStore
 import com.aistudio.solbot.engine.AgentOrchestrator
-import com.aistudio.solbot.engine.QuickNodeRpcClient
 import com.aistudio.solbot.engine.SolanaCrypto
 import com.aistudio.solbot.engine.SolanaWithdrawalClient
 import com.aistudio.solbot.model.AgentConfig
@@ -37,20 +36,14 @@ import kotlinx.coroutines.launch
 import kotlin.math.max
 
 data class SettingsCredentialsSnapshot(
-    val jupiterApiKey: String = "",
-    val quickNodeRpcUrl: String = "",
-    val quickNodeAuthToken: String = "",
-    val quickNodeConfigured: Boolean = false,
-    val quickNodeTestBusy: Boolean = false,
-    val quickNodeTestMessage: String? = null,
-    val quickNodeTestOk: Boolean? = null
+    val jupiterApiKey: String = ""
 )
 
 class SolBotViewModel(application: Application) : AndroidViewModel(application) {
     private val walletStore = WalletCredentialsStore(application)
     private val settingsStore = SettingsStore(application)
     private val repository = TradingRepository(application, settingsStore)
-    private val orchestrator = AgentOrchestrator(settingsStore, repository, walletStore)
+    private val orchestrator = AgentOrchestrator(settingsStore, repository, walletStore, application)
     private val withdrawalClient = SolanaWithdrawalClient()
 
     private val _selectedRoute = MutableStateFlow(AppRoute.DASHBOARD)
@@ -63,12 +56,7 @@ class SolBotViewModel(application: Application) : AndroidViewModel(application) 
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
     private val _credentialsState = MutableStateFlow(
-        SettingsCredentialsSnapshot(
-            jupiterApiKey = walletStore.getJupiterApiKey(),
-            quickNodeRpcUrl = walletStore.getQuickNodeRpcUrl(),
-            quickNodeAuthToken = walletStore.getQuickNodeAuthToken(),
-            quickNodeConfigured = walletStore.isQuickNodeConfigured()
-        )
+        SettingsCredentialsSnapshot(jupiterApiKey = walletStore.getJupiterApiKey())
     )
     val credentialsState: StateFlow<SettingsCredentialsSnapshot> = _credentialsState.asStateFlow()
 
@@ -204,35 +192,10 @@ class SolBotViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun saveApiCredentials(jupiterKey: String, quickNodeUrl: String, quickNodeToken: String) {
+    fun saveApiCredentials(jupiterKey: String) {
         walletStore.setJupiterApiKey(jupiterKey)
-        walletStore.setQuickNodeRpcUrl(quickNodeUrl)
-        walletStore.setQuickNodeAuthToken(quickNodeToken)
-        _credentialsState.value = SettingsCredentialsSnapshot(
-            jupiterApiKey = walletStore.getJupiterApiKey(),
-            quickNodeRpcUrl = walletStore.getQuickNodeRpcUrl(),
-            quickNodeAuthToken = walletStore.getQuickNodeAuthToken(),
-            quickNodeConfigured = walletStore.isQuickNodeConfigured()
-        )
-        _toastEvents.tryEmit("RPC & API credentials saved")
-    }
-
-    fun testQuickNodeConnection(urlOverride: String? = null, tokenOverride: String? = null) {
-        val url = (urlOverride ?: walletStore.getQuickNodeRpcUrl()).trim()
-        val token = (tokenOverride ?: walletStore.getQuickNodeAuthToken()).trim()
-        _credentialsState.value = _credentialsState.value.copy(
-            quickNodeTestBusy = true,
-            quickNodeTestMessage = null,
-            quickNodeTestOk = null
-        )
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = QuickNodeRpcClient(url, token).testConnection()
-            _credentialsState.value = _credentialsState.value.copy(
-                quickNodeTestBusy = false,
-                quickNodeTestOk = res.ok,
-                quickNodeTestMessage = if (res.ok) "QuickNode RPC connected" else (res.error ?: "Connection failed")
-            )
-        }
+        _credentialsState.value = SettingsCredentialsSnapshot(jupiterApiKey = walletStore.getJupiterApiKey())
+        _toastEvents.tryEmit("Jupiter Risk API key saved")
     }
 
     fun saveLiveWalletCredentials(publicAddress: String, pumpPortalApiKey: String) {

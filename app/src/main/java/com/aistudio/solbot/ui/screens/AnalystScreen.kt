@@ -49,7 +49,6 @@ import java.util.Locale
 fun AnalystScreen(
     audits: List<AnalystAuditRecord>,
     wsConnected: Boolean,
-    quickNodeConfigured: Boolean,
     solPriceUsd: Double,
     onNotify: (String) -> Unit
 ) {
@@ -78,14 +77,14 @@ fun AnalystScreen(
             ) {
                 Column {
                     Text(
-                        text = "NATIVE ANALYST",
+                        text = "GMGN ANALYST",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = TerminalPalette.TextPrimary
                     )
                     Text(
-                        text = "PumpSwap Anchor + Vault Discovery • TLV Guard",
+                        text = "GMGN on-demand snapshot • 5 endpoints • 10s deadline",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp,
                         color = TerminalPalette.TextMuted
@@ -93,11 +92,7 @@ fun AnalystScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ConnectionChip(label = "WSS", active = wsConnected)
-                    ConnectionChip(
-                        label = "QN RPC",
-                        active = quickNodeConfigured,
-                        activeColor = TerminalPalette.CyanAccent
-                    )
+                    ConnectionChip(label = "GMGN", active = true, activeColor = TerminalPalette.CyanAccent)
                 }
             }
 
@@ -239,11 +234,7 @@ fun AnalystScreen(
             item {
                 TerminalCard {
                     Text(
-                        text = if (!quickNodeConfigured) {
-                            "QuickNode RPC is not configured yet. Open Config tab to paste your Solana HTTPS endpoint."
-                        } else {
-                            "Listening on PumpPortal WSS for newly migrated PumpSwap pools..."
-                        },
+                        text = "Listening for PumpPortal migrations • GMGN starts only when SCOUT detects a mint",
                         color = TerminalPalette.TextSecondary,
                         fontSize = 13.sp
                     )
@@ -379,14 +370,50 @@ fun AnalystScreen(
                             }
                         }
 
-                        if (audit.reasons.isNotEmpty()) {
+                        val gmgnDiagnostics = audit.reasons.filter { it.startsWith("GMGN_DIAG •") }
+                        val analystReasons = audit.reasons.filterNot { it.startsWith("GMGN_DIAG •") }
+                        if (analystReasons.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            audit.reasons.forEach { reason ->
+                            analystReasons.forEach { reason ->
                                 Text(
                                     text = "• $reason",
                                     fontSize = 11.sp,
                                     color = if (audit.decision == AnalystDecision.PASS) TerminalPalette.ProfitGreen else TerminalPalette.TextSecondary
                                 )
+                            }
+                        }
+                        if (gmgnDiagnostics.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(TerminalPalette.Surface)
+                                    .border(1.dp, TerminalPalette.Border, RoundedCornerShape(8.dp))
+                                    .padding(9.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "GMGN ENDPOINT DIAGNOSTICS",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TerminalPalette.CyanAccent
+                                )
+                                gmgnDiagnostics.forEach { diagnostic ->
+                                    Text(
+                                        text = diagnostic.removePrefix("GMGN_DIAG • ").take(320),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.sp,
+                                        color = if (diagnostic.contains("DATA OK")) TerminalPalette.ProfitGreen else TerminalPalette.WarnAmber,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.clickable {
+                                            clipboard.setText(AnnotatedString(diagnostic))
+                                            onNotify("Copied full GMGN ${diagnostic.substringAfter("GMGN_DIAG • ").substringBefore(" • ")} response diagnostic")
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
