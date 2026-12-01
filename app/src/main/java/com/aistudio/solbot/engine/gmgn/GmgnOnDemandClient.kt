@@ -73,8 +73,9 @@ class GmgnOnDemandClient(context: Context) {
                 var raw = typeof body === 'string' ? body.trim() : '';
                 var code = Number(status || 0);
                 var low = full.toLowerCase();
+                var isWs = low.indexOf('ws://') === 0 || low.indexOf('wss://') === 0;
                 var api = /\/api\/|\/defi\/|\/vas\/|\/quotation\/|\/v1\/market\//.test(low);
-                if (!api && code < 400) return;
+                if (!api && !isWs && code < 400) return;
                 if (!raw && code < 400) return;
                 bridge({type:'capture',url:full,status:code,body:raw.slice(0,48000)});
               };
