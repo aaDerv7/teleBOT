@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -46,84 +47,98 @@ class GmgnOnDemandClient(context: Context) {
 
         private val SNAPSHOT_JS = """
             (function() {
-              if (window.__telebotGmgnSnapshotStarted) return;
-              window.__telebotGmgnSnapshotStarted = true;
-              const mint = new URL(window.location.href).pathname.split('/').filter(Boolean).pop();
-              const cleanMint = decodeURIComponent(mint || '');
-              const endpoints = [
-                {key:'info', url:'/defi/quotation/v1/tokens/sol/' + encodeURIComponent(cleanMint)},
-                {key:'security', url:'/defi/quotation/v1/tokens/security/sol/' + encodeURIComponent(cleanMint)},
-                {key:'holders', url:'/defi/quotation/v1/tokens/top_holders/sol/' + encodeURIComponent(cleanMint)},
-                {key:'traders', url:'/defi/quotation/v1/tokens/top_traders/sol/' + encodeURIComponent(cleanMint)},
-                {key:'kline', url:'/defi/quotation/v1/tokens/kline/sol/' + encodeURIComponent(cleanMint) + '?resolution=1m&limit=30'}
-              ];
-              const labels = {info:'TokenInfo',security:'Security',holders:'Holders',traders:'Traders',kline:'Kline'};
-              const combined = {ca:cleanMint,fetchedAt:Date.now(),info:null,security:null,holders:null,traders:null,kline:null,endpointStatuses:[]};
-              const hasData = function(p) {
-                if (!p || typeof p !== 'object') return false;
-                if (typeof p.code === 'number' && p.code !== 0 && !p.data) return false;
-                const d = Object.prototype.hasOwnProperty.call(p,'data') ? p.data : p;
-                if (d === null || d === undefined) return false;
-                if (Array.isArray(d)) return d.length > 0;
-                if (typeof d === 'object') return Object.keys(d).length > 0;
-                return Boolean(d);
-              };
-              const send = function(complete) {
+              if (window.__telebotGmgnInterceptorInstalled) return;
+              window.__telebotGmgnInterceptorInstalled = true;
+              var bridge = function(payload) {
                 try {
-                  window.AndroidBridge.postMessage(JSON.stringify({type:'snapshot',complete:complete,payload:combined}));
+                  if (window.AndroidBridge && window.AndroidBridge.postMessage) {
+                    window.AndroidBridge.postMessage(JSON.stringify(payload));
+                  }
                 } catch (_) {}
               };
-              const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
-              const run = async function() {
-                const deadline = Date.now() + 9000;
-                while (Date.now() < deadline) {
-                  const missing = endpoints.filter(e => {
-                    const status = combined.endpointStatuses.find(s => s.key === e.key);
-                    return !status || !status.hasData;
-                  });
-                  if (missing.length === 0) { send(true); return; }
-                  const settled = await Promise.allSettled(missing.map(async e => {
-                    const controller = new AbortController();
-                    const timer = setTimeout(() => controller.abort(), 1800);
-                    try {
-                      const response = await fetch(e.url,{method:'GET',credentials:'include',headers:{'Accept':'application/json'},signal:controller.signal});
-                      const raw = await response.text();
-                      let parsed = null;
-                      try { parsed = raw ? JSON.parse(raw) : null; } catch (_) {}
-                      return {entry:e,status:response.status,ok:response.ok,data:parsed,rawText:raw.slice(0,4000) + (raw.length > 4000 ? '…[TRUNCATED]' : '')};
-                    } finally {
-                      clearTimeout(timer);
-                    }
-                  }));
-                  settled.forEach((item,index) => {
-                    const entry = missing[index];
-                    let status;
-                    if (item.status === 'fulfilled') {
-                      const v = item.value;
-                      const valid = v.ok && hasData(v.data);
-                      if (valid) combined[entry.key] = v.data;
-                      status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:v.status,ok:v.ok,hasData:valid,rawText:v.rawText};
-                    } else {
-                      status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:-1,ok:false,hasData:false,error:String(item.reason || 'fetch rejected')};
-                    }
-                    const oldIndex = combined.endpointStatuses.findIndex(s => s.key === entry.key);
-                    if (oldIndex >= 0) combined.endpointStatuses[oldIndex] = status;
-                    else combined.endpointStatuses.push(status);
-                  });
-                  combined.fetchedAt = Date.now();
-                  const complete = endpoints.every(e => {
-                    const status = combined.endpointStatuses.find(s => s.key === e.key);
-                    return !!status && status.ok && status.hasData;
-                  });
-                  send(complete);
-                  if (complete) return;
-                  await sleep(350);
-                }
-                send(false);
+              var resolveUrl = function(raw) {
+                try { return new URL(String(raw || ''), window.location.href).href; }
+                catch (_) { return String(raw || ''); }
               };
-              run().catch(error => {
-                try { window.AndroidBridge.postMessage(JSON.stringify({type:'error',message:String(error)})); } catch (_) {}
-              });
+              var shouldCapture = function(url) {
+                var u = String(url || '').toLowerCase();
+                if (!u || u.indexOf('data:') === 0 || u.indexOf('blob:') === 0) return false;
+                if (/google-analytics|googletagmanager|sentry.io|cloudflareinsights/.test(u)) return false;
+                var p = u.split('?')[0];
+                return !/\.(js|css|png|jpe?g|webp|gif|svg|woff2?|ttf|ico|map)$/.test(p);
+              };
+              var forward = function(url, status, body) {
+                var full = String(url || '');
+                if (!shouldCapture(full)) return;
+                var raw = typeof body === 'string' ? body.trim() : '';
+                var code = Number(status || 0);
+                var low = full.toLowerCase();
+                var api = /\/api\/|\/defi\/|\/vas\/|\/quotation\/|\/v1\/market\//.test(low);
+                if (!api && code < 400) return;
+                if (!raw && code < 400) return;
+                bridge({type:'capture',url:full,status:code,body:raw.slice(0,48000)});
+              };
+              if (typeof window.fetch === 'function') {
+                var originalFetch = window.fetch.bind(window);
+                window.fetch = function(input, init) {
+                  var requestUrl = '';
+                  try { requestUrl = typeof input === 'string' ? input : (input && input.url ? input.url : String(input)); } catch (_) {}
+                  var fullUrl = resolveUrl(requestUrl);
+                  return originalFetch(input, init).then(function(response) {
+                    try {
+                      if (response && response.clone && shouldCapture(fullUrl)) {
+                        var status = response.status || 0;
+                        response.clone().text().then(function(body) { forward(fullUrl,status,body); })
+                          .catch(function() { forward(fullUrl,status,''); });
+                      }
+                    } catch (_) {}
+                    return response;
+                  });
+                };
+              }
+              if (typeof window.XMLHttpRequest === 'function') {
+                var originalOpen = XMLHttpRequest.prototype.open;
+                var originalSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(method,url) {
+                  this.__telebotUrl = resolveUrl(url);
+                  return originalOpen.apply(this,arguments);
+                };
+                XMLHttpRequest.prototype.send = function() {
+                  if (!this.__telebotHooked) {
+                    this.__telebotHooked = true;
+                    this.addEventListener('load',function() {
+                      try {
+                        var body = '';
+                        if (this.responseType === '' || this.responseType === 'text') body = this.responseText;
+                        else if (this.responseType === 'json' && this.response) body = JSON.stringify(this.response);
+                        forward(this.responseURL || this.__telebotUrl || '',this.status || 0,body);
+                      } catch (_) {}
+                    });
+                  }
+                  return originalSend.apply(this,arguments);
+                };
+              }
+              if (typeof window.WebSocket === 'function') {
+                var NativeWebSocket = window.WebSocket;
+                class TelebotWebSocket extends NativeWebSocket {
+                  constructor(url,protocols) {
+                    if (protocols !== undefined) super(url,protocols); else super(url);
+                    var wsUrl = String(url || '');
+                    this.addEventListener('message',function(event) {
+                      try {
+                        var data = event && event.data;
+                        if (typeof data === 'string') forward(wsUrl,101,data);
+                        else if (data instanceof ArrayBuffer && typeof TextDecoder !== 'undefined')
+                          forward(wsUrl,101,new TextDecoder('utf-8',{fatal:false}).decode(new Uint8Array(data)));
+                        else if (typeof Blob !== 'undefined' && data instanceof Blob && typeof TextDecoder !== 'undefined')
+                          data.arrayBuffer().then(function(buf) { forward(wsUrl,101,new TextDecoder('utf-8',{fatal:false}).decode(new Uint8Array(buf))); });
+                      } catch (_) {}
+                    });
+                  }
+                }
+                window.WebSocket = TelebotWebSocket;
+              }
+              bridge({type:'interceptor_ready',url:window.location.href});
             })();
         """.trimIndent()
     }
@@ -188,10 +203,62 @@ class GmgnOnDemandClient(context: Context) {
                         if (!isMainFrame || sourceOrigin.toString() != GMGN_ORIGIN) return@addWebMessageListener
                         val messageJson = runCatching { JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
                         when (messageJson.optString("type")) {
-                            "snapshot" -> {
-                                val payload = messageJson.optJSONObject("payload")?.toString() ?: return@addWebMessageListener
-                                latestJson.set(payload)
-                                if (messageJson.optBoolean("complete")) finish(payload, true)
+                            "capture" -> {
+                                val url = messageJson.optString("url", "")
+                                val status = messageJson.optInt("status", -1)
+                                val body = messageJson.optString("body", "")
+                                val lower = url.lowercase()
+                                val key = when {
+                                    lower.contains("security") || lower.contains("rug") -> "security"
+                                    lower.contains("holder") -> "holders"
+                                    lower.contains("trader") || lower.contains("profit") -> "traders"
+                                    lower.contains("kline") || lower.contains("candle") || lower.contains("ohlc") -> "kline"
+                                    lower.contains("/tokens/") || lower.contains("token_info") || lower.contains("mutil_window") || lower.contains("token_stat") -> "info"
+                                    else -> ""
+                                }
+                                if (key.isNotBlank()) {
+                                    val aggregate = runCatching { JSONObject(latestJson.get().orEmpty()) }.getOrElse {
+                                        JSONObject().put("ca", mint).put("endpointStatuses", JSONArray())
+                                    }
+                                    val parsed = runCatching {
+                                        when {
+                                            body.trim().startsWith("{") -> JSONObject(body)
+                                            body.trim().startsWith("[") -> JSONArray(body)
+                                            else -> null
+                                        }
+                                    }.getOrNull()
+                                    if (parsed != null) aggregate.put(key, parsed)
+                                    val statuses = aggregate.optJSONArray("endpointStatuses") ?: JSONArray()
+                                    val statusItem = JSONObject()
+                                        .put("key", key)
+                                        .put("label", key.replaceFirstChar { it.uppercase() })
+                                        .put("url", url)
+                                        .put("status", status)
+                                        .put("ok", status in 200..299)
+                                        .put("hasData", parsed != null && when (parsed) {
+                                            is JSONObject -> parsed.length() > 0
+                                            is JSONArray -> parsed.length() > 0
+                                            else -> false
+                                        })
+                                        .put("rawText", body.take(4000))
+                                    val rebuilt = JSONArray()
+                                    for (i in 0 until statuses.length()) {
+                                        val item = statuses.optJSONObject(i) ?: continue
+                                        if (item.optString("key") != key) rebuilt.put(item)
+                                    }
+                                    rebuilt.put(statusItem)
+                                    aggregate.put("endpointStatuses", rebuilt)
+                                    latestJson.set(aggregate.toString())
+                                    val required = listOf("info", "security", "holders", "traders", "kline")
+                                    val complete = required.all { requiredKey ->
+                                        (0 until rebuilt.length()).any { i ->
+                                            val item = rebuilt.optJSONObject(i)
+                                            item?.optString("key") == requiredKey &&
+                                                item.optBoolean("ok") && item.optBoolean("hasData")
+                                        }
+                                    }
+                                    if (complete) finish(aggregate.toString(), true)
+                                }
                             }
                             "error" -> finish(latestJson.get(), false)
                         }
@@ -205,7 +272,11 @@ class GmgnOnDemandClient(context: Context) {
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             val uri = runCatching { Uri.parse(url.orEmpty()) }.getOrNull()
-                            if (uri?.scheme != "https" || uri.host != "gmgn.ai") finish(latestJson.get(), false)
+                            if (uri?.scheme != "https" || uri.host != "gmgn.ai") {
+                                finish(latestJson.get(), false)
+                            } else {
+                                view?.evaluateJavascript(SNAPSHOT_JS, null)
+                            }
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
