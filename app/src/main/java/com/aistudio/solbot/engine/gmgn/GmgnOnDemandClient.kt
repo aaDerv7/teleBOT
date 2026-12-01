@@ -83,11 +83,17 @@ class GmgnOnDemandClient(context: Context) {
                   });
                   if (missing.length === 0) { send(true); return; }
                   const settled = await Promise.allSettled(missing.map(async e => {
-                    const response = await fetch(e.url,{method:'GET',credentials:'include',headers:{'Accept':'application/json'}});
-                    const raw = await response.text();
-                    let parsed = null;
-                    try { parsed = raw ? JSON.parse(raw) : null; } catch (_) {}
-                    return {entry:e,status:response.status,ok:response.ok,data:parsed,rawText:parsed ? null : raw.slice(0,1000)};
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), 1800);
+                    try {
+                      const response = await fetch(e.url,{method:'GET',credentials:'include',headers:{'Accept':'application/json'},signal:controller.signal});
+                      const raw = await response.text();
+                      let parsed = null;
+                      try { parsed = raw ? JSON.parse(raw) : null; } catch (_) {}
+                      return {entry:e,status:response.status,ok:response.ok,data:parsed,rawText:parsed ? null : raw.slice(0,1000)};
+                    } finally {
+                      clearTimeout(timer);
+                    }
                   }));
                   settled.forEach((item,index) => {
                     const entry = missing[index];
