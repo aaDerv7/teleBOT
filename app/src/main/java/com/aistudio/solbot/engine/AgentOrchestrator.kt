@@ -317,6 +317,9 @@ class AgentOrchestrator(
             if (market.marketCapUsd <= 0.0) incompleteReasons += "Market cap/supply unavailable"
             if (sec.riskScore == null) incompleteReasons += "GMGN rug risk score unavailable"
             if (sec.top10HoldersPct == null) incompleteReasons += "Top 10 holder concentration unavailable"
+            if (analysis.holders.isEmpty()) incompleteReasons += "Holder endpoint returned no parseable holders"
+            if (analysis.traders.isEmpty()) incompleteReasons += "Trader endpoint returned no parseable traders"
+            if (cfg.maxInsiderBundlePct > 0.0 && sec.insiderPct == null) incompleteReasons += "Insider holder classification unavailable"
             if (sec.mintDisabled == null) incompleteReasons += "Mint authority status unavailable"
             if (sec.freezeDisabled == null) incompleteReasons += "Freeze authority status unavailable"
             if (cfg.maxDevHoldingPct > 0.0 && sec.devHoldingPct == null) incompleteReasons += "Developer holding percentage unavailable"
@@ -404,7 +407,7 @@ class AgentOrchestrator(
                     top10HoldersPct = sec.top10HoldersPct, devHoldingPct = sec.devHoldingPct,
                     insiderPct = sec.insiderPct, liquidityUsd = market.liquidityUsd,
                     marketCapUsd = market.marketCapUsd,
-                    reasons = if (reasons.isEmpty()) listOf("GMGN security + market snapshot passed • " + market.candles.size + " 1m candles; latest marked in-progress") else reasons,
+                    reasons = if (reasons.isEmpty()) listOf("GMGN snapshot passed • holders " + analysis.holders.size + " • traders " + analysis.traders.size + " • " + market.candles.size + " 1m candles; latest marked in-progress") else reasons,
                     tokenName = market.tokenName, imageUrl = null, predictionId = predId,
                     isReentryQuant = existingForMint, momentumPct = features.momentumPct,
                     volatilityPct = features.volatilityPct, liquidityChangePct = features.liquidityChangePct,
