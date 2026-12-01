@@ -90,7 +90,7 @@ class GmgnOnDemandClient(context: Context) {
                       const raw = await response.text();
                       let parsed = null;
                       try { parsed = raw ? JSON.parse(raw) : null; } catch (_) {}
-                      return {entry:e,status:response.status,ok:response.ok,data:parsed,rawText:parsed ? null : raw.slice(0,1000)};
+                      return {entry:e,status:response.status,ok:response.ok,data:parsed,rawText:raw.slice(0,4000) + (raw.length > 4000 ? '…[TRUNCATED]' : '')};
                     } finally {
                       clearTimeout(timer);
                     }
@@ -102,7 +102,7 @@ class GmgnOnDemandClient(context: Context) {
                       const v = item.value;
                       const valid = v.ok && hasData(v.data);
                       if (valid) combined[entry.key] = v.data;
-                      status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:v.status,ok:v.ok,hasData:valid,rawText:v.data ? JSON.stringify(v.data).slice(0,1000) : v.rawText};
+                      status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:v.status,ok:v.ok,hasData:valid,rawText:v.rawText};
                     } else {
                       status = {key:entry.key,label:labels[entry.key],url:window.location.origin + entry.url,status:-1,ok:false,hasData:false,error:String(item.reason || 'fetch rejected')};
                     }
