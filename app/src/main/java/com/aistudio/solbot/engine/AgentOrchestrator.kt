@@ -70,6 +70,7 @@ class AgentOrchestrator(
     private val pumpPortalTrade = PumpPortalLightningClient()
     private val jupiterClient = JupiterRiskClient()
     private val gmgnClient = GmgnOnDemandClient(context)
+    private val solanaRpc = SolanaRpcClient()
 
     private val _status = MutableStateFlow(OrchestratorStatus())
     val status: StateFlow<OrchestratorStatus> = _status.asStateFlow()
@@ -96,7 +97,7 @@ class AgentOrchestrator(
     @Volatile
     private var isRunning = false
 
-    private fun buildSolanaRpc(): SolanaRpcClient = SolanaRpcClient()
+    private fun buildSolanaRpc(): SolanaRpcClient = solanaRpc
 
     fun start() {
         if (isRunning) return
