@@ -352,6 +352,9 @@ class AgentOrchestrator(
             if (market.liquidityUsd < MIN_POOL_LIQUIDITY_USD) {
                 reasons += "Anti-rug floor: pool liquidity $" + "%.0f".format(market.liquidityUsd) + " < $2,000"
             }
+            if (market.poolType.equals("PumpSwap", true) && market.quoteReserve < MIN_WSOL_POOL_RESERVE) {
+                reasons += "Anti-rug floor: WSOL pool reserve " + "%.2f".format(market.quoteReserve) + " < 5.0 SOL"
+            }
             if (market.liquidityUsd < cfg.minLiquidityUsd) {
                 reasons += "Liquidity $" + "%.0f".format(market.liquidityUsd) + " below minimum $" + "%.0f".format(cfg.minLiquidityUsd)
             }
