@@ -33,6 +33,25 @@ data class GmgnSnapshotResult(
     val missingEndpoints: List<String>
 )
 
+private fun hasMeaningfulJsonData(value: Any?): Boolean = when (value) {
+    is JSONObject -> {
+        val keys = value.keys()
+        var meaningful = false
+        while (keys.hasNext() && !meaningful) {
+            val key = keys.next()
+            if (key !in setOf("code", "msg", "message", "success", "request_id")) {
+                meaningful = hasMeaningfulJsonData(value.opt(key))
+            }
+        }
+        meaningful
+    }
+    is JSONArray -> value.length() > 0
+    is String -> value.isNotBlank()
+    is Number -> value.toDouble().isFinite()
+    is Boolean -> true
+    else -> false
+}
+
 /**
  * One-at-a-time, on-demand GMGN WebView worker.
  * Each mint gets a fresh WebView session; the view is destroyed after the snapshot
@@ -253,11 +272,7 @@ class GmgnOnDemandClient(context: Context) {
                                         .put("url", url)
                                         .put("status", status)
                                         .put("ok", status in 200..299)
-                                        .put("hasData", parsed != null && when (parsed) {
-                                            is JSONObject -> parsed.length() > 0
-                                            is JSONArray -> parsed.length() > 0
-                                            else -> false
-                                        })
+                                        .put("hasData", hasMeaningfulJsonData(parsed))
                                         .put("rawText", body.take(4000))
                                     val rebuilt = JSONArray()
                                     for (i in 0 until statuses.length()) {
