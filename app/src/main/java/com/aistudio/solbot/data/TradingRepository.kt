@@ -39,6 +39,11 @@ class WalletCredentialsStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("solbot_wallet_prefs", Context.MODE_PRIVATE)
 
+    init {
+        // Remove credentials left by the retired QuickNode integration.
+        prefs.edit().remove("quicknode_rpc_url").remove("quicknode_auth_token").apply()
+    }
+
     @Synchronized
     fun getPublicAddress(): String = prefs.getString("public_address", "").orEmpty()
 
@@ -47,12 +52,6 @@ class WalletCredentialsStore(context: Context) {
 
     @Synchronized
     fun getJupiterApiKey(): String = prefs.getString("jupiter_api_key", "").orEmpty()
-
-    @Synchronized
-    fun getQuickNodeRpcUrl(): String = prefs.getString("quicknode_rpc_url", "").orEmpty()
-
-    @Synchronized
-    fun getQuickNodeAuthToken(): String = prefs.getString("quicknode_auth_token", "").orEmpty()
 
     @Synchronized
     fun getWithdrawalPrivateKey(): String = prefs.getString("withdrawal_private_key", "").orEmpty()
@@ -70,12 +69,6 @@ class WalletCredentialsStore(context: Context) {
     fun setJupiterApiKey(value: String) = prefs.edit().putString("jupiter_api_key", value.trim()).apply()
 
     @Synchronized
-    fun setQuickNodeRpcUrl(value: String) = prefs.edit().putString("quicknode_rpc_url", value.trim()).apply()
-
-    @Synchronized
-    fun setQuickNodeAuthToken(value: String) = prefs.edit().putString("quicknode_auth_token", value.trim()).apply()
-
-    @Synchronized
     fun setWithdrawalPrivateKey(value: String) = prefs.edit().putString("withdrawal_private_key", value.trim()).apply()
 
     @Synchronized
@@ -83,11 +76,6 @@ class WalletCredentialsStore(context: Context) {
 
     @Synchronized
     fun isConfigured(): Boolean = getPublicAddress().isNotBlank() && getApiKey().isNotBlank()
-
-    @Synchronized
-    fun isQuickNodeConfigured(): Boolean =
-        getQuickNodeRpcUrl().trim().startsWith("https://") &&
-            (getQuickNodeAuthToken().isNotBlank() || getQuickNodeRpcUrl().trim().removePrefix("https://").contains("/"))
 
     @Synchronized
     fun clear() {
