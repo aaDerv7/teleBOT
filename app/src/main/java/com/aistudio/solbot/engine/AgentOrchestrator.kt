@@ -307,7 +307,7 @@ class AgentOrchestrator(
 
             val result = gmgnClient.analyze(mint)
             val analysis = result.analysis
-            val market = GmgnSnapshotMapper.map(analysis, mint, poolLabel)
+            val market = GmgnSnapshotMapper.map(analysis, mint, poolLabel, signal.poolAddressHint)
             val sec = market.security
             val incompleteReasons = mutableListOf<String>()
 
