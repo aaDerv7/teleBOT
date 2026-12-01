@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -38,6 +39,8 @@ data class ExecutionGateResult(
     val reason: String,
     val estimatedPriceImpactPct: Double = 0.0
 )
+
+private data class AnalystQueueItem(val signal: NewPairSignal, val poolLabel: String, val enqueuedAtMs: Long)
 
 private data class PendingPairEntry(
     val signal: NewPairSignal,
@@ -55,6 +58,7 @@ class AgentOrchestrator(
     companion object {
         const val RISK_POLL_INTERVAL_MS = 1_050L
         const val PENDING_MARKET_TTL_MS = 20_000L
+        const val MAX_ANALYST_QUEUE_WAIT_MS = 15_000L
         const val MIN_POOL_LIQUIDITY_USD = 2_000.0
         const val MIN_WSOL_POOL_RESERVE = 5.0
         const val CONFIRM_TIMEOUT_MS = 20_000L
@@ -72,12 +76,14 @@ class AgentOrchestrator(
 
     private val processedMints = ConcurrentHashMap<String, Long>()
     private val pendingPairs = ConcurrentHashMap<String, PendingPairEntry>()
+    private val queuedMints = ConcurrentHashMap.newKeySet<String>()
+    private val analystQueue = Channel<AnalystQueueItem>(capacity = 8)
     private val liveEntryReservationLock = Any()
     private var reservedLiveEntrySol: Double = 0.0
     private val latestMarketByMint = ConcurrentHashMap<String, GmgnMarketSnapshot>()
 
     private var riskJob: Job? = null
-    private var pendingRetryJob: Job? = null
+    private var analystWorkerJob: Job? = null
     private var balanceSyncJob: Job? = null
     private var statusJob: Job? = null
 
@@ -100,7 +106,19 @@ class AgentOrchestrator(
 
         wsClient.start()
 
-        pendingRetryJob = null
+        analystWorkerJob = scope.launch {
+            for (item in analystQueue) {
+                if (!isRunning) continue
+                if (System.currentTimeMillis() - item.enqueuedAtMs > MAX_ANALYST_QUEUE_WAIT_MS) {
+                    pendingPairs.remove(item.signal.contractAddress)
+                    queuedMints.remove(item.signal.contractAddress)
+                    processedMints[item.signal.contractAddress] = System.currentTimeMillis()
+                    repository.addLog("ANALYST", "WARN", "Queued mint expired before GMGN snapshot • entry blocked", item.signal.contractAddress)
+                    continue
+                }
+                evaluateSignalWithGmgn(item.signal, item.poolLabel, isRetry = false)
+            }
+        }
 
         riskJob = scope.launch {
             while (isActive && isRunning) {
@@ -133,11 +151,11 @@ class AgentOrchestrator(
         isRunning = false
         settingsStore.updateConfig { it.copy(engineEnabled = false) }
         wsClient.stop()
-        pendingRetryJob?.cancel()
+        analystWorkerJob?.cancel()
         riskJob?.cancel()
         balanceSyncJob?.cancel()
         statusJob?.cancel()
-        pendingRetryJob = null
+        analystWorkerJob = null
         riskJob = null
         balanceSyncJob = null
         statusJob = null
@@ -246,7 +264,15 @@ class AgentOrchestrator(
             return
         }
 
-        evaluateSignalWithGmgn(normalizedSignal, poolLabel, isRetry = false)
+        if (!queuedMints.add(normalizedSignal.contractAddress)) return
+        pendingPairs[normalizedSignal.contractAddress] = PendingPairEntry(normalizedSignal, poolLabel, now)
+        val queued = analystQueue.trySend(AnalystQueueItem(normalizedSignal, poolLabel, now))
+        if (queued.isFailure) {
+            queuedMints.remove(normalizedSignal.contractAddress)
+            pendingPairs.remove(normalizedSignal.contractAddress)
+            processedMints[normalizedSignal.contractAddress] = now
+            repository.addLog("ANALYST", "WARN", "GMGN worker queue full • mint skipped", normalizedSignal.contractAddress)
+        }
     }
 
     private suspend fun evaluateSignalWithGmgn(
@@ -370,7 +396,7 @@ class AgentOrchestrator(
                     top10HoldersPct = sec.top10HoldersPct, devHoldingPct = sec.devHoldingPct,
                     insiderPct = sec.insiderPct, liquidityUsd = market.liquidityUsd,
                     marketCapUsd = market.marketCapUsd,
-                    reasons = if (reasons.isEmpty()) listOf("GMGN security + market snapshot passed") else reasons,
+                    reasons = if (reasons.isEmpty()) listOf("GMGN security + market snapshot passed • " + market.candles.size + " 1m candles; latest marked in-progress") else reasons,
                     tokenName = market.tokenName, imageUrl = null, predictionId = predId,
                     isReentryQuant = existingForMint, momentumPct = features.momentumPct,
                     volatilityPct = features.volatilityPct, liquidityChangePct = features.liquidityChangePct,
@@ -400,6 +426,7 @@ class AgentOrchestrator(
             repository.addLog("ANALYST", "ERROR", "GMGN snapshot failed • " + error.javaClass.simpleName + ": " + (error.message ?: "unknown") + " • entry blocked", mint)
         } finally {
             pendingPairs.remove(mint)
+            queuedMints.remove(mint)
             updateStatusSnapshot()
         }
     }
