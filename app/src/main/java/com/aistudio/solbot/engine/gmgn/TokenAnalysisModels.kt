@@ -8,6 +8,7 @@ data class TokenInfo(
     val price: Double = 0.0,
     val liquidity: Double = 0.0,
     val totalSupply: Double = 0.0,
+    val marketCapUsd: Double = 0.0,
     val volume24h: Double = 0.0,
     val buysCount: Int = 0,
     val sellsCount: Int = 0,
