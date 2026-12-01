@@ -30,7 +30,9 @@ object GmgnSnapshotMapper {
         val pool = analysis.pool
         val sec = analysis.security
         val liquidity = max(info.liquidity, pool.liquidityDepthUsd).coerceAtLeast(0.0)
-        val marketCap = (info.price * info.totalSupply).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val marketCap = info.marketCapUsd.takeIf { it.isFinite() && it > 0.0 }
+            ?: (info.price * info.totalSupply).takeIf { it.isFinite() && it > 0.0 }
+            ?: 0.0
         val mintDisabled = if (sec.mintAuthorityKnown) !sec.isMintable else null
         val freezeDisabled = if (sec.freezeAuthorityKnown) !sec.isFreezable else null
         val insiderPct = analysis.holders.filter { it.isInsider }.sumOf { it.holdingPercent }.takeIf { analysis.holders.isNotEmpty() }
@@ -82,7 +84,7 @@ object GmgnSnapshotMapper {
             candles = analysis.kline.candles,
             security = security,
             securityFieldsComplete = sec.rugRatioKnown && sec.top10HolderDataKnown &&
-                (!sec.mintAuthorityKnown.not()) && (!sec.freezeAuthorityKnown.not())
+                sec.mintAuthorityKnown && sec.freezeAuthorityKnown
         )
     }
 
