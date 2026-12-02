@@ -33,8 +33,8 @@ data class GmgnMappedEvaluation(
 )
 
 /**
- * Pure mapper converting a 5-module GMGN [SnapshotOutcome] (Token Info, Pool,
- * Security/Rug Ratio, 1m Kline, Holders Tag Sniper/Bundler/Insider, & Top Traders PnL)
+ * Pure mapper converting a 3-module GMGN [SnapshotOutcome] (Token Info/Pool,
+ * Security, and 1m Kline)
  * into a unified [GmgnMappedEvaluation] with BUY/SKIP decision, risk score, and EV score
  * consumed by Risk Engine and Sniper.
  */
@@ -49,7 +49,6 @@ object GmgnSignalMapper {
     persistedTicks: List<MarketTick> = emptyList(),
     securityJson: String = "",
     infoJson: String = "",
-    holdersJson: String = ""
   ): GmgnMappedEvaluation {
     val result = outcome.result
     val endpointReady: (String) -> Boolean = { key ->
@@ -61,16 +60,13 @@ object GmgnSignalMapper {
       result.security.rugRatio > 0.0 ||
       result.security.devRiskStatus != "UNKNOWN" ||
       result.security.isLpBurned
-    val holdersReady = endpointReady("holders") || result.holders.isNotEmpty()
-    val tradersReady = endpointReady("traders") || result.traders.isNotEmpty()
     val klineReady = endpointReady("kline") || result.kline.candles.isNotEmpty()
 
-    val snapshotComplete = outcome.completedModules >= outcome.totalModules &&
+    val snapshotComplete = outcome.totalModules == 3 && outcome.completedModules >= outcome.totalModules &&
       !outcome.isTimeout && !outcome.didError
 
     val secJsonLower = securityJson.lowercase(Locale.US)
     val infoJsonLower = infoJson.lowercase(Locale.US)
-    val holdersJsonLower = holdersJson.lowercase(Locale.US)
     fun hasAnyKey(json: String, keys: List<String>): Boolean =
       keys.any { key -> json.contains("\"" + key + "\"") }
 
@@ -100,13 +96,6 @@ object GmgnSignalMapper {
       volume24hUsd = result.info.volume24h
     )
 
-    val insiderPct = if (holdersReady) {
-      result.holders.filter { it.isInsider }.sumOf { it.holdingPercent }.coerceIn(0.0, 100.0)
-    } else null
-    val bundlerPct = if (holdersReady) {
-      result.holders.filter { it.isBundler }.sumOf { it.holdingPercent }.coerceIn(0.0, 100.0)
-    } else null
-
     val security = if (securityReady) {
       val riskText = result.security.devRiskStatus.trim().ifBlank { "UNKNOWN" }
       val normalizedRisk = when {
@@ -114,7 +103,7 @@ object GmgnSignalMapper {
         riskText.contains("WARN", true) || riskText.contains("MEDIUM", true) -> "Warn"
         riskText.contains("SAFE", true) || riskText.contains("LOW", true) -> "Safe"
         result.security.rugRatio >= 50.0 || result.security.isMintable || result.security.isFreezable -> "Danger"
-        result.security.top10HolderPercent >= 35.0 || result.bundlerCount >= 3 || result.sniperCount > config.maxSnipersCount -> "Warn"
+        result.security.top10HolderPercent >= 35.0 -> "Warn"
         result.security.isLpBurned || result.security.top10HolderPercent > 0.0 -> "Safe"
         else -> "Unknown"
       }
@@ -122,8 +111,8 @@ object GmgnSignalMapper {
         hasAnyKey(secJsonLower, listOf("is_mintable", "mint_authority", "renounced_mint"))
       val hasFreezeAuthority = secJsonLower.isBlank() ||
         hasAnyKey(secJsonLower, listOf("is_freezable", "renounced_freeze_account"))
-      val hasTop10Data = (secJsonLower.isBlank() && holdersJsonLower.isBlank() && result.security.top10HolderPercent > 0.0) ||
-        hasAnyKey(secJsonLower + holdersJsonLower, listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate"))
+      val hasTop10Data = result.security.top10HolderPercent > 0.0 ||
+        hasAnyKey(secJsonLower, listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate"))
       val hasDevHoldingData = (infoJsonLower.isBlank() && result.info.devAddress.isNotBlank()) ||
         hasAnyKey(infoJsonLower, listOf("dev_holding_percent", "dev_hold_ratio", "creator_balance_rate", "dev_team_hold_rate", "dev_percent", "creator_token_balance_ratio"))
 
@@ -136,23 +125,15 @@ object GmgnSignalMapper {
         freezeDisabled = if (hasFreezeAuthority) !result.security.isFreezable else null,
         top10HoldersPct = result.security.top10HolderPercent.takeIf { hasTop10Data && it.isFinite() },
         devHoldingPct = result.info.devHoldingPercent.takeIf { hasDevHoldingData && infoReady && it.isFinite() },
-        insiderPct = insiderPct,
+        insiderPct = null,
         risks = buildList {
           if (result.security.isMintable) add("Mint authority active")
           if (result.security.isFreezable) add("Freeze authority active")
           if (result.security.rugRatio >= 50.0) add("GMGN rug ratio elevated (${String.format(Locale.US, "%.0f", result.security.rugRatio)}%)")
-          if (result.sniperCount > config.maxSnipersCount) add("Sniper wallets ${result.sniperCount} > ${config.maxSnipersCount}")
-          if (result.bundlerCount >= 3) add("Bundler wallets detected (${result.bundlerCount})")
-          if (result.insiderCount > 0) add("Insider wallets detected (${result.insiderCount})")
           if (normalizedRisk == "Danger") add("GMGN security risk: $riskText")
         },
         source = "GMGN",
         isLpBurned = result.security.isLpBurned,
-        sniperCount = result.sniperCount,
-        bundlerCount = result.bundlerCount,
-        insiderCount = result.insiderCount,
-        smartMoneyHolderCount = result.smartMoneyHolderCount,
-        bundlerPct = bundlerPct,
         rugRatioPct = result.security.rugRatio.takeIf { it.isFinite() }
       )
     } else null
@@ -193,35 +174,18 @@ object GmgnSignalMapper {
       )
     }
 
-    // Top Traders PnL aggregation
-    val topTradersCount = result.traders.size
-    val topTradersNetPnlUsd = if (tradersReady) {
-      result.traders.sumOf { it.realizedPnl + it.unrealizedPnl }
-    } else null
-    val profitableTradersCount = if (tradersReady) {
-      result.traders.count { (it.realizedPnl + it.unrealizedPnl) > 0.0 }
-    } else 0
-    val smartMoneyTradersCount = if (tradersReady) {
-      result.traders.count { it.isSmartMoney }
-    } else 0
-
     // Composite Risk Score (0 = safest, 100 = extreme rug/concentration risk)
     val compositeRiskScore = computeCompositeRiskScore(
       result = result,
       security = security,
-      insiderPct = insiderPct ?: 0.0,
-      bundlerPct = bundlerPct ?: 0.0,
       liquidityUsd = liquidity
     )
 
-    // Quantitative EV estimate combining 1m Kline momentum, order flow, Top Traders PnL, Signals & Risk drag
+    // Quantitative EV estimate combining 1m Kline momentum, order flow, Signals & Risk drag
     val expectedEvPct = computeExpectedEvPct(
       result = result,
       klineMomentumPct = klineMomentumPct ?: features.momentumPct,
       klineVolatilityPct = klineVolatilityPct ?: features.volatilityPct,
-      topTradersNetPnlUsd = topTradersNetPnlUsd ?: 0.0,
-      profitableTradersCount = profitableTradersCount,
-      topTradersCount = topTradersCount,
       compositeRiskScore = compositeRiskScore,
       snapshotComplete = snapshotComplete
     )
@@ -256,18 +220,6 @@ object GmgnSignalMapper {
       } else if (security.devHoldingPct > config.maxDevHoldingPct) {
         reasons += "Dev holding ${formatPct(security.devHoldingPct)}% > ${formatPct(config.maxDevHoldingPct)}%"
       }
-      if (holdersReady) {
-        if (result.sniperCount > config.maxSnipersCount) {
-          reasons += "Snipers ${result.sniperCount} > max ${config.maxSnipersCount}"
-        }
-        val combinedInsiderBundlePct = (insiderPct ?: 0.0) + (bundlerPct ?: 0.0)
-        if (combinedInsiderBundlePct > config.maxInsiderBundlePct) {
-          reasons += "Insider+Bundler ${formatPct(combinedInsiderBundlePct)}% > ${formatPct(config.maxInsiderBundlePct)}%"
-        }
-        if (result.bundlerCount >= 5) {
-          reasons += "High bundler count (${result.bundlerCount})"
-        }
-      }
       if (security.riskLevel.equals("Danger", true) || (security.riskScore ?: 0.0) >= 50.0) {
         reasons += "GMGN security level: Danger (risk ${String.format(Locale.US, "%.0f", compositeRiskScore)})"
       }
@@ -276,19 +228,6 @@ object GmgnSignalMapper {
       }
       if (security.riskLevel.equals("Unknown", true) || security.riskLevel.equals("Partial", true)) {
         reasons += "${security.source} security snapshot is partial • missing fields remain UNKNOWN"
-      }
-      if (config.targetPool != TargetPool.ALL) {
-        val poolKnown = resolvedPool.isNotBlank() && !resolvedPool.equals("unknown", true)
-        if (!poolKnown) {
-          reasons += "Target pool unresolved; waiting for DEX metadata"
-        } else {
-          val matchesTarget = when (config.targetPool) {
-            TargetPool.ALL -> true
-            TargetPool.RAYDIUM -> resolvedPool.equals("Raydium", true)
-            TargetPool.PUMPSWAP -> resolvedPool.equals("PumpSwap", true)
-          }
-          if (!matchesTarget) reasons += "Target pool mismatch: $resolvedPool != ${config.targetPool.label}"
-        }
       }
       if (liquidity <= 0.0) reasons += "Liquidity data unavailable"
       if (marketCap <= 0.0) reasons += "Market cap / FDV unavailable"
@@ -301,8 +240,7 @@ object GmgnSignalMapper {
       it.contains("active", true) ||
         it.contains(" > ") ||
         it.contains("Danger", true) ||
-        it.contains("High bundler", true) ||
-        it.startsWith("Target pool mismatch")
+        it.contains("High bundler", true)
     }
 
     val decision = when {
@@ -340,10 +278,10 @@ object GmgnSignalMapper {
       klineCandleCount = klineCandles.size,
       klineMomentumPct = klineMomentumPct,
       klineVolatilityPct = klineVolatilityPct,
-      topTradersCount = topTradersCount,
-      topTradersNetPnlUsd = topTradersNetPnlUsd,
-      profitableTradersCount = profitableTradersCount,
-      smartMoneyTradersCount = smartMoneyTradersCount,
+      topTradersCount = 0,
+      topTradersNetPnlUsd = null,
+      profitableTradersCount = 0,
+      smartMoneyTradersCount = 0,
       gmgnSignalCount = result.signals.size
     )
   }
@@ -351,8 +289,6 @@ object GmgnSignalMapper {
   private fun computeCompositeRiskScore(
     result: TokenAnalysisResult,
     security: AnalystSecurityData?,
-    insiderPct: Double,
-    bundlerPct: Double,
     liquidityUsd: Double
   ): Double {
     var score = (result.security.rugRatio.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0) * 0.50
@@ -362,12 +298,8 @@ object GmgnSignalMapper {
     if (top10 > 20.0) score += ((top10 - 20.0) * 0.6).coerceAtMost(20.0)
     val devPct = security?.devHoldingPct ?: result.info.devHoldingPercent
     if (devPct > 3.0) score += ((devPct - 3.0) * 1.2).coerceAtMost(15.0)
-    score += (result.sniperCount * 2.0).coerceAtMost(12.0)
-    score += (result.bundlerCount * 3.0).coerceAtMost(15.0)
-    score += ((insiderPct + bundlerPct) * 0.5).coerceAtMost(15.0)
     if (result.security.isLpBurned) score -= 8.0
     if (liquidityUsd in 0.01..2000.0) score += 10.0
-    if (result.smartMoneyHolderCount > 0) score -= (result.smartMoneyHolderCount * 2.0).coerceAtMost(6.0)
     return score.coerceIn(0.0, 100.0)
   }
 
@@ -375,9 +307,6 @@ object GmgnSignalMapper {
     result: TokenAnalysisResult,
     klineMomentumPct: Double,
     klineVolatilityPct: Double,
-    topTradersNetPnlUsd: Double,
-    profitableTradersCount: Int,
-    topTradersCount: Int,
     compositeRiskScore: Double,
     snapshotComplete: Boolean
   ): Double {
@@ -393,17 +322,9 @@ object GmgnSignalMapper {
       val buyRatio = result.info.buysCount.toDouble() / totalTx.toDouble()
       ev += ((buyRatio - 0.5) * 20.0).coerceIn(-8.0, 8.0)
     }
-    // Top Traders PnL signal
-    if (topTradersCount > 0) {
-      val winShare = profitableTradersCount.toDouble() / topTradersCount.toDouble()
-      ev += ((winShare - 0.45) * 12.0).coerceIn(-6.0, 8.0)
-      if (topTradersNetPnlUsd > 0.0) ev += 2.5
-      else if (topTradersNetPnlUsd < -1_000.0) ev -= 3.5
-    }
     // Smart money & signal boost
     val smartSignals = result.signals.count { it.type == com.example.SignalType.SMART_MONEY_BUY }
     ev += (smartSignals * 1.5).coerceAtMost(6.0)
-    ev += (result.smartMoneyHolderCount * 1.0).coerceAtMost(4.0)
     // Risk & volatility penalty
     ev -= (compositeRiskScore * 0.22)
     if (klineVolatilityPct.isFinite() && klineVolatilityPct > 35.0) {

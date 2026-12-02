@@ -29,13 +29,13 @@ data class AnalystAuditRecord(
   val quantConfidence: Double? = null,
   val orderFlowAvailable: Boolean = false,
   val checkedAtMillis: Long = System.currentTimeMillis(),
-  // GMGN 5-module snapshot telemetry
+  // GMGN 3-module snapshot telemetry
   val signalAction: String = when (decision) {
     AnalystDecision.PASS -> "BUY"
     else -> "SKIP"
   },
   val completedModules: Int = 0,
-  val totalModules: Int = 5,
+  val totalModules: Int = 3,
   val snapshotElapsedMs: Long = 0L,
   val snapshotStatusLabel: String = "IDLE",
   val completedModuleNames: Set<String> = emptySet(),

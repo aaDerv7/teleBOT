@@ -74,18 +74,16 @@ class GmgnSignalMapperTest {
         TokenTrader(address = "Trader2222222222222222222222222222222222222", realizedPnl = 300.0, unrealizedPnl = 100.0, isSmartMoney = false, txCount = 2)
       ),
       snapshotStatus = SnapshotStatus.DONE,
-      snapshotCompletedModules = 5,
-      snapshotTotalModules = 5,
+      snapshotCompletedModules = 3,
+      snapshotTotalModules = 3,
       snapshotElapsedMs = 2_400L,
-      completedModuleNames = setOf("TokenInfo & Pool", "Security", "Holders", "Traders", "Kline 1m")
+      completedModuleNames = setOf("TokenInfo & Pool", "Security", "Kline 1m")
     )
   }
 
   private fun completeStatuses(mint: String) = listOf(
     EndpointFetchStatus("info", "TokenInfo & Pool", "https://gmgn.ai", 200, ok = true, hasData = true, contractAddress = mint),
     EndpointFetchStatus("security", "Security", "https://gmgn.ai", 200, ok = true, hasData = true, contractAddress = mint),
-    EndpointFetchStatus("holders", "Holders", "https://gmgn.ai", 200, ok = true, hasData = true, contractAddress = mint),
-    EndpointFetchStatus("traders", "Traders", "https://gmgn.ai", 200, ok = true, hasData = true, contractAddress = mint),
     EndpointFetchStatus("kline", "Kline 1m", "https://gmgn.ai", 200, ok = true, hasData = true, contractAddress = mint)
   )
 
@@ -98,8 +96,8 @@ class GmgnSignalMapperTest {
       isTimeout = false,
       didError = false,
       elapsedMs = 2_400L,
-      completedModules = 5,
-      totalModules = 5,
+      completedModules = 3,
+      totalModules = 3,
       endpointStatuses = completeStatuses(result.contractAddress)
     )
     val config = AgentConfig(targetPool = TargetPool.PUMPSWAP, maxMarketCapUsd = 100_000.0)
@@ -118,15 +116,16 @@ class GmgnSignalMapperTest {
     assertEquals(6, mapped.klineCandleCount)
     assertTrue((mapped.klineMomentumPct ?: 0.0) > 0.0)
     assertEquals(MarketRegime.BULLISH_MOMENTUM, mapped.marketFeatures.regime)
-    assertEquals(2_400.0, mapped.topTradersNetPnlUsd ?: 0.0, 0.01)
-    assertEquals(2, mapped.profitableTradersCount)
-    assertEquals(1, mapped.smartMoneyTradersCount)
+    assertEquals(0, mapped.topTradersCount)
+    assertEquals(null, mapped.topTradersNetPnlUsd)
+    assertEquals(0, mapped.profitableTradersCount)
+    assertEquals(0, mapped.smartMoneyTradersCount)
     assertTrue(mapped.compositeRiskScore < 20.0)
     assertTrue(mapped.expectedEvPct > 0.0)
   }
 
   @Test
-  fun excessiveSnipersAndBundlersRejectToSkip() {
+  fun legacyHoldersSniperAndBundlerDataDoesNotGateThreeModuleSnapshot() {
     val base = completeCleanResult()
     val holders = (1..7).map { i ->
       TokenHolder(
@@ -143,8 +142,8 @@ class GmgnSignalMapperTest {
       isTimeout = false,
       didError = false,
       elapsedMs = 3_100L,
-      completedModules = 5,
-      totalModules = 5,
+      completedModules = 3,
+      totalModules = 3,
       endpointStatuses = completeStatuses(risky.contractAddress)
     )
 
@@ -156,10 +155,10 @@ class GmgnSignalMapperTest {
       config = AgentConfig(maxSnipersCount = 5, maxInsiderBundlePct = 10.0)
     )
 
-    assertEquals(AnalystDecision.REJECTED, mapped.decision)
-    assertEquals("SKIP", mapped.signalAction)
-    assertTrue(mapped.reasons.any { it.contains("Snipers 7 > max 5") })
-    assertTrue(mapped.reasons.any { it.contains("Insider+Bundler") })
+    assertEquals(AnalystDecision.PASS, mapped.decision)
+    assertEquals("BUY", mapped.signalAction)
+    assertFalse(mapped.reasons.any { it.contains("Snipers", ignoreCase = true) })
+    assertFalse(mapped.reasons.any { it.contains("Bundler", ignoreCase = true) })
   }
 
   @Test
@@ -171,7 +170,7 @@ class GmgnSignalMapperTest {
       snapshotCompletedModules = 3
     )
     val statuses = completeStatuses(base.contractAddress).map { st ->
-      if (st.key in listOf("kline", "traders")) st.copy(ok = false, hasData = false, httpStatus = 0) else st
+      if (st.key == "kline") st.copy(ok = false, hasData = false, httpStatus = 0) else st
     }
     val outcome = SnapshotOutcome(
       mint = base.contractAddress,
@@ -179,8 +178,8 @@ class GmgnSignalMapperTest {
       isTimeout = true,
       didError = false,
       elapsedMs = 10_000L,
-      completedModules = 3,
-      totalModules = 5,
+      completedModules = 2,
+      totalModules = 3,
       endpointStatuses = statuses
     )
 
