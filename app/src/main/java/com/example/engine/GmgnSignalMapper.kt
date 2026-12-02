@@ -33,8 +33,8 @@ data class GmgnMappedEvaluation(
 )
 
 /**
- * Pure mapper converting a 5-module GMGN [SnapshotOutcome] (Token Info, Pool,
- * Security/Rug Ratio, 1m Kline, Holders Tag Sniper/Bundler/Insider, & Top Traders PnL)
+ * Pure mapper converting a 3-module GMGN [SnapshotOutcome] (Token Info/Pool,
+ * Security, and 1m Kline)
  * into a unified [GmgnMappedEvaluation] with BUY/SKIP decision, risk score, and EV score
  * consumed by Risk Engine and Sniper.
  */
@@ -181,7 +181,7 @@ object GmgnSignalMapper {
       liquidityUsd = liquidity
     )
 
-    // Quantitative EV estimate combining 1m Kline momentum, order flow, Top Traders PnL, Signals & Risk drag
+    // Quantitative EV estimate combining 1m Kline momentum, order flow, Signals & Risk drag
     val expectedEvPct = computeExpectedEvPct(
       result = result,
       klineMomentumPct = klineMomentumPct ?: features.momentumPct,
@@ -240,7 +240,7 @@ object GmgnSignalMapper {
       it.contains("active", true) ||
         it.contains(" > ") ||
         it.contains("Danger", true) ||
-        it.contains("High bundler", true) ||
+        it.contains("High bundler", true)
     }
 
     val decision = when {
