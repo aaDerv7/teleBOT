@@ -34,8 +34,6 @@ object GmgnJsonAnalystParser {
                 "info" to "https://gmgn.ai/defi/quotation/v1/tokens/sol/$ca",
                 "security" to "https://gmgn.ai/defi/quotation/v1/tokens/security/sol/$ca",
                 "kline" to "https://gmgn.ai/defi/quotation/v1/tokens/kline/sol/$ca?resolution=1m&limit=30",
-                "holders" to "https://gmgn.ai/defi/quotation/v1/tokens/top_holders/sol/$ca",
-                "traders" to "https://gmgn.ai/defi/quotation/v1/tokens/top_traders/sol/$ca"
             )
 
             for ((key, urlHint) in sectionHints) {
@@ -130,8 +128,6 @@ object GmgnJsonAnalystParser {
         var nextSecurity = current.security
         var nextKline = current.kline
         val nextSignals = current.signals.toMutableList()
-        var nextHolders = current.holders
-        var nextTraders = current.traders
 
         val allObjects = collectAllObjects(rootObj, rootArr)
 
@@ -164,19 +160,7 @@ object GmgnJsonAnalystParser {
             nextKline = MarketKline(mergedCandles)
         }
 
-        // 5. TokenHolders extraction (Sniper / Bundler / Insider / Smart Money)
-        val parsedHolders = extractHolders(allObjects, lowerUrl)
-        if (parsedHolders.isNotEmpty()) {
-            nextHolders = mergeHolders(nextHolders, parsedHolders)
-        }
-
-        // 6. TokenTraders extraction (Realized & Unrealized PnL)
-        val parsedTraders = extractTraders(allObjects, lowerUrl)
-        if (parsedTraders.isNotEmpty()) {
-            nextTraders = mergeTraders(nextTraders, parsedTraders)
-        }
-
-        // 7. MarketSignal extraction (SMART_MONEY_BUY, LARGE_BUY > $500, PRICE_SPIKE)
+        // 5. MarketSignal extraction (SMART_MONEY_BUY, LARGE_BUY > $500, PRICE_SPIKE)
         val incomingSignals = extractSignals(
             allObjects = allObjects,
             lowerUrl = lowerUrl,
@@ -199,8 +183,6 @@ object GmgnJsonAnalystParser {
             security = nextSecurity,
             kline = nextKline,
             signals = nextSignals.take(100),
-            holders = nextHolders,
-            traders = nextTraders,
             lastUpdatedAt = System.currentTimeMillis()
         )
     }
@@ -225,10 +207,6 @@ object GmgnJsonAnalystParser {
             lower.contains("token_info") ||
             lower.contains("token_stat") ||
             lower.contains("mutil_window") ||
-            lower.contains("token_holder") ||
-            lower.contains("top_holders") ||
-            lower.contains("token_trader") ||
-            lower.contains("top_traders") ||
             lower.contains("security") ||
             lower.contains("kline") ||
             lower.contains("candle") ||
