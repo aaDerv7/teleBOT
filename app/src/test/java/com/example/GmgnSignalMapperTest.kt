@@ -74,7 +74,7 @@ class GmgnSignalMapperTest {
         TokenTrader(address = "Trader2222222222222222222222222222222222222", realizedPnl = 300.0, unrealizedPnl = 100.0, isSmartMoney = false, txCount = 2)
       ),
       snapshotStatus = SnapshotStatus.DONE,
-      snapshotCompletedModules = 2,
+      snapshotCompletedModules = 3,
       snapshotTotalModules = 3,
       snapshotElapsedMs = 2_400L,
       completedModuleNames = setOf("TokenInfo & Pool", "Security", "Kline 1m")
@@ -142,8 +142,8 @@ class GmgnSignalMapperTest {
       isTimeout = false,
       didError = false,
       elapsedMs = 3_100L,
-      completedModules = 5,
-      totalModules = 5,
+      completedModules = 3,
+      totalModules = 3,
       endpointStatuses = completeStatuses(risky.contractAddress)
     )
 
