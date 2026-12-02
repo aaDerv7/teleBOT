@@ -504,7 +504,7 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall
           )
           Text(
-            text = "One snapshot worker • bounded queue (8) • 10-second hard deadline • incomplete snapshots cannot trigger entry. No GMGN API key is required.",
+            text = "Semaphore(2) concurrent workers • bounded queue (8) • 10-second hard deadline • incomplete snapshots cannot trigger entry. No GMGN or QuickNode API key is required.",
             color = ProfitGreen,
             style = MaterialTheme.typography.bodySmall
           )

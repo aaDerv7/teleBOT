@@ -37,10 +37,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
@@ -66,7 +69,12 @@ data class OrchestratorStatus(
   val sniperStatus: AgentStatus = AgentStatus.IDLE,
   val riskStatus: AgentStatus = AgentStatus.IDLE,
   val bankStatus: AgentStatus = AgentStatus.IDLE,
-  val pendingAudits: Int = 0
+  val pendingAudits: Int = 0,
+  val activeSnapshotCount: Int = 0,
+  val queuedSnapshotCount: Int = 0,
+  val activeSnapshotSymbol: String? = null,
+  val activeSnapshotProgressText: String? = null,
+  val latestGmgnSummary: String? = null
 ) {
   val runningCount: Int
     get() = listOf(scoutStatus, analystStatus, sniperStatus, riskStatus, bankStatus)
@@ -83,10 +91,16 @@ class AgentOrchestrator(
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 1_050L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
+    const val MAX_CONCURRENT_GMGN_SNAPSHOTS = 2
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  // GMGN WebView snapshots run one at a time; the intake queue is deliberately bounded.
+  // Up to 2 GMGN WebView snapshots run concurrently via Semaphore(2); intake queue is bounded.
+  private val gmgnSnapshotSemaphore = Semaphore(MAX_CONCURRENT_GMGN_SNAPSHOTS)
+  private val activeSnapshotCounter = AtomicInteger(0)
+  private val queuedSnapshotCounter = AtomicInteger(0)
+  private val activeSnapshotLabels = ConcurrentHashMap<String, String>()
+  @Volatile private var latestGmgnSummaryText: String? = null
   @Volatile private var gmgnSnapshotAnalyzer: GmgnSnapshotAnalyzer? = null
   @Volatile private var gmgnHostContainer: ViewGroup? = null
 
@@ -159,7 +173,7 @@ class AgentOrchestrator(
           val detail = diagnostic.lastError?.let { " • $it" }.orEmpty()
           repository.addLog(
             AgentType.SCOUT,
-            if (listOf("ERROR", "FAILED", "NO STREAM", "BUFFER FULL", "WITHOUT MINT", "DISCONNECTED").any { diagnostic.state.contains(it) }) LogLevel.WARN else LogLevel.INFO,
+            if (listOf("ERROR", "FAILED", "BUFFER FULL", "WITHOUT MINT", "DISCONNECTED").any { diagnostic.state.contains(it) }) LogLevel.WARN else LogLevel.INFO,
             "PumpPortal WS: ${diagnostic.state} • migrations ${diagnostic.migrationEvents} • messages ${diagnostic.receivedMessages}$detail"
           )
         }
@@ -175,12 +189,40 @@ class AgentOrchestrator(
     }
     pumpPortal.start()
 
-    // A single worker processes on-demand GMGN snapshots from the bounded migration queue.
-    // pending tokens consume otherwise-idle request slots without retry bursts.
+    // Dispatch up to 2 concurrent on-demand GMGN snapshots gated by Semaphore(2).
     val analystDispatcherJob = scope.launch {
       while (isActive) {
         val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-        beginGmgnCandidate(candidate, _currentConfig.value)
+        queuedSnapshotCounter.incrementAndGet()
+        refreshSnapshotStatusBanner()
+        launch {
+          var permitAcquired = false
+          try {
+            gmgnSnapshotSemaphore.withPermit {
+              permitAcquired = true
+              queuedSnapshotCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+              activeSnapshotCounter.incrementAndGet()
+              activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (0/5)"
+              refreshSnapshotStatusBanner(
+                activeSymbol = candidate.symbol,
+                progressText = "0/5 modules (0s)"
+              )
+              try {
+                beginGmgnCandidate(candidate, _currentConfig.value)
+              } finally {
+                activeSnapshotLabels.remove(candidate.contractAddress)
+                activeSnapshotCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+                refreshSnapshotStatusBanner()
+              }
+            }
+          } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            if (!permitAcquired) {
+              queuedSnapshotCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+              refreshSnapshotStatusBanner()
+            }
+            throw cancelled
+          }
+        }
       }
     }
 
@@ -228,7 +270,10 @@ class AgentOrchestrator(
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
     pumpPortal.stop()
-    _status.value = OrchestratorStatus(isRunning = false)
+    activeSnapshotCounter.set(0)
+    queuedSnapshotCounter.set(0)
+    activeSnapshotLabels.clear()
+    _status.value = OrchestratorStatus(isRunning = false, latestGmgnSummary = latestGmgnSummaryText)
     scope.launch {
       repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Orchestrator paused")
     }
@@ -316,6 +361,23 @@ class AgentOrchestrator(
     gmgnSnapshotAnalyzer = GmgnSnapshotAnalyzer(context, hostContainer)
   }
 
+  private fun refreshSnapshotStatusBanner(
+    activeSymbol: String? = null,
+    progressText: String? = null
+  ) {
+    val activeCount = activeSnapshotCounter.get().coerceAtLeast(0)
+    val queuedCount = queuedSnapshotCounter.get().coerceAtLeast(0)
+    val fallbackLabel = activeSnapshotLabels.values.firstOrNull()
+    _status.value = _status.value.copy(
+      pendingAudits = activeCount + queuedCount,
+      activeSnapshotCount = activeCount,
+      queuedSnapshotCount = queuedCount,
+      activeSnapshotSymbol = activeSymbol ?: fallbackLabel?.substringBefore(" ("),
+      activeSnapshotProgressText = if (activeCount > 0) (progressText ?: fallbackLabel) else null,
+      latestGmgnSummary = latestGmgnSummaryText
+    )
+  }
+
   private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
     reentryCandidateMints.remove(candidate.contractAddress)
     if (System.currentTimeMillis() - candidate.firstSeenAtMs > 15_000L) {
@@ -329,7 +391,7 @@ class AgentOrchestrator(
     }
 
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "GMGN ON-DEMAND START • ${candidate.symbol} • temporary token-page snapshot", candidate.contractAddress)
+      "GMGN ON-DEMAND START • ${candidate.symbol} • Semaphore(2) • 10s hard timeout", candidate.contractAddress)
 
     var lastProgress = -1
     val capturedSecurityJson = AtomicReference("")
@@ -344,11 +406,18 @@ class AgentOrchestrator(
         mint = candidate.contractAddress,
         initialResult = initial,
         onProgress = { progress ->
+          val progressLabel = "${progress.completedModules}/${progress.totalModules} modules (${progress.elapsedMs / 1000L}s)"
+          activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} ($progressLabel)"
+          refreshSnapshotStatusBanner(
+            activeSymbol = candidate.symbol,
+            progressText = progressLabel
+          )
+          updatePendingAuditProgress(candidate, progress)
           if (progress.completedModules != lastProgress) {
             lastProgress = progress.completedModules
             scope.launch {
               repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-                "GMGN SNAPSHOT • ${progress.completedModules}/${progress.totalModules} modules • ${progress.elapsedMs}ms",
+                "GMGN SNAPSHOT • ${candidate.symbol} • ${progress.completedModules}/${progress.totalModules} modules • ${progress.elapsedMs}ms",
                 candidate.contractAddress)
             }
           }
@@ -377,92 +446,104 @@ class AgentOrchestrator(
       return
     }
 
-    val result = outcome.result
-    val endpointReady: (String) -> Boolean = { key ->
-      outcome.endpointStatuses.any { it.key.equals(key, ignoreCase = true) && it.ok && it.hasData }
-    }
-    val infoReady = endpointReady("info")
-    val securityReady = endpointReady("security")
-    val holdersReady = endpointReady("holders")
-    val snapshotComplete = outcome.completedModules >= GmgnSnapshotAnalyzer.TOTAL_MODULES &&
-      !outcome.isTimeout && !outcome.didError
-    val securityJson = capturedSecurityJson.get().lowercase()
-    val infoJson = capturedInfoJson.get().lowercase()
-    val holdersJson = capturedHolderJson.get().lowercase()
-    fun hasAnyKey(json: String, keys: List<String>): Boolean =
-      keys.any { key -> json.contains("\"" + key + "\"") }
-
-    val price = result.info.price.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-    val supply = result.info.totalSupply.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-    val marketCap = (price * supply).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-    val liquidity = maxOf(
-      result.info.liquidity.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
-      result.pool.liquidityDepthUsd.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-    )
-    val market = AnalystMarketData(
-      mint = candidate.contractAddress,
-      symbol = result.info.symbol.ifBlank { candidate.symbol },
-      tokenName = result.info.name.takeIf { it.isNotBlank() },
-      pool = result.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) } ?: candidate.pool,
-      priceUsd = price,
-      marketCapUsd = marketCap,
-      liquidityUsd = liquidity
-    )
-
-    val security = if (securityReady) {
-      val riskText = result.security.devRiskStatus.trim().ifBlank { "UNKNOWN" }
-      val normalizedRisk = when {
-        riskText.contains("DANGER", true) || riskText.contains("HIGH", true) -> "Danger"
-        riskText.contains("WARN", true) || riskText.contains("MEDIUM", true) -> "Warn"
-        riskText.contains("SAFE", true) || riskText.contains("LOW", true) -> "Safe"
-        else -> "Unknown"
+    // Seed persisted market ticks from 1m Kline candles + latest GMGN snapshot so Risk & Sniper share full context.
+    val klineCandles = outcome.result.kline.candles.takeLast(15)
+    val snapshotLiquidity = maxOf(outcome.result.info.liquidity, outcome.result.pool.liquidityDepthUsd)
+    val supply = outcome.result.info.totalSupply.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    for (candle in klineCandles) {
+      if (candle.close > 0.0) {
+        repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+          mint = candidate.contractAddress,
+          timestampMillis = candle.timestamp,
+          priceUsd = candle.close,
+          marketCapUsd = if (supply > 0.0) candle.close * supply else 0.0,
+          liquidityUsd = snapshotLiquidity,
+          buyVolumeUsd = if (candle.close >= candle.open) candle.volume else 0.0,
+          sellVolumeUsd = if (candle.close < candle.open) candle.volume else 0.0,
+          buyCount = if (candle.close >= candle.open) 1 else 0,
+          sellCount = if (candle.close < candle.open) 1 else 0
+        ))
       }
-      val hasMintAuthority = hasAnyKey(securityJson, listOf("is_mintable", "mint_authority", "renounced_mint"))
-      val hasFreezeAuthority = hasAnyKey(securityJson, listOf("is_freezable", "renounced_freeze_account"))
-      val hasTop10Data = hasAnyKey(securityJson + holdersJson, listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate"))
-      val hasDevHoldingData = hasAnyKey(infoJson, listOf("dev_hold_ratio", "creator_balance_rate", "dev_team_hold_rate", "dev_percent", "creator_token_balance_ratio"))
-      AnalystSecurityData(
-        name = result.info.name,
-        symbol = result.info.symbol.ifBlank { candidate.symbol },
-        riskLevel = normalizedRisk,
-        riskScore = result.security.rugRatio.takeIf { securityJson.isNotBlank() && it.isFinite() },
-        mintDisabled = if (hasMintAuthority) !result.security.isMintable else null,
-        freezeDisabled = if (hasFreezeAuthority) !result.security.isFreezable else null,
-        top10HoldersPct = result.security.top10HolderPercent.takeIf { hasTop10Data && it.isFinite() },
-        devHoldingPct = result.info.devHoldingPercent.takeIf { hasDevHoldingData && infoReady && it.isFinite() },
-        insiderPct = if (holdersReady) result.holders.filter { it.isInsider }.sumOf { it.holdingPercent } else null,
-        risks = buildList {
-          if (result.security.isMintable) add("Mint authority active")
-          if (result.security.isFreezable) add("Freeze authority active")
-          if (result.security.rugRatio >= 50.0) add("GMGN rug ratio elevated")
-          if (normalizedRisk == "Danger") add("GMGN security risk: $riskText")
-        },
-        source = "GMGN"
-      )
-    } else null
-
-    val diagnostics = buildList {
-      if (!snapshotComplete) add("GMGN snapshot incomplete • ${outcome.completedModules}/${outcome.totalModules} modules • entry blocked")
-      outcome.endpointStatuses.filterNot { it.ok && it.hasData }.forEach { add(it.statusText) }
-      if (outcome.isTimeout) add("GMGN hard deadline reached at ${GmgnSnapshotAnalyzer.HARD_TIMEOUT_MS}ms")
-      if (outcome.didError) add("GMGN snapshot reported an error")
     }
 
-    evaluateAnalystCandidate(
-      candidate = candidate,
+    val persistedTicks = repository.getMarketTicks(candidate.contractAddress).map {
+      MarketTick(
+        timestampMillis = it.timestampMillis,
+        price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
+        liquidityUsd = it.liquidityUsd,
+        buyVolumeUsd = it.buyVolumeUsd,
+        sellVolumeUsd = it.sellVolumeUsd,
+        buyCount = it.buyCount,
+        sellCount = it.sellCount
+      )
+    }
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = candidate.contractAddress,
+      fallbackSymbol = candidate.symbol,
+      fallbackPool = candidate.pool,
+      outcome = outcome,
       config = config,
-      rug = security,
-      market = market,
-      snapshotComplete = snapshotComplete,
-      snapshotDiagnostics = diagnostics
+      persistedTicks = persistedTicks,
+      securityJson = capturedSecurityJson.get(),
+      infoJson = capturedInfoJson.get(),
+      holdersJson = capturedHolderJson.get()
     )
+
+    evaluateMappedCandidate(candidate, config, mapped)
+
     repository.addLog(
       AgentType.ANALYST,
-      if (snapshotComplete) LogLevel.INFO else LogLevel.WARN,
-      if (snapshotComplete) "GMGN SNAPSHOT COMPLETE • ${outcome.completedModules}/5 modules • ${outcome.elapsedMs}ms"
-      else "GMGN SNAPSHOT INCOMPLETE • ${outcome.completedModules}/5 modules • automatic entry blocked",
+      if (mapped.snapshotComplete) LogLevel.INFO else LogLevel.WARN,
+      "GMGN SNAPSHOT ${if (mapped.snapshotComplete) "COMPLETE" else "INCOMPLETE"} • ${mapped.market.symbol} • ${mapped.completedModules}/${mapped.totalModules} modules • ${mapped.elapsedMs}ms • Kline ${mapped.klineCandleCount} • Holders ${outcome.result.sniperCount}S/${outcome.result.bundlerCount}B/${outcome.result.insiderCount}I • Traders ${mapped.topTradersCount} (${formatSignedUsdQuick(mapped.topTradersNetPnlUsd)}) • ${mapped.signalAction} • EV ${formatSignedPct(mapped.expectedEvPct)} • Risk ${mapped.compositeRiskScore.toInt()}",
       candidate.contractAddress
     )
+  }
+
+  private fun updatePendingAuditProgress(
+    candidate: NewPairSignal,
+    progress: com.example.SnapshotProgressUpdate
+  ) {
+    val partial = progress.partialResult
+    synchronized(analystAuditsLock) {
+      val existing = _analystAudits.value.firstOrNull { it.mint == candidate.contractAddress }
+      val updated = (existing ?: AnalystAuditRecord(
+        mint = candidate.contractAddress,
+        symbol = candidate.symbol,
+        pool = candidate.pool,
+        decision = AnalystDecision.PENDING,
+        riskLevel = "Checking",
+        riskScore = null,
+        top10HoldersPct = null,
+        devHoldingPct = null,
+        insiderPct = null,
+        liquidityUsd = null,
+        marketCapUsd = null,
+        reasons = listOf("GMGN Snapshot running...")
+      )).copy(
+        symbol = partial.info.symbol.ifBlank { candidate.symbol },
+        tokenName = partial.info.name.takeIf { it.isNotBlank() } ?: existing?.tokenName,
+        pool = partial.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) } ?: candidate.pool,
+        liquidityUsd = maxOf(partial.info.liquidity, partial.pool.liquidityDepthUsd).takeIf { it > 0.0 },
+        marketCapUsd = (partial.info.price * partial.info.totalSupply).takeIf { it > 0.0 },
+        top10HoldersPct = partial.security.top10HolderPercent.takeIf { it > 0.0 },
+        devHoldingPct = partial.info.devHoldingPercent.takeIf { it > 0.0 },
+        completedModules = progress.completedModules,
+        totalModules = progress.totalModules,
+        snapshotElapsedMs = progress.elapsedMs,
+        snapshotStatusLabel = partial.snapshotStatus.name,
+        completedModuleNames = progress.completedModuleNames,
+        sniperCount = partial.sniperCount,
+        bundlerCount = partial.bundlerCount,
+        insiderCount = partial.insiderCount,
+        smartMoneyHolderCount = partial.smartMoneyHolderCount,
+        klineCandleCount = partial.kline.candles.size,
+        topTradersCount = partial.traders.size,
+        gmgnSignalCount = partial.signals.size,
+        reasons = listOf("GMGN Snapshot ${progress.completedModules}/${progress.totalModules} modules (${progress.elapsedMs / 1000L}s)...")
+      )
+      _analystAudits.value = (listOf(updated) + _analystAudits.value.filterNot { it.mint == updated.mint }).take(50)
+    }
   }
 
   private suspend fun recordGmgnSkipped(candidate: NewPairSignal, reason: String) {
@@ -478,132 +559,95 @@ class AgentOrchestrator(
       insiderPct = null,
       liquidityUsd = null,
       marketCapUsd = null,
-      reasons = listOf(reason)
+      reasons = listOf(reason),
+      signalAction = "SKIP",
+      snapshotStatusLabel = "SKIPPED"
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
     }
+    latestGmgnSummaryText = "${candidate.symbol} • SKIP • Snapshot unavailable"
+    refreshSnapshotStatusBanner()
     repository.addLog(AgentType.ANALYST, LogLevel.WARN, "SKIP ${candidate.symbol} • $reason", candidate.contractAddress)
   }
 
-  private suspend fun evaluateAnalystCandidate(
+  private suspend fun evaluateMappedCandidate(
     candidate: NewPairSignal,
     config: AgentConfig,
-    rug: AnalystSecurityData?,
-    market: AnalystMarketData,
-    recordMarketTick: Boolean = true,
-    snapshotComplete: Boolean = true,
-    snapshotDiagnostics: List<String> = emptyList()
+    mapped: GmgnMappedEvaluation
   ) {
-    if (recordMarketTick) {
+    val market = mapped.market
+    val rug = mapped.security
+    val features = mapped.marketFeatures
+    if (market.priceUsd > 0.0 || market.liquidityUsd > 0.0) {
       repository.recordMarketTick(com.example.data.local.MarketTickEntity(
         mint = candidate.contractAddress,
-        priceUsd = market.priceUsd,
+        priceUsd = market.priceUsd.takeIf { it > 0.0 },
         marketCapUsd = market.marketCapUsd,
-        liquidityUsd = market.liquidityUsd
+        liquidityUsd = market.liquidityUsd,
+        buyVolumeUsd = market.volume24hUsd,
+        buyCount = market.buysCount,
+        sellCount = market.sellsCount
       ))
     }
-    val history = repository.getMarketTicks(candidate.contractAddress)
-    val features = MarketIntelligenceEngine.analyze(history.map {
-      MarketTick(
-        timestampMillis = it.timestampMillis,
-        price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
-        liquidityUsd = it.liquidityUsd,
-        buyVolumeUsd = it.buyVolumeUsd,
-        sellVolumeUsd = it.sellVolumeUsd,
-        buyCount = it.buyCount,
-        sellCount = it.sellCount
-      )
-    })
-    // First entry is intentionally not EV-gated. Quant/EV starts only after
-    // a completed trade provides Ledger + lifecycle evidence for re-entry.
-    val reasons = mutableListOf<String>()
-    val riskLevel = rug?.riskLevel ?: if (!snapshotComplete) "Incomplete" else "Checking"
-    val symbol = market.symbol.takeIf { it.isNotBlank() } ?: rug?.symbol?.takeIf { it.isNotBlank() } ?: candidate.symbol
-    val liquidity = market.liquidityUsd
-    val marketCap = market.marketCapUsd
-    if (rug == null) reasons += if (!snapshotComplete) {
-      "GMGN snapshot incomplete • entry blocked"
-    } else {
-      "GMGN security data unavailable • entry blocked"
-    }
 
-    var decision = AnalystDecision.PENDING
-    if (rug != null) {
-      if (config.requireMintDisabled) {
-        when (rug.mintDisabled) {
-          true -> Unit
-          false -> reasons += "Mint authority active"
-          null -> reasons += "Mint authority data unavailable"
-        }
-      }
-      if (config.requireFreezeDisabled) {
-        when (rug.freezeDisabled) {
-          true -> Unit
-          false -> reasons += "Freeze authority active"
-          null -> reasons += "Freeze authority data unavailable"
-        }
-      }
-      if (rug.top10HoldersPct == null) reasons += "Top 10 holder data unavailable"
-      else if (rug.top10HoldersPct > config.maxTop10HoldersPct) reasons += "Top 10 holders ${formatPct(rug.top10HoldersPct)}% > ${formatPct(config.maxTop10HoldersPct)}%"
-      if (rug.devHoldingPct == null) reasons += "Creator holding data unavailable"
-      else if (rug.devHoldingPct > config.maxDevHoldingPct) reasons += "Dev holding ${formatPct(rug.devHoldingPct)}% > ${formatPct(config.maxDevHoldingPct)}%"
-      // Insider concentration is used only when GMGN holder tags are available.
-      if (rug.riskLevel.equals("Danger", true) || (rug.riskScore ?: 0.0) >= 50.0) reasons += "GMGN security level: Danger"
-      if (rug.riskLevel.equals("Warn", true)) reasons += "GMGN security warning — manual review required"
-      if (rug.riskLevel.equals("Unknown", true) || rug.riskLevel.equals("Partial", true)) reasons += "${rug.source} security snapshot is partial • missing fields remain UNKNOWN"
-      if (config.targetPool != TargetPool.ALL) {
-        val resolvedPool = market.pool
-        val poolKnown = resolvedPool.isNotBlank() && !resolvedPool.equals("unknown", true)
-        if (!poolKnown) {
-          reasons += "Target pool unresolved; waiting for DEX metadata"
-        } else {
-          val matchesTarget = when (config.targetPool) {
-            TargetPool.ALL -> true
-            TargetPool.RAYDIUM -> resolvedPool.equals("Raydium", true)
-            TargetPool.PUMPSWAP -> resolvedPool.equals("PumpSwap", true)
-          }
-          if (!matchesTarget) reasons += "Target pool mismatch: $resolvedPool != ${config.targetPool.label}"
-        }
-      }
-      // Liquidity only needs to be present at Analyst stage. Sniper sizes first,
-      // then validates this pool against the actual order size and exit estimate.
-      if (liquidity <= 0.0) reasons += "Liquidity data unavailable"
-      if (marketCap <= 0.0) reasons += "Market cap / FDV unavailable"
-      else if (marketCap > config.maxMarketCapUsd) reasons += "Market cap $${formatCompact(marketCap)} > max $${formatCompact(config.maxMarketCapUsd)}"
-
-      val hardFailure = reasons.any { it.contains("active", true) || it.contains(" > ") || it.contains("Danger", true) || it.startsWith("Target pool mismatch") }
-      decision = when {
-        hardFailure -> AnalystDecision.REJECTED
-        !snapshotComplete -> AnalystDecision.PENDING
-        reasons.isEmpty() -> AnalystDecision.PASS
-        else -> AnalystDecision.PENDING
-      }
-    }
-    reasons += snapshotDiagnostics
+    val riskLevel = rug?.riskLevel ?: if (!mapped.snapshotComplete) "Incomplete" else "Checking"
+    val decision = mapped.decision
+    val reasons = mapped.reasons
 
     val audit = AnalystAuditRecord(
-      mint = candidate.contractAddress, symbol = symbol, pool = market.pool,
-      decision = decision, riskLevel = riskLevel, riskScore = rug?.riskScore,
-      top10HoldersPct = rug?.top10HoldersPct, devHoldingPct = rug?.devHoldingPct,
-      insiderPct = rug?.insiderPct, liquidityUsd = liquidity, marketCapUsd = marketCap,
-      reasons = reasons.ifEmpty { listOf("${rug?.source ?: "Security"} audit • configured security and market checks passed") },
+      mint = candidate.contractAddress,
+      symbol = market.symbol,
+      pool = market.pool,
+      decision = decision,
+      riskLevel = riskLevel,
+      riskScore = mapped.compositeRiskScore,
+      top10HoldersPct = rug?.top10HoldersPct,
+      devHoldingPct = rug?.devHoldingPct,
+      insiderPct = rug?.insiderPct,
+      liquidityUsd = market.liquidityUsd,
+      marketCapUsd = market.marketCapUsd,
+      reasons = reasons.ifEmpty { listOf("GMGN 5-module audit passed • BUY signal active") },
       tokenName = market.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
       imageUrl = market.imageUrl,
       predictionId = null,
-      momentumPct = features.momentumPct,
-      volatilityPct = features.volatilityPct,
+      momentumPct = mapped.klineMomentumPct ?: features.momentumPct,
+      volatilityPct = mapped.klineVolatilityPct ?: features.volatilityPct,
       liquidityChangePct = features.liquidityChangePct,
       marketRegime = features.regime.name,
       probabilityProfit = null,
       probabilityLoss = null,
-      expectedNetReturnPct = null,
+      expectedNetReturnPct = mapped.expectedEvPct,
       quantConfidence = null,
-      orderFlowAvailable = features.buyPressurePct != null
+      orderFlowAvailable = features.orderFlowAvailable || (market.buysCount + market.sellsCount) > 0,
+      signalAction = mapped.signalAction,
+      completedModules = mapped.completedModules,
+      totalModules = mapped.totalModules,
+      snapshotElapsedMs = mapped.elapsedMs,
+      snapshotStatusLabel = mapped.snapshotStatusLabel,
+      completedModuleNames = mapped.completedModuleNames,
+      sniperCount = rug?.sniperCount ?: 0,
+      bundlerCount = rug?.bundlerCount ?: 0,
+      insiderCount = rug?.insiderCount ?: 0,
+      smartMoneyHolderCount = rug?.smartMoneyHolderCount ?: 0,
+      bundlerPct = rug?.bundlerPct,
+      isLpBurned = rug?.isLpBurned,
+      rugRatioPct = rug?.rugRatioPct,
+      klineCandleCount = mapped.klineCandleCount,
+      klineMomentumPct = mapped.klineMomentumPct,
+      klineVolatilityPct = mapped.klineVolatilityPct,
+      topTradersCount = mapped.topTradersCount,
+      topTradersNetPnlUsd = mapped.topTradersNetPnlUsd,
+      profitableTradersCount = mapped.profitableTradersCount,
+      smartMoneyTradersCount = mapped.smartMoneyTradersCount,
+      gmgnSignalCount = mapped.gmgnSignalCount
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
     }
+    latestGmgnSummaryText = "${audit.symbol} • ${mapped.signalAction} • EV ${formatSignedPct(mapped.expectedEvPct)} • Risk ${mapped.compositeRiskScore.toInt()} (${mapped.completedModules}/5)"
+    refreshSnapshotStatusBanner()
+
     when (decision) {
       AnalystDecision.PASS -> {
         val quantAudit = recordInitialEntryQuant(audit, if (config.isLiveMode) "LIVE" else "PAPER")
@@ -611,16 +655,15 @@ class AgentOrchestrator(
           _analystAudits.value = listOf(quantAudit) + _analystAudits.value.filterNot { it.mint == quantAudit.mint }
         }
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-          "LOLOS ${quantAudit.symbol} • ${rug?.source ?: "Security"} ${quantAudit.riskLevel} • Top10 ${formatPct(quantAudit.top10HoldersPct ?: 0.0)}% • Liq ${formatCompact(liquidity)} • MC ${formatCompact(marketCap)} • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}% • confidence ${String.format(Locale.US, "%.1f", (quantAudit.quantConfidence ?: 0.0) * 100)}%",
+          "BUY • LOLOS ${quantAudit.symbol} • GMGN ${quantAudit.riskLevel} (Risk ${mapped.compositeRiskScore.toInt()}, EV ${formatSignedPct(mapped.expectedEvPct)}) • Top10 ${formatPct(quantAudit.top10HoldersPct ?: 0.0)}% • Liq ${formatCompact(market.liquidityUsd)} • MC ${formatCompact(market.marketCapUsd)} • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}%",
           quantAudit.mint)
-        // Initial-entry QUANT is observational/calibrative only: no EV/Kelly gate.
         triggerSniper(quantAudit, quantAudit.pool, config)
       }
       AnalystDecision.REJECTED -> repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-        "DITOLAK ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
+        "SKIP • DITOLAK ${audit.symbol} (Risk ${mapped.compositeRiskScore.toInt()}, EV ${formatSignedPct(mapped.expectedEvPct)}): ${reasons.joinToString(" • ")}", audit.mint)
       AnalystDecision.PENDING -> {
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-          "PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
+          "SKIP • PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
         repository.addLog(
           AgentType.SNIPER,
           LogLevel.WARN,
@@ -628,8 +671,15 @@ class AgentOrchestrator(
           audit.mint
         )
       }
-      AnalystDecision.SKIPPED -> Unit
+      AnalystDecision.SKIPPED -> repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+        "SKIP ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
     }
+  }
+
+  private fun formatSignedUsdQuick(amount: Double?): String {
+    if (amount == null || !amount.isFinite()) return "N/A"
+    val sign = if (amount >= 0.0) "+" else "-"
+    return "$sign$${formatCompact(kotlin.math.abs(amount))}"
   }
 
   private suspend fun recordInitialEntryQuant(
@@ -676,18 +726,17 @@ class AgentOrchestrator(
       probabilityLoss = probability.probabilityLoss,
       probabilityOther = probability.probabilityOther,
       confidence = probability.confidence,
-      // Initial-entry EV is deliberately not calculated or used as a gate.
-      expectedNetReturnPct = 0.0
+      expectedNetReturnPct = audit.expectedNetReturnPct ?: 0.0
     ))
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "INITIAL QUANT • ${audit.symbol} • P(win) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • holdout Brier ${probability.calibrationBrierScore?.let { String.format(Locale.US, "%.3f", it) } ?: "N/A"} • sample support ${String.format(Locale.US, "%.1f", probability.confidence * 100)}% • resolved samples ${returns.size} • EV gate OFF",
+      "INITIAL QUANT • ${audit.symbol} • P(win) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • GMGN EV ${audit.expectedNetReturnPct?.let { formatSignedPct(it) } ?: "N/A"} • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • holdout Brier ${probability.calibrationBrierScore?.let { String.format(Locale.US, "%.3f", it) } ?: "N/A"} • sample support ${String.format(Locale.US, "%.1f", probability.confidence * 100)}% • resolved samples ${returns.size}",
       audit.mint)
     return audit.copy(
       predictionId = predictionId,
       isReentryQuant = false,
       probabilityProfit = probability.probabilityProfit,
       probabilityLoss = probability.probabilityLoss,
-      expectedNetReturnPct = null,
+      expectedNetReturnPct = audit.expectedNetReturnPct,
       quantConfidence = probability.confidence
     )
   }

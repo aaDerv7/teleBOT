@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -82,7 +81,6 @@ class PumpPortalWebSocketClient private constructor() {
   @Volatile private var socket: WebSocket? = null
   @Volatile private var running = false
   private var reconnectJob: Job? = null
-  private var silenceWatchdogJob: Job? = null
   private var generation = 0L
 
   fun start() {
@@ -90,28 +88,6 @@ class PumpPortalWebSocketClient private constructor() {
       if (running) return
       running = true
       updateStatus { it.copy(state = "CONNECTING", lastError = null, lastMessageAtMillis = 0L) }
-      silenceWatchdogJob?.cancel()
-      silenceWatchdogJob = scope.launch {
-        while (isActive) {
-          delay(30_000L)
-          if (!running) break
-          val current = _connectionStatus.value
-          val now = System.currentTimeMillis()
-          if (socket != null &&
-            current.lastMessageAtMillis > 0L &&
-            now - current.lastMessageAtMillis >= 30_000L
-          ) {
-            updateStatus { latest ->
-              if (latest.lastMessageAtMillis == current.lastMessageAtMillis) {
-                latest.copy(
-                  state = "CONNECTED • NO STREAM MESSAGE FOR 30S",
-                  lastError = "PumpPortal WebSocket is open but no stream message arrived for 30 seconds"
-                )
-              } else latest
-            }
-          }
-        }
-      }
       connectLocked()
     }
   }
@@ -123,8 +99,6 @@ class PumpPortalWebSocketClient private constructor() {
       generation++
       reconnectJob?.cancel()
       reconnectJob = null
-      silenceWatchdogJob?.cancel()
-      silenceWatchdogJob = null
       socket?.close(1000, "Scout stopped")
       socket = null
     }
@@ -208,9 +182,7 @@ class PumpPortalWebSocketClient private constructor() {
         it.copy(
           receivedMessages = it.receivedMessages + 1,
           lastEventType = rawType.ifBlank { "(no event type)" },
-          lastMessageAtMillis = System.currentTimeMillis(),
-          state = if (it.state == "CONNECTED • NO STREAM MESSAGE FOR 30S") "CONNECTED • STREAM RESUMED" else it.state,
-          lastError = if (it.state == "CONNECTED • NO STREAM MESSAGE FOR 30S") null else it.lastError
+          lastMessageAtMillis = System.currentTimeMillis()
         )
       }
 

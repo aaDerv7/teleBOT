@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.engine.AnalystAuditRecord
 import com.example.engine.AnalystDecision
+import com.example.engine.OrchestratorStatus
 import com.example.data.local.AgentLogEntity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,6 +59,7 @@ import java.util.Locale
 fun AnalystScreen(
   audits: List<AnalystAuditRecord>,
   logs: List<AgentLogEntity> = emptyList(),
+  orchestratorStatus: OrchestratorStatus = OrchestratorStatus(),
   modifier: Modifier = Modifier
 ) {
   var selectedSection by remember { mutableIntStateOf(0) }
@@ -74,8 +76,8 @@ fun AnalystScreen(
       horizontalArrangement = Arrangement.SpaceBetween
     ) {
       Column {
-        Text("NATIVE ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-        Text("GMGN on-demand token snapshot • 5 modules", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("GMGN SNAPSHOT ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+        Text("WebView Snapshot • Semaphore(2) • 10s Timeout • 5 Modules", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
       }
       Surface(
         color = TerminalSurface,
@@ -91,7 +93,51 @@ fun AnalystScreen(
         )
       }
     }
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(10.dp))
+    // Live Semaphore(2) GMGN Snapshot Status Banner
+    Surface(
+      color = TerminalSurface,
+      shape = RoundedCornerShape(10.dp),
+      border = BorderStroke(1.dp, if (orchestratorStatus.activeSnapshotCount > 0) AnalystTint.copy(alpha = 0.6f) else TerminalBorder),
+      modifier = Modifier.fillMaxWidth()
+    ) {
+      Row(
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = if (orchestratorStatus.activeSnapshotCount > 0) {
+              "RUNNING ${orchestratorStatus.activeSnapshotSymbol ?: "Token"} • ${orchestratorStatus.activeSnapshotProgressText ?: "Snapshot..."}"
+            } else {
+              orchestratorStatus.latestGmgnSummary ?: "Standby • Waiting for PumpPortal Scout migration"
+            },
+            color = if (orchestratorStatus.activeSnapshotCount > 0) AnalystTint else TextPrimary,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+          )
+          Text(
+            text = "Slots: ${orchestratorStatus.activeSnapshotCount}/2 active • ${orchestratorStatus.queuedSnapshotCount} queued",
+            color = TextSecondary,
+            style = MaterialTheme.typography.labelSmall
+          )
+        }
+        Surface(
+          color = if (orchestratorStatus.activeSnapshotCount > 0) ProfitGreen.copy(alpha = 0.14f) else TerminalBackground,
+          shape = RoundedCornerShape(6.dp)
+        ) {
+          Text(
+            text = if (orchestratorStatus.activeSnapshotCount > 0) "LIVE" else "READY",
+            color = if (orchestratorStatus.activeSnapshotCount > 0) ProfitGreen else TextMuted,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold
+          )
+        }
+      }
+    }
+    Spacer(Modifier.height(10.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       listOf("COIN AUDITS", "MARKET INTELLIGENCE").forEachIndexed { index, label ->
         Surface(
@@ -175,9 +221,9 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
         Surface(color = decisionColor.copy(alpha = 0.13f), shape = RoundedCornerShape(7.dp)) {
           Text(
             when (audit.decision) {
-              AnalystDecision.PASS -> "LOLOS"
-              AnalystDecision.REJECTED -> "DITOLAK"
-              AnalystDecision.PENDING -> "PENDING"
+              AnalystDecision.PASS -> "BUY • LOLOS"
+              AnalystDecision.REJECTED -> "SKIP • DITOLAK"
+              AnalystDecision.PENDING -> "SKIP • PENDING"
               AnalystDecision.SKIPPED -> "SKIP"
             },
             color = decisionColor,
@@ -187,29 +233,35 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
           )
         }
       }
+      Text(
+        text = "Snapshot: ${audit.completedModules}/${audit.totalModules} modules • ${String.format(Locale.US, "%.1fs", audit.snapshotElapsedMs / 1000.0)} • ${audit.snapshotStatusLabel}" +
+          if (audit.completedModuleNames.isNotEmpty()) " (${audit.completedModuleNames.joinToString(", ")})" else "",
+        color = AnalystTint,
+        style = MaterialTheme.typography.labelSmall
+      )
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Security", audit.riskLevel)
-        Metric("Score", audit.riskScore?.let { String.format(Locale.US, "%.0f", it) } ?: "—")
+        Metric("Risk Score", audit.riskScore?.let { String.format(Locale.US, "%.0f/100", it) } ?: "—")
+        Metric("LP Burned", audit.isLpBurned?.let { if (it) "YES" else "NO" } ?: "—")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Top 10", audit.top10HoldersPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
-      }
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Dev", audit.devHoldingPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
-        Metric("Insider", audit.insiderPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
+        Metric("S / B / I", "${audit.sniperCount}S • ${audit.bundlerCount}B • ${audit.insiderCount}I")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Liquidity", audit.liquidityUsd?.let { "$${compact(it)}" } ?: "—")
+        Metric("Market Cap", audit.marketCapUsd?.let { "$${compact(it)}" } ?: "—")
+        Metric("1m Kline", if (audit.klineCandleCount > 0) "${audit.klineCandleCount} bars (${audit.klineMomentumPct?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"})" else "—")
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Metric("Market Cap / FDV", audit.marketCapUsd?.let { "USD ${compact(it)}" } ?: "—")
-      }
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("Traders PnL", audit.topTradersNetPnlUsd?.let { "${if (it >= 0) "+" else "-"}$${compact(kotlin.math.abs(it))} (${audit.profitableTradersCount}/${audit.topTradersCount})" } ?: "—")
+        Metric("Smart Money", "${audit.smartMoneyHolderCount}H / ${audit.smartMoneyTradersCount}T")
         Metric("Regime", audit.marketRegime ?: "Collecting")
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric("GMGN EV", audit.expectedNetReturnPct?.let { "${String.format(Locale.US, "%+.2f", it)}%" } ?: "—")
         Metric("P(profit)", audit.probabilityProfit?.let { "${String.format(Locale.US, "%.1f", it * 100)}%" } ?: "—")
-        Metric("P(loss)", audit.probabilityLoss?.let { "${String.format(Locale.US, "%.1f", it * 100)}%" } ?: "—")
-      }
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Metric("Order flow", if (audit.orderFlowAvailable) "Available" else "Not connected")
-      }
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Metric("Net EV", audit.expectedNetReturnPct?.let { "${String.format(Locale.US, "%+.2f", it)}%" } ?: "—")
         Metric("Confidence", audit.quantConfidence?.let { "${String.format(Locale.US, "%.0f", it * 100)}%" } ?: "—")
       }
       Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {

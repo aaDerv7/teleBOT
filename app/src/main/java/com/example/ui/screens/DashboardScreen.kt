@@ -315,9 +315,19 @@ fun DashboardScreen(
             onClick = onNavigateToSettings,
             modifier = Modifier.testTag("agent_card_scout")
           )
+          val analystSummary = when {
+            orch.activeSnapshotCount > 0 ->
+              "GMGN ${orch.activeSnapshotSymbol ?: ""} • ${orch.activeSnapshotProgressText ?: "Snapshot..."} (${orch.activeSnapshotCount}/2)"
+            !orch.latestGmgnSummary.isNullOrBlank() ->
+              orch.latestGmgnSummary
+            cfg.analystAutoEnabled ->
+              "AUTO • GMGN snapshot (Semaphore 2)"
+            else ->
+              "MANUAL • " + buildAnalystSummary(cfg.maxTop10HoldersPct, cfg.requireMintDisabled, cfg.requireFreezeDisabled)
+          }
           AgentRowCard(
             title = stringResource(R.string.agent_analyst_title),
-            summary = if (cfg.analystAutoEnabled) "AUTO • GMGN on-demand snapshot" else "MANUAL • " + buildAnalystSummary(cfg.maxTop10HoldersPct, cfg.requireMintDisabled, cfg.requireFreezeDisabled),
+            summary = analystSummary,
             status = orch.analystStatus,
             icon = Icons.Rounded.Security,
             iconTint = AnalystTint,
