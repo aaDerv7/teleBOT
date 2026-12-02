@@ -77,7 +77,7 @@ fun AnalystScreen(
     ) {
       Column {
         Text("GMGN SNAPSHOT ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-        Text("WebView Snapshot • Semaphore(2) • 10s Timeout • 5 Modules", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("WebView Snapshot • Semaphore(2) • 10s Timeout • 3 Modules", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
       }
       Surface(
         color = TerminalSurface,
@@ -247,17 +247,12 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Top 10", audit.top10HoldersPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
         Metric("Dev", audit.devHoldingPct?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "—")
-        Metric("S / B / I", "${audit.sniperCount}S • ${audit.bundlerCount}B • ${audit.insiderCount}I")
+        Metric("Regime", audit.marketRegime ?: "Collecting")
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Liquidity", audit.liquidityUsd?.let { "$${compact(it)}" } ?: "—")
         Metric("Market Cap", audit.marketCapUsd?.let { "$${compact(it)}" } ?: "—")
         Metric("1m Kline", if (audit.klineCandleCount > 0) "${audit.klineCandleCount} bars (${audit.klineMomentumPct?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"})" else "—")
-      }
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Metric("Traders PnL", audit.topTradersNetPnlUsd?.let { "${if (it >= 0) "+" else "-"}$${compact(kotlin.math.abs(it))} (${audit.profitableTradersCount}/${audit.topTradersCount})" } ?: "—")
-        Metric("Smart Money", "${audit.smartMoneyHolderCount}H / ${audit.smartMoneyTradersCount}T")
-        Metric("Regime", audit.marketRegime ?: "Collecting")
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("GMGN EV", audit.expectedNetReturnPct?.let { "${String.format(Locale.US, "%+.2f", it)}%" } ?: "—")
