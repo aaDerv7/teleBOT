@@ -47,7 +47,7 @@ data class SnapshotProgressUpdate(
     val mint: String,
     val partialResult: TokenAnalysisResult,
     val completedModules: Int,
-    val totalModules: Int = 5,
+    val totalModules: Int = 3,
     val elapsedMs: Long,
     val completedModuleNames: Set<String>,
     val endpointStatuses: List<EndpointFetchStatus>
@@ -60,7 +60,7 @@ data class SnapshotOutcome(
     val didError: Boolean,
     val elapsedMs: Long,
     val completedModules: Int,
-    val totalModules: Int = 5,
+    val totalModules: Int = 3,
     val endpointStatuses: List<EndpointFetchStatus>
 )
 
