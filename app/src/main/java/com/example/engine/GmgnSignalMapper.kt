@@ -210,6 +210,11 @@ object GmgnSignalMapper {
           null -> reasons += "Freeze authority data unavailable"
         }
       }
+      if (security.top10HoldersPct == null) {
+        reasons += "Top 10 holder data unavailable"
+      } else if (security.top10HoldersPct > config.maxTop10HoldersPct) {
+        reasons += "Top 10 holders ${formatPct(security.top10HoldersPct)}% > ${formatPct(config.maxTop10HoldersPct)}%"
+      }
       if (security.devHoldingPct == null) {
         reasons += "Creator holding data unavailable"
       } else if (security.devHoldingPct > config.maxDevHoldingPct) {
@@ -303,6 +308,8 @@ object GmgnSignalMapper {
     var score = (result.security.rugRatio.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0) * 0.50
     if (result.security.isMintable) score += 25.0
     if (result.security.isFreezable) score += 25.0
+    val top10 = security?.top10HoldersPct ?: result.security.top10HolderPercent
+    if (top10 > 20.0) score += ((top10 - 20.0) * 0.6).coerceAtMost(20.0)
     val devPct = security?.devHoldingPct ?: result.info.devHoldingPercent
     if (devPct > 3.0) score += ((devPct - 3.0) * 1.2).coerceAtMost(15.0)
     if (result.security.isLpBurned) score -= 8.0
