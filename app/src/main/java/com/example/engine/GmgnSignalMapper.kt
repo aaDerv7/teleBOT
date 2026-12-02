@@ -103,7 +103,7 @@ object GmgnSignalMapper {
         riskText.contains("WARN", true) || riskText.contains("MEDIUM", true) -> "Warn"
         riskText.contains("SAFE", true) || riskText.contains("LOW", true) -> "Safe"
         result.security.rugRatio >= 50.0 || result.security.isMintable || result.security.isFreezable -> "Danger"
-        result.security.top10HolderPercent >= 35.0 || result.bundlerCount >= 3 || result.sniperCount > config.maxSnipersCount -> "Warn"
+        result.security.top10HolderPercent >= 35.0 -> "Warn"
         result.security.isLpBurned || result.security.top10HolderPercent > 0.0 -> "Safe"
         else -> "Unknown"
       }
@@ -125,7 +125,7 @@ object GmgnSignalMapper {
         freezeDisabled = if (hasFreezeAuthority) !result.security.isFreezable else null,
         top10HoldersPct = result.security.top10HolderPercent.takeIf { hasTop10Data && it.isFinite() },
         devHoldingPct = result.info.devHoldingPercent.takeIf { hasDevHoldingData && infoReady && it.isFinite() },
-        insiderPct = insiderPct,
+        insiderPct = null,
         risks = buildList {
           if (result.security.isMintable) add("Mint authority active")
           if (result.security.isFreezable) add("Freeze authority active")
