@@ -479,7 +479,6 @@ class AgentOrchestrator(
       persistedTicks = persistedTicks,
       securityJson = capturedSecurityJson.get(),
       infoJson = capturedInfoJson.get(),
-      holdersJson = capturedHolderJson.get()
     )
 
     evaluateMappedCandidate(candidate, config, mapped)
@@ -487,7 +486,7 @@ class AgentOrchestrator(
     repository.addLog(
       AgentType.ANALYST,
       if (mapped.snapshotComplete) LogLevel.INFO else LogLevel.WARN,
-      "GMGN SNAPSHOT ${if (mapped.snapshotComplete) "COMPLETE" else "INCOMPLETE"} • ${mapped.market.symbol} • ${mapped.completedModules}/${mapped.totalModules} modules • ${mapped.elapsedMs}ms • Kline ${mapped.klineCandleCount} • Holders ${outcome.result.sniperCount}S/${outcome.result.bundlerCount}B/${outcome.result.insiderCount}I • Traders ${mapped.topTradersCount} (${formatSignedUsdQuick(mapped.topTradersNetPnlUsd)}) • ${mapped.signalAction} • EV ${formatSignedPct(mapped.expectedEvPct)} • Risk ${mapped.compositeRiskScore.toInt()}",
+      "GMGN SNAPSHOT ${if (mapped.snapshotComplete) "COMPLETE" else "INCOMPLETE"} • ${mapped.market.symbol} • ${mapped.completedModules}/${mapped.totalModules} modules • ${mapped.elapsedMs}ms • Kline ${mapped.klineCandleCount} • ${mapped.signalAction} • EV ${formatSignedPct(mapped.expectedEvPct)} • Risk ${mapped.compositeRiskScore.toInt()}",
       candidate.contractAddress
     )
   }
