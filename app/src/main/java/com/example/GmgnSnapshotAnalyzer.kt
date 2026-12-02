@@ -80,7 +80,7 @@ interface SnapshotAnalyzer {
  * 1. Programmatically creates a fresh lightweight 1dp x 1dp (alpha = 0f) WebView.
  *    Blocks heavy images, fonts, media, and analytics to prevent Chromium renderer OOM crashes (`code -1`).
  * 2. Injects fetch / XHR / WebSocket interceptors on page start & finish for `https://gmgn.ai/sol/token/{mint}`.
- * 3. Collects all 5 target modules in parallel (`tokenInfo & pool`, `security`, `holders`, `traders`, `kline1m`)
+ * 3. Collects the 3 required modules in parallel (`tokenInfo & pool`, `security`, `kline1m`)
  *    and exits early as soon as all 5 modules are populated.
  * 4. Enforces a hard timeout of 10,000 ms (`withTimeoutOrNull(10_000L)`), preserving all partial data.
  * 5. Guarantees full WebView cleanup (`stopLoading`, `onPause`, `removeView`, `clearHistory`, `destroy`) in `finally`.
@@ -147,7 +147,7 @@ class GmgnSnapshotAnalyzer(
         val moduleStatusMap = LinkedHashMap<String, Int>()
         val modulePreviewMap = LinkedHashMap<String, String>()
 
-        val allFiveModulesDone = CompletableDeferred<Unit>()
+        val requiredModulesDone = CompletableDeferred<Unit>()
         var didCrashOrFatalError = false
         var ephemeralWebView: WebView? = null
         var tickerJob: Job? = null
@@ -156,8 +156,6 @@ class GmgnSnapshotAnalyzer(
             val moduleChecks = listOf(
                 Triple("info", "TokenInfo & Pool", isTokenInfoModuleReady(result)),
                 Triple("security", "Security", isSecurityModuleReady(result)),
-                Triple("holders", "Holders", isHoldersModuleReady(result)),
-                Triple("traders", "Traders", isTradersModuleReady(result)),
                 Triple("kline", "Kline 1m", isKlineModuleReady(result))
             )
             return moduleChecks.map { (key, label, ready) ->
@@ -181,8 +179,6 @@ class GmgnSnapshotAnalyzer(
             val done = linkedSetOf<String>()
             if (isTokenInfoModuleReady(result)) done.add("TokenInfo & Pool")
             if (isSecurityModuleReady(result)) done.add("Security")
-            if (isHoldersModuleReady(result)) done.add("Holders")
-            if (isTradersModuleReady(result)) done.add("Traders")
             if (isKlineModuleReady(result)) done.add("Kline 1m")
             return done
         }
@@ -215,8 +211,8 @@ class GmgnSnapshotAnalyzer(
                 isComplete = doneSet.size >= TOTAL_MODULES
             }
             onProgress(update)
-            if (isComplete && !allFiveModulesDone.isCompleted) {
-                allFiveModulesDone.complete(Unit)
+            if (isComplete && !requiredModulesDone.isCompleted) {
+                requiredModulesDone.complete(Unit)
             }
         }
 
@@ -273,20 +269,6 @@ class GmgnSnapshotAnalyzer(
                                 moduleUrlMap["security"] = url
                                 moduleStatusMap["security"] = statusCode
                                 modulePreviewMap["security"] = body.take(3_000)
-                            }
-                            if ((!isHoldersModuleReady(before) && isHoldersModuleReady(merged)) ||
-                                url.contains("holder", ignoreCase = true)
-                            ) {
-                                moduleUrlMap["holders"] = url
-                                moduleStatusMap["holders"] = statusCode
-                                modulePreviewMap["holders"] = body.take(3_000)
-                            }
-                            if ((!isTradersModuleReady(before) && isTradersModuleReady(merged)) ||
-                                url.contains("trader", ignoreCase = true)
-                            ) {
-                                moduleUrlMap["traders"] = url
-                                moduleStatusMap["traders"] = statusCode
-                                modulePreviewMap["traders"] = body.take(3_000)
                             }
                             if ((!isKlineModuleReady(before) && isKlineModuleReady(merged)) ||
                                 url.contains("kline", ignoreCase = true) ||
@@ -484,8 +466,8 @@ class GmgnSnapshotAnalyzer(
                                 contractAddress = cleanMint
                             )
                         )
-                        if (!allFiveModulesDone.isCompleted) {
-                            allFiveModulesDone.complete(Unit)
+                        if (!requiredModulesDone.isCompleted) {
+                            requiredModulesDone.complete(Unit)
                         }
                         return true
                     }
@@ -496,14 +478,14 @@ class GmgnSnapshotAnalyzer(
             }
 
             tickerJob = parseScope.launch {
-                while (isActive && !allFiveModulesDone.isCompleted) {
+                while (isActive && !requiredModulesDone.isCompleted) {
                     emitSnapshotProgress()
                     delay(500L)
                 }
             }
 
             val finishedBeforeTimeout = withTimeoutOrNull(HARD_TIMEOUT_MS) {
-                allFiveModulesDone.await()
+                requiredModulesDone.await()
                 true
             } ?: false
 
@@ -643,12 +625,6 @@ class GmgnSnapshotAnalyzer(
             r.security.devRiskStatus != "UNKNOWN" ||
             r.security.isLpBurned
 
-    private fun isHoldersModuleReady(r: TokenAnalysisResult): Boolean =
-        r.holders.isNotEmpty()
-
-    private fun isTradersModuleReady(r: TokenAnalysisResult): Boolean =
-        r.traders.isNotEmpty()
-
     private fun isKlineModuleReady(r: TokenAnalysisResult): Boolean =
         r.kline.candles.isNotEmpty()
 
@@ -681,7 +657,7 @@ class GmgnSnapshotAnalyzer(
         private const val TAG = "GmgnSnapshotAnalyzer"
         const val GMGN_BASE_URL = "https://gmgn.ai"
         const val HARD_TIMEOUT_MS = 10_000L
-        const val TOTAL_MODULES = 5
+        const val TOTAL_MODULES = 3
 
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
