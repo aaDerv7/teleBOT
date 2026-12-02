@@ -229,19 +229,6 @@ object GmgnSignalMapper {
       if (security.riskLevel.equals("Unknown", true) || security.riskLevel.equals("Partial", true)) {
         reasons += "${security.source} security snapshot is partial • missing fields remain UNKNOWN"
       }
-      if (config.targetPool != TargetPool.ALL) {
-        val poolKnown = resolvedPool.isNotBlank() && !resolvedPool.equals("unknown", true)
-        if (!poolKnown) {
-          reasons += "Target pool unresolved; waiting for DEX metadata"
-        } else {
-          val matchesTarget = when (config.targetPool) {
-            TargetPool.ALL -> true
-            TargetPool.RAYDIUM -> resolvedPool.equals("Raydium", true)
-            TargetPool.PUMPSWAP -> resolvedPool.equals("PumpSwap", true)
-          }
-          if (!matchesTarget) reasons += "Target pool mismatch: $resolvedPool != ${config.targetPool.label}"
-        }
-      }
       if (liquidity <= 0.0) reasons += "Liquidity data unavailable"
       if (marketCap <= 0.0) reasons += "Market cap / FDV unavailable"
       else if (marketCap > config.maxMarketCapUsd) {
@@ -254,7 +241,6 @@ object GmgnSignalMapper {
         it.contains(" > ") ||
         it.contains("Danger", true) ||
         it.contains("High bundler", true) ||
-        it.startsWith("Target pool mismatch")
     }
 
     val decision = when {
