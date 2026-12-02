@@ -429,14 +429,6 @@ class AgentOrchestrator(
             endpointUrl.contains("top_holders") || endpointUrl.contains("holders") -> capturedHolderJson.set(endpoint.payloadJson)
             endpointUrl.contains("/tokens/sol/") -> capturedInfoJson.set(endpoint.payloadJson)
           }
-          scope.launch {
-            repository.addLog(
-              AgentType.ANALYST,
-              if (endpoint.sourceType == "SYS") LogLevel.WARN else LogLevel.INFO,
-              "GMGN CAPTURE • ${endpoint.summaryLabel} • ${endpoint.httpStatus?.let { "HTTP $it" } ?: endpoint.sourceType}",
-              candidate.contractAddress
-            )
-          }
         }
       )
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
