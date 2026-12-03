@@ -1582,7 +1582,7 @@ class AgentOrchestrator(
     val liquidityAssessment = LiquidityAwareExitEngine.assess(liquidityHistory, liquidityUsd)
     if (liquidityAssessment.collapsed) {
       repository.addLog(AgentType.RISK, LogLevel.WARN,
-        "LIQUIDITY COLLAPSE • ${updated.symbol} • drop ${String.format(Locale.US, "%.1f", liquidityAssessment.dropPct)}% • liquidity ${formatCompact(liquidityUsd)} • emergency full exit requested",
+        "LIQUIDITY COLLAPSE CONFIRMED • ${updated.symbol} • drop ${String.format(Locale.US, "%.1f", liquidityAssessment.dropPct)}% • baseline ${formatCompact(liquidityAssessment.baselineLiquidityUsd)} • current ${formatCompact(liquidityUsd)} • confirmations ${liquidityAssessment.confirmationSamples}/2 • emergency full exit requested",
         updated.contractAddress)
     }
     val (exitFeatures, _) = marketContextForMint(updated.contractAddress)
