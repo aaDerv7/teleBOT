@@ -127,6 +127,15 @@ class DynamicExitPolicyTest {
     assertEquals(0, assessment.confirmationSamples)
   }
 
+  @Test fun missingLiquiditySampleBreaksConsecutiveConfirmation() {
+    val assessment = LiquidityAwareExitEngine.assess(
+      listOf(100.0, 100.0, 100.0, 50.0, 0.0, 48.0),
+      48.0
+    )
+    assertEquals(false, assessment.collapsed)
+    assertEquals(1, assessment.confirmationSamples)
+  }
+
   @Test fun unavailableLiquidityNeverCountsAsCollapse() {
     val assessment = LiquidityAwareExitEngine.assess(listOf(100.0, 100.0, 100.0, 50.0), 0.0)
     assertEquals(false, assessment.collapsed)
