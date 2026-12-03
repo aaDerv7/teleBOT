@@ -2,6 +2,7 @@ package com.example
 
 import com.example.engine.DynamicExitPolicy
 import com.example.engine.DynamicExitTrigger
+import com.example.engine.LiquidityAwareExitEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -105,4 +106,31 @@ class DynamicExitPolicyTest {
     assertEquals(20.0, weak, 0.0001)
     assertEquals(25.0, volatile, 0.0001)
   }
+  @Test fun singleLiquiditySpikeIsSuspectedButDoesNotTriggerCollapse() {
+    val assessment = LiquidityAwareExitEngine.assess(listOf(100.0, 100.0, 100.0, 50.0), 50.0)
+    assertEquals(false, assessment.collapsed)
+    assertEquals(50.0, assessment.dropPct, 0.0001)
+    assertEquals(1, assessment.confirmationSamples)
+  }
+
+  @Test fun twoConsecutiveLiquidityDropsConfirmCollapse() {
+    val assessment = LiquidityAwareExitEngine.assess(listOf(100.0, 100.0, 100.0, 50.0, 48.0), 48.0)
+    assertEquals(true, assessment.collapsed)
+    assertEquals(52.0, assessment.dropPct, 0.0001)
+    assertEquals(2, assessment.confirmationSamples)
+    assertEquals(100.0, assessment.baselineLiquidityUsd, 0.0001)
+  }
+
+  @Test fun recoveryBetweenDropsResetsCollapseConfirmation() {
+    val assessment = LiquidityAwareExitEngine.assess(listOf(100.0, 100.0, 100.0, 50.0, 90.0), 90.0)
+    assertEquals(false, assessment.collapsed)
+    assertEquals(1, assessment.confirmationSamples)
+  }
+
+  @Test fun unavailableLiquidityNeverCountsAsCollapse() {
+    val assessment = LiquidityAwareExitEngine.assess(listOf(100.0, 100.0, 100.0, 50.0), 0.0)
+    assertEquals(false, assessment.collapsed)
+    assertEquals(0, assessment.confirmationSamples)
+  }
+
 }
