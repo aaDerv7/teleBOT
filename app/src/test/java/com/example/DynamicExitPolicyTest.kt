@@ -133,7 +133,7 @@ class DynamicExitPolicyTest {
       48.0
     )
     assertEquals(false, assessment.collapsed)
-    assertEquals(1, assessment.confirmationSamples)
+    assertEquals(0, assessment.confirmationSamples)
   }
 
   @Test fun unavailableLiquidityNeverCountsAsCollapse() {
