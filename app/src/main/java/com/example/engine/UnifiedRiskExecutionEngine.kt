@@ -52,23 +52,66 @@ data class LiquidityCollapseAssessment(
   val collapsed: Boolean,
   val dropPct: Double,
   val currentLiquidityUsd: Double,
-  val reason: String
+  val reason: String,
+  val baselineLiquidityUsd: Double = 0.0,
+  val confirmationSamples: Int = 0
 )
 
-/** Detects abrupt pool-liquidity deterioration; it cannot guarantee an executable exit. */
+/**
+ * Requires two consecutive valid RISK samples to confirm a 45%+ liquidity drop.
+ * A single outlier is only suspected, never an exit trigger. This is a liquidity
+ * signal only; it does not prove that an on-chain sell is executable.
+ */
 object LiquidityAwareExitEngine {
+  private const val COLLAPSE_DROP_PCT = 45.0
+  private const val REQUIRED_CONFIRMATIONS = 2
+
   fun assess(recentLiquidityUsd: List<Double>, currentLiquidityUsd: Double): LiquidityCollapseAssessment {
     val valid = recentLiquidityUsd.filter { it.isFinite() && it > 0.0 }
-    if (currentLiquidityUsd <= 0.0 || valid.size < 3) {
-      return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "insufficient liquidity history")
+    if (!currentLiquidityUsd.isFinite() || currentLiquidityUsd <= 0.0 || valid.isEmpty()) {
+      return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "liquidity unavailable; not treated as collapse")
     }
-    val baseline = valid.dropLast(1).takeLast(3).average().takeIf { it > 0.0 } ?: valid.average()
+    if (valid.size < 4) {
+      return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "insufficient baseline history")
+    }
+
+    val hasConfirmationWindow = valid.size >= 5
+    val baselineSamples = if (hasConfirmationWindow) {
+      valid.dropLast(REQUIRED_CONFIRMATIONS).takeLast(3)
+    } else {
+      valid.dropLast(1).takeLast(3)
+    }
+    if (baselineSamples.size < 3) {
+      return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "insufficient baseline history")
+    }
+
+    val baseline = baselineSamples.average()
+    if (!baseline.isFinite() || baseline <= 0.0) {
+      return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "invalid liquidity baseline")
+    }
     val dropPct = ((baseline - currentLiquidityUsd) / baseline * 100.0).coerceAtLeast(0.0)
-    val collapsed = dropPct >= 45.0
+    val confirmationSamples = if (hasConfirmationWindow) {
+      valid.takeLast(REQUIRED_CONFIRMATIONS).count { sample ->
+        ((baseline - sample) / baseline * 100.0) >= COLLAPSE_DROP_PCT
+      }
+    } else {
+      if (dropPct >= COLLAPSE_DROP_PCT) 1 else 0
+    }
+    val collapsed = confirmationSamples >= REQUIRED_CONFIRMATIONS
+    val reason = when {
+      collapsed -> "confirmed liquidity drop " + String.format(Locale.US, "%.1f", dropPct) +
+        "%; $confirmationSamples/$REQUIRED_CONFIRMATIONS consecutive samples"
+      confirmationSamples == 1 -> "suspected liquidity drop " + String.format(Locale.US, "%.1f", dropPct) +
+        "%; waiting for confirmation"
+      else -> "liquidity within normal band"
+    }
     return LiquidityCollapseAssessment(
-      collapsed, dropPct, currentLiquidityUsd,
-      if (collapsed) "liquidity dropped " + String.format(Locale.US, "%.1f", dropPct) + "% from recent baseline"
-      else "liquidity within normal band"
+      collapsed = collapsed,
+      dropPct = dropPct,
+      currentLiquidityUsd = currentLiquidityUsd,
+      reason = reason,
+      baselineLiquidityUsd = baseline,
+      confirmationSamples = confirmationSamples
     )
   }
 }
