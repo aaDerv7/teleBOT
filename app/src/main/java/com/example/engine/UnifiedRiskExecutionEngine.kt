@@ -91,9 +91,9 @@ object LiquidityAwareExitEngine {
     }
     val dropPct = ((baseline - currentLiquidityUsd) / baseline * 100.0).coerceAtLeast(0.0)
     val confirmationSamples = if (hasConfirmationWindow) {
-      valid.takeLast(REQUIRED_CONFIRMATIONS).count { sample ->
+      valid.asReversed().take(REQUIRED_CONFIRMATIONS).takeWhile { sample ->
         ((baseline - sample) / baseline * 100.0) >= COLLAPSE_DROP_PCT
-      }
+      }.size
     } else {
       if (dropPct >= COLLAPSE_DROP_PCT) 1 else 0
     }
