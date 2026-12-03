@@ -71,15 +71,18 @@ object LiquidityAwareExitEngine {
     if (!currentLiquidityUsd.isFinite() || currentLiquidityUsd <= 0.0 || valid.isEmpty()) {
       return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "liquidity unavailable; not treated as collapse")
     }
-    if (valid.size < 4) {
-      return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "insufficient baseline history")
-    }
 
-    val hasConfirmationWindow = valid.size >= 5
+    // Invalid/missing samples remain gaps: filtering them must not make two
+    // non-adjacent observations appear to be consecutive confirmations.
+    val latestTwoAreValid = recentLiquidityUsd.size >= 2 &&
+      recentLiquidityUsd.takeLast(2).all { it.isFinite() && it > 0.0 }
+    val hasConfirmationWindow = latestTwoAreValid && recentLiquidityUsd.size >= 5
     val baselineSamples = if (hasConfirmationWindow) {
-      valid.dropLast(REQUIRED_CONFIRMATIONS).takeLast(3)
+      recentLiquidityUsd.dropLast(REQUIRED_CONFIRMATIONS)
+        .filter { it.isFinite() && it > 0.0 }.takeLast(3)
     } else {
-      valid.dropLast(1).takeLast(3)
+      recentLiquidityUsd.dropLast(1)
+        .filter { it.isFinite() && it > 0.0 }.takeLast(3)
     }
     if (baselineSamples.size < 3) {
       return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "insufficient baseline history")
@@ -91,7 +94,7 @@ object LiquidityAwareExitEngine {
     }
     val dropPct = ((baseline - currentLiquidityUsd) / baseline * 100.0).coerceAtLeast(0.0)
     val confirmationSamples = if (hasConfirmationWindow) {
-      valid.asReversed().take(REQUIRED_CONFIRMATIONS).takeWhile { sample ->
+      recentLiquidityUsd.takeLast(REQUIRED_CONFIRMATIONS).asReversed().takeWhile { sample ->
         ((baseline - sample) / baseline * 100.0) >= COLLAPSE_DROP_PCT
       }.size
     } else {
