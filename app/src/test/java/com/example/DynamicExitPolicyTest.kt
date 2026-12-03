@@ -124,7 +124,7 @@ class DynamicExitPolicyTest {
   @Test fun recoveryBetweenDropsResetsCollapseConfirmation() {
     val assessment = LiquidityAwareExitEngine.assess(listOf(100.0, 100.0, 100.0, 50.0, 90.0), 90.0)
     assertEquals(false, assessment.collapsed)
-    assertEquals(1, assessment.confirmationSamples)
+    assertEquals(0, assessment.confirmationSamples)
   }
 
   @Test fun unavailableLiquidityNeverCountsAsCollapse() {
