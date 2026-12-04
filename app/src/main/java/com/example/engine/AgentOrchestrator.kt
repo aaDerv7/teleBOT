@@ -52,12 +52,17 @@ private data class JupiterRiskMarketData(
   val liquidityUsd: Double,
   val marketCapUsd: Double,
   val priceUsd: Double?,
-  val pool: String
+  val pool: String,
+  val blockId: Long? = null,
+  val quoteCreatedAtMillis: Long? = null,
+  val fetchedAtMillis: Long = System.currentTimeMillis(),
+  val hasDirectLiquidity: Boolean = true
 )
 
 private data class ReentryRiskWatch(
   val symbol: String,
   val pool: String,
+  val totalSupply: Double?,
   val queuedAtMillis: Long,
   val deferred: CompletableDeferred<JupiterRiskMarketData?>
 )
@@ -91,6 +96,8 @@ class AgentOrchestrator(
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 1_050L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
+    private const val SOL_PRICE_REFRESH_INTERVAL_MS = 30_000L
+    private const val WSOL_MINT = "So11111111111111111111111111111111111111112"
     const val MAX_CONCURRENT_GMGN_SNAPSHOTS = 2
   }
 
@@ -111,6 +118,8 @@ class AgentOrchestrator(
 
   private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 8)
   private val jupiterRisk = JupiterRiskClient { walletStore.jupiterApiKey() }
+  private val riskMintPool = RiskMintPool(maxPoolSize = JupiterRiskClient.MAX_MINTS_PER_BATCH)
+  private val exitConfirmationTracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
   private val reentryRiskWatchlist = ConcurrentHashMap<String, ReentryRiskWatch>()
@@ -123,6 +132,10 @@ class AgentOrchestrator(
   private val mintEntryMutexes = ConcurrentHashMap<String, Mutex>()
   private var reservedLiveEntrySol = 0.0
   @Volatile private var recentConfirmationLatencyMs = 0L
+  @Volatile private var lastSolPriceSyncAtMs = 0L
+  @Volatile private var lastBacktestSummaryAtMs = 0L
+  @Volatile private var cachedPaperPeakLearning: PeakCaptureLearningProfile? = null
+  @Volatile private var cachedLivePeakLearning: PeakCaptureLearningProfile? = null
 
   private var pipelineJobs: List<Job> = emptyList()
 
@@ -162,6 +175,7 @@ class AgentOrchestrator(
         LogLevel.INFO,
         "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal New Migrated Coin"
       )
+      refreshBacktestTournamentSummary(cfg, force = false)
     }
 
     val pumpPortalDiagnosticsJob = scope.launch {
@@ -270,6 +284,7 @@ class AgentOrchestrator(
     pipelineJobs.forEach { it.cancel() }
     pipelineJobs = emptyList()
     pumpPortal.stop()
+    exitConfirmationTracker.clearAll()
     activeSnapshotCounter.set(0)
     queuedSnapshotCounter.set(0)
     activeSnapshotLabels.clear()
@@ -466,7 +481,8 @@ class AgentOrchestrator(
         buyVolumeUsd = it.buyVolumeUsd,
         sellVolumeUsd = it.sellVolumeUsd,
         buyCount = it.buyCount,
-        sellCount = it.sellCount
+        sellCount = it.sellCount,
+        source = it.source
       )
     }
 
@@ -586,6 +602,12 @@ class AgentOrchestrator(
     val decision = mapped.decision
     val reasons = mapped.reasons
 
+    val resolvedTotalSupply = market.totalSupply
+      ?: if (market.marketCapUsd > 0.0 && market.priceUsd > 0.0) {
+        market.marketCapUsd / market.priceUsd
+      } else null
+    riskMintPool.cacheTotalSupply(candidate.contractAddress, resolvedTotalSupply)
+
     val audit = AnalystAuditRecord(
       mint = candidate.contractAddress,
       symbol = market.symbol,
@@ -631,7 +653,8 @@ class AgentOrchestrator(
       topTradersNetPnlUsd = mapped.topTradersNetPnlUsd,
       profitableTradersCount = mapped.profitableTradersCount,
       smartMoneyTradersCount = mapped.smartMoneyTradersCount,
-      gmgnSignalCount = mapped.gmgnSignalCount
+      gmgnSignalCount = mapped.gmgnSignalCount,
+      totalSupply = resolvedTotalSupply
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
@@ -891,6 +914,8 @@ class AgentOrchestrator(
       }
       val entryCostSol = entrySizeSol + buyFeeEstimateSol
       val entryMc = report.marketCapUsd ?: return
+      val buyMarket = repository.getMarketTicks(report.mint, 1).lastOrNull()
+      val entrySupply = resolveTotalSupply(report.mint, report.totalSupply, entryMc, buyMarket?.priceUsd)
       val openResult = repository.openPosition(
         contractAddress = report.mint, symbol = report.symbol, pool = pool,
         entryMarketCapUsd = entryMc, investedSol = entryCostSol, isPaper = true,
@@ -898,10 +923,12 @@ class AgentOrchestrator(
         maxEntriesPerMint = config.maxEntriesPerMint,
         maxExposurePerMintSol = exposureLimit,
         principalSol = entrySizeSol,
-        predictionId = report.predictionId
+        predictionId = report.predictionId,
+        totalSupply = entrySupply
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
+        riskMintPool.enrollActivePosition(opened.contractAddress, entrySupply)
         repository.initializePositionHarvest(opened.id, 1.0) // Paper uses one synthetic whole-position unit; percentages remain exact.
         repository.attachPredictionToPosition(report.predictionId, opened.id)
         repository.recordExecution(TradeExecutionEntity(
@@ -914,21 +941,23 @@ class AgentOrchestrator(
           liquiditySnapshotUsd = report.liquidityUsd,
           notes = "Paper execution; token quantity and realized market slippage are not simulated."
         ))
-        val buyMarket = repository.getMarketTicks(report.mint, 1).lastOrNull()
+        val poolSnapshot = riskMintPool.lastSnapshot(report.mint)
         recordLifecycleSnapshot(
           positionId = opened.id, mint = report.mint, symbol = report.symbol, pool = pool,
           mode = "PAPER", eventType = "BUY", executionPriceSolPerToken = null,
           tokenAmountDelta = null, walletDeltaSol = -entryCostSol, networkFeeSol = buyFeeEstimateSol,
-          netPnlSol = null, marketPriceUsd = buyMarket?.priceUsd, marketCapUsd = entryMc,
+          netPnlSol = null, marketPriceUsd = buyMarket?.priceUsd ?: poolSnapshot?.priceUsd, marketCapUsd = entryMc,
           liquidityUsd = report.liquidityUsd, momentumPct = report.momentumPct,
           volatilityPct = report.volatilityPct, liquidityChangePct = report.liquidityChangePct,
           probabilityProfit = report.probabilityProfit, expectedNetReturnPct = report.expectedNetReturnPct,
           predictionId = report.predictionId, transactionSignature = null,
-          marketTimestampMillis = buyMarket?.timestampMillis ?: report.checkedAtMillis
+          marketTimestampMillis = buyMarket?.timestampMillis ?: report.checkedAtMillis,
+          blockId = poolSnapshot?.blockId,
+          marketContextSource = if (report.isReentryQuant) "Jupiter Price V3 / SELL anchor" else "GMGN initial snapshot"
         )
         repository.addLog(
         AgentType.SNIPER, LogLevel.EXEC,
-        "PAPER BUY ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL + est. fee ${String.format(Locale.US, "%.4f", buyFeeEstimateSol)} SOL @ MC ${formatCompact(entryMc)}",
+        "PAPER BUY ${report.symbol} • ${String.format(Locale.US, "%.3f", entrySizeSol)} SOL + est. fee ${String.format(Locale.US, "%.4f", buyFeeEstimateSol)} SOL @ MC ${formatCompact(entryMc)} • pool ${riskMintPool.activeSize()}/${JupiterRiskClient.MAX_MINTS_PER_BATCH}",
         report.mint)
       } else repository.addLog(
         AgentType.SNIPER, LogLevel.WARN,
@@ -1051,14 +1080,18 @@ class AgentOrchestrator(
           report.mint)
       }
       val entryMc = report.marketCapUsd ?: return
+      val buyMarket = repository.getMarketTicks(report.mint, 1).lastOrNull()
+      val entrySupply = resolveTotalSupply(report.mint, report.totalSupply, entryMc, buyMarket?.priceUsd)
       val openResult = repository.openPosition(
         report.mint, report.symbol, pool, entryMc, recordedCostSol, false,
         config.solPriceUsd, report.tokenName, report.imageUrl, config.maxEntriesPerMint,
         config.maxExposurePerMintSol, allocation.entrySizeSol,
-        predictionId = report.predictionId
+        predictionId = report.predictionId,
+        totalSupply = entrySupply
       )
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
+        riskMintPool.enrollActivePosition(opened.contractAddress, entrySupply)
         // Live harvest is enabled only when the confirmed BUY transaction supplied an actual token delta.
         repository.initializePositionHarvest(opened.id, settlement?.tokenAmountDelta?.takeIf { it > 0.0 }?.let { kotlin.math.abs(it) })
         repository.attachPredictionToPosition(report.predictionId, opened.id)
@@ -1080,7 +1113,7 @@ class AgentOrchestrator(
           parseStatus = settlement?.parseStatus,
           notes = if (settlement == null) "Settlement unavailable; recorded cost uses estimate." else "Confirmed wallet settlement."
         ))
-        val buyMarket = repository.getMarketTicks(report.mint, 1).lastOrNull()
+        val poolSnapshot = riskMintPool.lastSnapshot(report.mint)
         recordLifecycleSnapshot(
           positionId = opened.id, mint = report.mint, symbol = report.symbol, pool = pool,
           mode = "LIVE", eventType = "BUY",
@@ -1088,16 +1121,18 @@ class AgentOrchestrator(
           tokenAmountDelta = settlement?.tokenAmountDelta,
           walletDeltaSol = settlement?.walletDeltaSol,
           networkFeeSol = settlement?.networkFeeSol, netPnlSol = null,
-          marketPriceUsd = buyMarket?.priceUsd, marketCapUsd = entryMc, liquidityUsd = report.liquidityUsd,
+          marketPriceUsd = buyMarket?.priceUsd ?: poolSnapshot?.priceUsd, marketCapUsd = entryMc, liquidityUsd = report.liquidityUsd,
           momentumPct = report.momentumPct, volatilityPct = report.volatilityPct,
           liquidityChangePct = report.liquidityChangePct,
           probabilityProfit = report.probabilityProfit, expectedNetReturnPct = report.expectedNetReturnPct,
           predictionId = report.predictionId, transactionSignature = signature,
-          marketTimestampMillis = buyMarket?.timestampMillis ?: report.checkedAtMillis
+          marketTimestampMillis = buyMarket?.timestampMillis ?: report.checkedAtMillis,
+          blockId = poolSnapshot?.blockId,
+          marketContextSource = if (report.isReentryQuant) "Jupiter Price V3 / SELL anchor" else "GMGN initial snapshot"
         )
         // openPosition already deducts the confirmed entry from the shared Wallet balance.
         repository.addLog(AgentType.SNIPER, LogLevel.PASS,
-          "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", allocation.entrySizeSol)} SOL • ${signature.take(10)}…",
+          "LIVE ENTRY confirmed ${report.symbol} • ${String.format(Locale.US, "%.3f", allocation.entrySizeSol)} SOL • pool ${riskMintPool.activeSize()}/${JupiterRiskClient.MAX_MINTS_PER_BATCH} • ${signature.take(10)}…",
           report.mint)
       } else repository.addLog(
         AgentType.SNIPER, LogLevel.ERROR,
@@ -1395,6 +1430,10 @@ class AgentOrchestrator(
         notes = "Confirmed SELL settlement; swap-level token delta and effective price are recorded when available."
       ))
       val sellMarket = repository.getMarketTicks(position.contractAddress, 1).lastOrNull()
+      val poolSnapshot = riskMintPool.lastSnapshot(position.contractAddress)
+      val sellPriceUsd = poolSnapshot?.priceUsd ?: sellMarket?.priceUsd
+      val sellMarketCapUsd = poolSnapshot?.marketCapUsd ?: sellMarket?.marketCapUsd ?: position.currentMarketCapUsd
+      val sellSnapshotLiquidity = poolSnapshot?.liquidityUsd ?: sellMarket?.liquidityUsd
       val harvestAfter = if (harvestEnabled) DynamicHarvestPolicy.reconcile(
         position.initialTokenAmount!!, position.confirmedSoldTokenAmount, soldTokenAmount!!
       ) else null
@@ -1414,13 +1453,15 @@ class AgentOrchestrator(
         executionPriceSolPerToken = settlement.effectivePriceSolPerToken,
         tokenAmountDelta = settlement.tokenAmountDelta,
         walletDeltaSol = settlement.walletDeltaSol, networkFeeSol = settlement.networkFeeSol,
-        netPnlSol = realizedNetPnlSol, marketPriceUsd = sellMarket?.priceUsd,
-        marketCapUsd = sellMarket?.marketCapUsd ?: position.currentMarketCapUsd, liquidityUsd = sellMarket?.liquidityUsd,
+        netPnlSol = realizedNetPnlSol, marketPriceUsd = sellPriceUsd,
+        marketCapUsd = sellMarketCapUsd, liquidityUsd = sellSnapshotLiquidity,
         momentumPct = sellFeatures.momentumPct, volatilityPct = sellFeatures.volatilityPct,
         liquidityChangePct = sellFeatures.liquidityChangePct,
         probabilityProfit = null, expectedNetReturnPct = null,
         predictionId = position.predictionId, transactionSignature = signature,
-        marketTimestampMillis = sellMarket?.timestampMillis,
+        marketTimestampMillis = poolSnapshot?.fetchedAtMillis ?: sellMarket?.timestampMillis,
+        blockId = poolSnapshot?.blockId,
+        marketContextSource = "Jupiter Price V3 / last pool snapshot",
         initialTokenAmount = position.initialTokenAmount,
         cumulativeSoldTokenAmount = harvestSoldAfter,
         remainingTokenAmount = harvestRemainingAfter,
@@ -1442,7 +1483,7 @@ class AgentOrchestrator(
         alreadyClaimed = true,
         harvestSoldTokenAmount = if (harvestEnabled) soldTokenAmount else null,
         harvestTargetCumulativePct = harvestTargetCumulativePct,
-        harvestMarketCapUsd = sellMarket?.marketCapUsd ?: position.currentMarketCapUsd
+        harvestMarketCapUsd = sellMarketCapUsd
       )
     } finally {
       if (claimed && !transactionSubmitted) repository.releasePositionSellClaim(position.id)
@@ -1472,7 +1513,8 @@ class AgentOrchestrator(
         buyVolumeUsd = it.buyVolumeUsd,
         sellVolumeUsd = it.sellVolumeUsd,
         buyCount = it.buyCount,
-        sellCount = it.sellCount
+        sellCount = it.sellCount,
+        source = it.source
       )
     })
     return features to history.lastOrNull()?.liquidityUsd
@@ -1488,74 +1530,306 @@ class AgentOrchestrator(
     else -> "auto"
   }
 
+  private fun resolveTotalSupply(
+    mint: String,
+    explicitSupply: Double? = null,
+    knownMarketCapUsd: Double? = null,
+    knownPriceUsd: Double? = null
+  ): Double? {
+    explicitSupply?.takeIf { it.isFinite() && it > 0.0 }?.let {
+      riskMintPool.cacheTotalSupply(mint, it)
+      return it
+    }
+    riskMintPool.getCachedTotalSupply(mint)?.takeIf { it.isFinite() && it > 0.0 }?.let {
+      return it
+    }
+    if (knownMarketCapUsd != null && knownMarketCapUsd.isFinite() && knownMarketCapUsd > 0.0 &&
+      knownPriceUsd != null && knownPriceUsd.isFinite() && knownPriceUsd > 0.0
+    ) {
+      val derived = knownMarketCapUsd / knownPriceUsd
+      if (derived.isFinite() && derived > 0.0) {
+        riskMintPool.cacheTotalSupply(mint, derived)
+        return derived
+      }
+    }
+    return null
+  }
+
+  private suspend fun resolveMarketCapUsd(
+    position: PositionEntity,
+    priceUsd: Double
+  ): Double? {
+    if (!priceUsd.isFinite() || priceUsd <= 0.0) return null
+    val cachedSupply = position.totalSupply?.takeIf { it.isFinite() && it > 0.0 }
+      ?: riskMintPool.getCachedTotalSupply(position.contractAddress)
+    if (cachedSupply != null && cachedSupply.isFinite() && cachedSupply > 0.0) {
+      riskMintPool.cacheTotalSupply(position.contractAddress, cachedSupply)
+      return (priceUsd * cachedSupply).takeIf { it.isFinite() && it > 0.0 }
+    }
+    val recentTicks = repository.getMarketTicks(position.contractAddress, 25)
+    val matchingTick = recentTicks.lastOrNull {
+      it.marketCapUsd.isFinite() && it.marketCapUsd > 0.0 &&
+        it.priceUsd != null && it.priceUsd.isFinite() && it.priceUsd > 0.0
+    }
+    if (matchingTick != null) {
+      val derivedSupply = matchingTick.marketCapUsd / matchingTick.priceUsd!!
+      if (derivedSupply.isFinite() && derivedSupply > 0.0) {
+        riskMintPool.cacheTotalSupply(position.contractAddress, derivedSupply)
+        return (priceUsd * derivedSupply).takeIf { it.isFinite() && it > 0.0 }
+      }
+    }
+    return null
+  }
+
+  private suspend fun logThrottledRiskWarning(
+    key: String,
+    nowMillis: Long,
+    message: String,
+    contractAddress: String? = key
+  ) {
+    val lastWarning = lastRiskDataWarningAt[key] ?: 0L
+    if (nowMillis - lastWarning >= 15_000L) {
+      lastRiskDataWarningAt[key] = nowMillis
+      repository.addLog(AgentType.RISK, LogLevel.WARN, message, contractAddress)
+    }
+  }
+
+  private suspend fun refreshBacktestTournamentSummary(
+    config: AgentConfig,
+    force: Boolean = false
+  ) {
+    val now = System.currentTimeMillis()
+    if (!force && now - lastBacktestSummaryAtMs < 60_000L) return
+    val ticks = repository.getRecentMarketHistory(2_000)
+    if (ticks.size < 4) return
+    val historyByMint = ticks.groupBy { it.mint }.mapValues { (_, list) ->
+      list.map {
+        MarketTick(
+          timestampMillis = it.timestampMillis,
+          price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
+          liquidityUsd = it.liquidityUsd,
+          buyVolumeUsd = it.buyVolumeUsd,
+          sellVolumeUsd = it.sellVolumeUsd,
+          buyCount = it.buyCount,
+          sellCount = it.sellCount,
+          source = it.source
+        )
+      }
+    }
+    val roundTripCostPct = (2.0 + config.slippagePct.coerceIn(0.0, 25.0) * 0.1).coerceIn(1.0, 10.0)
+    val results = BacktestEngine.run(historyByMint, roundTripCostPct = roundTripCostPct)
+    val ranking = StrategyTournament.rank(results)
+    val champion = ranking.firstOrNull() ?: return
+    lastBacktestSummaryAtMs = now
+    val pfText = if (champion.profitFactor.isFinite()) {
+      String.format(Locale.US, "%.2f", champion.profitFactor)
+    } else "INF"
+    repository.addLog(
+      AgentType.ANALYST,
+      LogLevel.INFO,
+      "QUANT BACKTEST • champion ${champion.strategyId} • backtest n=${champion.trades} • PF=$pfText • win ${String.format(Locale.US, "%.1f", champion.winRatePct)}% • EV ${formatSignedPct(champion.expectancyPct)} • ${if (champion.eligibleForPromotion) "ELIGIBLE" else "COLLECTING"}"
+    )
+  }
+
+  private suspend fun peakCaptureProfile(isPaper: Boolean): PeakCaptureLearningProfile {
+    val cached = if (isPaper) cachedPaperPeakLearning else cachedLivePeakLearning
+    if (cached != null) return cached
+    val computed = PeakCaptureLearning.calibrate(repository.getClosedPositionsOnce(isPaper))
+    if (isPaper) cachedPaperPeakLearning = computed else cachedLivePeakLearning = computed
+    return computed
+  }
+
   private suspend fun pollOpenPositions() {
+    val nowAtStart = System.currentTimeMillis()
+    reentryRiskWatchlist.entries.removeIf {
+      !it.value.deferred.isActive || (nowAtStart - it.value.queuedAtMillis > 20_000L)
+    }
+
     val baseConfig = _currentConfig.value
     val isPaper = !baseConfig.isLiveMode
     val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
       .filter { it.status == "OPEN" }
+    activePositions.forEach { pos ->
+      riskMintPool.cacheTotalSupply(pos.contractAddress, pos.totalSupply)
+    }
     val openByMint = activePositions.distinctBy { it.contractAddress.lowercase() }
     val watchEntries = reentryRiskWatchlist.entries.filter { it.value.deferred.isActive }
       .sortedBy { it.value.queuedAtMillis }
-    if (openByMint.isEmpty() && watchEntries.isEmpty()) return
-    // One request per RISK cycle: OPEN positions first, then re-entry watches,
-    // with a hard cap of 50 total mints. Excess candidates are omitted this cycle.
-    val prioritizedMints = (openByMint.map { it.contractAddress } + watchEntries.map { it.key })
-      .distinctBy { it.lowercase() }
-      .take(50)
-    val snapshots = jupiterRisk.fetchMarkets(prioritizedMints)
-    for ((mint, watch) in watchEntries) {
-      val snapshot = snapshots[mint.lowercase()] ?: continue
-      watch.deferred.complete(JupiterRiskMarketData(
-        symbol = watch.symbol, liquidityUsd = snapshot.liquidityUsd,
-        marketCapUsd = snapshot.marketCapUsd, priceUsd = snapshot.priceUsd, pool = watch.pool
-      ))
-    }
+
+    // Active RISK mint pool: max 50 distinct mints. OPEN positions enter first,
+    // remaining slots serve queued re-entry watches; exited positions are removed by
+    // processClosedPosition / next pool sync while keeping their last snapshot cached.
+    val prioritizedMints = riskMintPool.syncPool(
+      activeMints = openByMint.map { it.contractAddress },
+      watchMints = watchEntries.map { it.key }
+    )
+    if (prioritizedMints.isEmpty()) return
+
+    val shouldRefreshSolPrice = (nowAtStart - lastSolPriceSyncAtMs >= SOL_PRICE_REFRESH_INTERVAL_MS) &&
+      prioritizedMints.size < JupiterRiskClient.MAX_MINTS_PER_BATCH &&
+      prioritizedMints.none { it.equals(WSOL_MINT, ignoreCase = true) }
+    val requestMints = if (shouldRefreshSolPrice) prioritizedMints + WSOL_MINT else prioritizedMints
+
+    val batchResponse = jupiterRisk.fetchMarketsBatch(requestMints)
     val now = System.currentTimeMillis()
+    if (batchResponse.missingApiKey) {
+      logThrottledRiskWarning(
+        key = "__jupiter_missing_key__",
+        nowMillis = now,
+        message = "RISK JUPITER PRICE V3 BLOCKED • Save Jupiter API key in Settings (free plan: 1 req / 1,050ms, max 50 mints)",
+        contractAddress = null
+      )
+      activePositions.forEach { exitConfirmationTracker.resetOnInvalidQuote(it.id) }
+      return
+    }
+    if (batchResponse.rateLimited || batchResponse.errorMessage != null) {
+      logThrottledRiskWarning(
+        key = "__jupiter_batch_error__",
+        nowMillis = now,
+        message = "RISK JUPITER PRICE V3 • ${batchResponse.errorMessage ?: "request failed"}",
+        contractAddress = null
+      )
+    }
+
+    val snapshots = batchResponse.snapshots
+    if (shouldRefreshSolPrice) {
+      val solPrice = snapshots[WSOL_MINT.lowercase()]?.priceUsd
+      if (solPrice != null && solPrice.isFinite() && solPrice in 5.0..5_000.0) {
+        lastSolPriceSyncAtMs = now
+        if (kotlin.math.abs(solPrice - baseConfig.solPriceUsd) >= 0.05) {
+          preferences.updateSolPriceUsd(solPrice)
+        }
+      }
+    }
     val maxSnapshotAgeMs = 5_000L
-    val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
-    val config = applyCapitalProfile(walletBalance, baseConfig)
+    val acceptedByMint = linkedMapOf<String, CachedRiskQuote>()
 
     for (position in activePositions) {
-      val market = snapshots[position.contractAddress.lowercase()]
-      if (market == null) {
-        val lastWarning = lastRiskDataWarningAt[position.contractAddress] ?: 0L
-        if (now - lastWarning >= 15_000L) {
-          lastRiskDataWarningAt[position.contractAddress] = now
-          repository.addLog(AgentType.RISK, LogLevel.WARN,
-            "RISK DATA UNAVAILABLE • ${position.symbol} • no valid Jupiter market snapshot; stale quote ignored",
-            position.contractAddress)
-        }
+      val mintKey = position.contractAddress.lowercase()
+      val rawSnapshot = snapshots[mintKey]
+      if (rawSnapshot == null) {
+        exitConfirmationTracker.resetOnInvalidQuote(position.id)
+        logThrottledRiskWarning(
+          key = position.contractAddress,
+          nowMillis = now,
+          message = "RISK DATA UNAVAILABLE • ${position.symbol} • no valid Jupiter Price V3 quote in pool (${riskMintPool.totalPooledSize()}/${JupiterRiskClient.MAX_MINTS_PER_BATCH})"
+        )
         continue
       }
-      val ageMs = now - market.fetchedAtMillis
+      val ageMs = now - rawSnapshot.fetchedAtMillis
       if (ageMs < 0L || ageMs > maxSnapshotAgeMs) {
+        exitConfirmationTracker.resetOnInvalidQuote(position.id)
         repository.addLog(AgentType.RISK, LogLevel.WARN,
           "RISK DATA STALE • ${position.symbol} • age ${ageMs}ms; exit evaluation skipped",
           position.contractAddress)
         continue
       }
+      val computedMarketCapUsd = resolveMarketCapUsd(position, rawSnapshot.priceUsd)
+      if (computedMarketCapUsd == null) {
+        exitConfirmationTracker.resetOnInvalidQuote(position.id)
+        logThrottledRiskWarning(
+          key = position.contractAddress,
+          nowMillis = now,
+          message = "RISK MC UNAVAILABLE • ${position.symbol} • Price V3 usdPrice=${String.format(Locale.US, "%.8g", rawSnapshot.priceUsd)} missing totalSupply baseline"
+        )
+        continue
+      }
+      val (acceptStatus, cachedQuote) = riskMintPool.acceptQuote(rawSnapshot, computedMarketCapUsd)
+      if (acceptStatus == RiskPoolAcceptStatus.STALE_BLOCK_REJECTED || cachedQuote == null) {
+        exitConfirmationTracker.resetOnInvalidQuote(position.id)
+        logThrottledRiskWarning(
+          key = position.contractAddress,
+          nowMillis = now,
+          message = "RISK STALE BLOCK IGNORED • ${position.symbol} • block ${rawSnapshot.blockId} < last accepted block"
+        )
+        continue
+      }
+      acceptedByMint[mintKey] = cachedQuote
+    }
+
+    for ((mint, watch) in watchEntries) {
+      val mintKey = mint.lowercase()
+      val alreadyAccepted = acceptedByMint[mintKey]
+      val cached = if (alreadyAccepted != null) {
+        alreadyAccepted
+      } else {
+        val rawSnapshot = snapshots[mintKey] ?: continue
+        val supply = resolveTotalSupply(mint, watch.totalSupply)
+          ?: repository.getMarketTicks(mint, 10).lastOrNull {
+            it.marketCapUsd > 0.0 && it.priceUsd != null && it.priceUsd > 0.0
+          }?.let { it.marketCapUsd / it.priceUsd!! }
+          ?: continue
+        val mc = (rawSnapshot.priceUsd * supply).takeIf { it.isFinite() && it > 0.0 } ?: continue
+        val (status, quote) = riskMintPool.acceptQuote(rawSnapshot, mc)
+        if (status == RiskPoolAcceptStatus.ACCEPTED) quote else null
+      } ?: continue
+      val hasDirectLiquidity = cached.liquidityUsd != null && cached.liquidityUsd > 0.0
+      val resolvedLiquidity = cached.liquidityUsd
+        ?: repository.getMarketTicks(mint, 10)
+          .lastOrNull { it.source == "JUPITER_V3" && it.liquidityUsd > 0.0 }?.liquidityUsd
+        ?: repository.getMarketTicks(mint, 1).lastOrNull()?.liquidityUsd
+        ?: 0.0
+      watch.deferred.complete(JupiterRiskMarketData(
+        symbol = watch.symbol,
+        liquidityUsd = resolvedLiquidity,
+        marketCapUsd = cached.marketCapUsd,
+        priceUsd = cached.priceUsd,
+        pool = watch.pool,
+        blockId = cached.blockId,
+        quoteCreatedAtMillis = cached.quoteCreatedAtMillis,
+        fetchedAtMillis = cached.fetchedAtMillis,
+        hasDirectLiquidity = hasDirectLiquidity
+      ))
+    }
+
+    val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
+    val config = applyCapitalProfile(walletBalance, baseConfig)
+
+    for (position in activePositions) {
+      val mintKey = position.contractAddress.lowercase()
+      val cachedQuote = acceptedByMint[mintKey] ?: continue
+      val rawSnapshot = snapshots[mintKey]
+      val reportedLiquidityForCollapse = rawSnapshot?.liquidityUsd ?: 0.0
+      val jupiterLiquidityHistory = riskMintPool.recordLiquiditySample(
+        mint = position.contractAddress,
+        reportedLiquidityUsd = rawSnapshot?.liquidityUsd
+      )
+      val hasJupiterLiquidity = cachedQuote.liquidityUsd != null && cachedQuote.liquidityUsd > 0.0
+      val persistedLiquidity = cachedQuote.liquidityUsd
+        ?: repository.getMarketTicks(position.contractAddress, 10)
+          .lastOrNull { it.source == "JUPITER_V3" && it.liquidityUsd > 0.0 }?.liquidityUsd
+        ?: repository.getMarketTicks(position.contractAddress, 1).lastOrNull()?.liquidityUsd
+        ?: 0.0
 
       repository.recordMarketTick(com.example.data.local.MarketTickEntity(
         mint = position.contractAddress,
-        priceUsd = market.priceUsd,
-        marketCapUsd = market.marketCapUsd,
-        liquidityUsd = market.liquidityUsd,
+        timestampMillis = cachedQuote.fetchedAtMillis,
+        priceUsd = cachedQuote.priceUsd,
+        marketCapUsd = cachedQuote.marketCapUsd,
+        liquidityUsd = persistedLiquidity,
         buyVolumeUsd = 0.0,
         sellVolumeUsd = 0.0,
-        buyCount = market.buys5m,
-        sellCount = market.sells5m
+        buyCount = 0,
+        sellCount = 0,
+        source = if (hasJupiterLiquidity) "JUPITER_V3" else "JUPITER_V3_NO_LIQ"
       ))
-      // Price/PnL refresh must not wait for an unused second feature-analysis pass.
-      // Do not emit a log on every 1.05s polling cycle. Logs are reserved for
-      // state transitions, warnings and execution decisions to keep forensic traces useful.
-      evaluateRiskOnMarketUpdate(position, market.marketCapUsd, market.liquidityUsd, config)
+      evaluateRiskOnMarketUpdate(
+        position = position,
+        marketCapUsd = cachedQuote.marketCapUsd,
+        reportedLiquidityForCollapseUsd = reportedLiquidityForCollapse,
+        jupiterLiquidityHistory = jupiterLiquidityHistory,
+        displayLiquidityUsd = persistedLiquidity,
+        config = config
+      )
     }
   }
 
   private suspend fun evaluateRiskOnMarketUpdate(
     position: PositionEntity,
     marketCapUsd: Double,
-    liquidityUsd: Double,
+    reportedLiquidityForCollapseUsd: Double,
+    jupiterLiquidityHistory: List<Double>,
+    displayLiquidityUsd: Double,
     config: AgentConfig
   ) {
     val updated = repository.updatePositionMarketCap(
@@ -1578,15 +1852,14 @@ class AgentOrchestrator(
       ((updated.peakMarketCapUsd - updated.currentMarketCapUsd) / updated.peakMarketCapUsd) * 100.0
     } else 0.0
 
-    val liquidityHistory = repository.getMarketTicks(updated.contractAddress, 8).map { it.liquidityUsd }
-    val liquidityAssessment = LiquidityAwareExitEngine.assess(liquidityHistory, liquidityUsd)
+    val liquidityAssessment = LiquidityAwareExitEngine.assess(jupiterLiquidityHistory, reportedLiquidityForCollapseUsd)
     if (liquidityAssessment.collapsed) {
       repository.addLog(AgentType.RISK, LogLevel.WARN,
-        "LIQUIDITY COLLAPSE CONFIRMED • ${updated.symbol} • drop ${String.format(Locale.US, "%.1f", liquidityAssessment.dropPct)}% • baseline ${formatCompact(liquidityAssessment.baselineLiquidityUsd)} • current ${formatCompact(liquidityUsd)} • confirmations ${liquidityAssessment.confirmationSamples}/2 • emergency full exit requested",
+        "LIQUIDITY COLLAPSE CONFIRMED • ${updated.symbol} • drop ${String.format(Locale.US, "%.1f", liquidityAssessment.dropPct)}% • baseline ${formatCompact(liquidityAssessment.baselineLiquidityUsd)} • current ${formatCompact(reportedLiquidityForCollapseUsd)} • confirmations ${liquidityAssessment.confirmationSamples}/2 • emergency full exit requested",
         updated.contractAddress)
     }
     val (exitFeatures, _) = marketContextForMint(updated.contractAddress)
-    val exitPlan = DynamicExitPolicy.evaluate(
+    val rawExitPlan = DynamicExitPolicy.evaluate(
       pnlPct = updated.pnlPct,
       drawdownFromPeakPct = drawdownFromPeakPct,
       peakAboveEntry = updated.peakMarketCapUsd > updated.entryMarketCapUsd,
@@ -1604,44 +1877,59 @@ class AgentOrchestrator(
       cumulativeSoldPct = updated.cumulativeSoldPct
     )
 
-    if (exitPlan != null) {
-      val triggerReason = when (exitPlan.trigger) {
-        DynamicExitTrigger.LIQUIDITY_COLLAPSE -> "LIQUIDITY_COLLAPSE"
-        DynamicExitTrigger.MAX_DRAWDOWN -> "MAX_DRAWDOWN"
-        DynamicExitTrigger.STOP_LOSS -> "SL"
-        DynamicExitTrigger.TRAILING_STOP -> "TRAILING_STOP"
-        DynamicExitTrigger.TAKE_PROFIT -> "TP"
-      }
-      val sellPercent = exitPlan.sellPercent
-      val fraction = sellPercent / 100.0
-      repository.addLog(
-        AgentType.RISK, LogLevel.EXEC,
-        "$triggerReason triggered on ${updated.symbol} • full/legacy exit $sellPercent% • ${formatSignedPct(updated.pnlPct)}" +
-          (exitPlan.effectiveMaxDrawdownPct?.let { " • dynamic DD ${String.format(Locale.US, "%.1f", it)}% / hard cap ${String.format(Locale.US, "%.1f", config.maxDrawdownPct)}%" } ?: "") +
-          " • $aggregateRiskSummary",
-        updated.contractAddress
-      )
-      if (!updated.isPaper) {
-        executeLiveSell(
-          updated, sellPercent, triggerReason, config,
-          harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 }
+    when (val confirmation = exitConfirmationTracker.recordEvaluation(updated.id, rawExitPlan)) {
+      is ExitConfirmationDecision.AwaitingConfirmation -> {
+        repository.addLog(
+          AgentType.RISK,
+          LogLevel.WARN,
+          "SUSPECTED ${confirmation.plan.trigger.name} • ${updated.symbol} • ${formatSignedPct(updated.pnlPct)} • DD ${String.format(Locale.US, "%.1f", drawdownFromPeakPct)}% • awaiting confirmation tick ${confirmation.currentTicks}/${confirmation.requiredTicks}",
+          updated.contractAddress
         )
-      } else {
-        val remainingSynthetic = updated.remainingTokenAmount
-        processClosedPosition(
-          position = updated,
-          exitPnlPct = updated.pnlPct,
-          exitPnlSol = updated.pnlSol * fraction,
-          sellFraction = fraction,
-          reason = triggerReason,
-          config = config,
-          harvestSoldTokenAmount = if (remainingSynthetic != null && updated.initialTokenAmount != null) remainingSynthetic else null,
-          harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 },
-          harvestMarketCapUsd = updated.currentMarketCapUsd
-        )
+        return
       }
-      return
+      is ExitConfirmationDecision.Confirmed -> {
+        val exitPlan = confirmation.plan
+        val triggerReason = when (exitPlan.trigger) {
+          DynamicExitTrigger.LIQUIDITY_COLLAPSE -> "LIQUIDITY_COLLAPSE"
+          DynamicExitTrigger.MAX_DRAWDOWN -> "MAX_DRAWDOWN"
+          DynamicExitTrigger.STOP_LOSS -> "SL"
+          DynamicExitTrigger.TRAILING_STOP -> "TRAILING_STOP"
+          DynamicExitTrigger.TAKE_PROFIT -> "TP"
+        }
+        val sellPercent = exitPlan.sellPercent
+        val fraction = sellPercent / 100.0
+        repository.addLog(
+          AgentType.RISK, LogLevel.EXEC,
+          "$triggerReason triggered on ${updated.symbol} (confirmed ${confirmation.confirmationTicks} tick) • full/legacy exit $sellPercent% • ${formatSignedPct(updated.pnlPct)}" +
+            (exitPlan.effectiveMaxDrawdownPct?.let { " • dynamic DD ${String.format(Locale.US, "%.1f", it)}% / hard cap ${String.format(Locale.US, "%.1f", config.maxDrawdownPct)}%" } ?: "") +
+            " • $aggregateRiskSummary",
+          updated.contractAddress
+        )
+        if (!updated.isPaper) {
+          executeLiveSell(
+            updated, sellPercent, triggerReason, config,
+            harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 }
+          )
+        } else {
+          val remainingSynthetic = updated.remainingTokenAmount
+          processClosedPosition(
+            position = updated,
+            exitPnlPct = updated.pnlPct,
+            exitPnlSol = updated.pnlSol * fraction,
+            sellFraction = fraction,
+            reason = triggerReason,
+            config = config,
+            harvestSoldTokenAmount = if (remainingSynthetic != null && updated.initialTokenAmount != null) remainingSynthetic else null,
+            harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 },
+            harvestMarketCapUsd = updated.currentMarketCapUsd
+          )
+        }
+        return
+      }
+      ExitConfirmationDecision.Hold -> Unit
     }
+
+    val liquidityUsd = displayLiquidityUsd
 
     // Dynamic Harvest activates from positive remaining-position PnL, not the Settings TP threshold.
     // Fee viability is checked against the exact proposed tranche after QUANT selects its target.
@@ -1651,9 +1939,7 @@ class AgentOrchestrator(
     } else null
 
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
-    val peakLearning = PeakCaptureLearning.calibrate(
-      repository.getClosedPositionsOnce(updated.isPaper)
-    )
+    val peakLearning = peakCaptureProfile(updated.isPaper)
     val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4 && remainingGrossPnlPct != null) {
       DynamicHarvestPolicy.evaluate(
         pnlPct = remainingGrossPnlPct,
@@ -1781,6 +2067,10 @@ class AgentOrchestrator(
     }
 
     if (closed.status == "CLOSED") {
+      exitConfirmationTracker.clear(closed.id)
+      if (closed.isPaper) cachedPaperPeakLearning = null else cachedLivePeakLearning = null
+      val stillOpenSameMint = repository.findActiveByContract(closed.contractAddress, closed.isPaper) != null
+      riskMintPool.removeOnExit(closed.contractAddress, stillOpenOnSameMint = stillOpenSameMint)
       repository.resolvePrediction(position.predictionId, closed.pnlPct)
       val exitHistory = repository.getClosedPositionsOnce(position.isPaper)
       val exitQuality = ExitQualityEngine.summarize(exitHistory.map {
@@ -1791,6 +2081,7 @@ class AgentOrchestrator(
           "EXIT QUALITY • n=${exitQuality.sampleCount} • avg capture ${String.format(Locale.US, "%.1f", exitQuality.averageCapturePct)}% of MFE • giveback ${String.format(Locale.US, "%.1f", exitQuality.averageGivebackPct)}% • avg MAE ${String.format(Locale.US, "%.1f", exitQuality.averageAdverseExcursionPct)}%",
           closed.contractAddress)
       }
+      refreshBacktestTournamentSummary(config, force = true)
     }
 
     paperSettlement?.let { settlement ->
@@ -1807,19 +2098,23 @@ class AgentOrchestrator(
         notes = "Paper exit estimate; no on-chain transaction or actual slippage."
       ))
       val sellMarket = repository.getMarketTicks(position.contractAddress, 1).lastOrNull()
+      val poolSnapshot = riskMintPool.lastSnapshot(position.contractAddress)
       recordLifecycleSnapshot(
         positionId = position.id, mint = position.contractAddress, symbol = position.symbol,
         pool = position.pool, mode = "PAPER", eventType = "SELL",
         executionPriceSolPerToken = null, tokenAmountDelta = null,
         walletDeltaSol = paperSettlement.netProceedsSol,
         networkFeeSol = paperSettlement.estimatedFeeSol, netPnlSol = finalPnlSol,
-        marketPriceUsd = sellMarket?.priceUsd, marketCapUsd = sellMarket?.marketCapUsd,
-        liquidityUsd = sellMarket?.liquidityUsd,
+        marketPriceUsd = poolSnapshot?.priceUsd ?: sellMarket?.priceUsd,
+        marketCapUsd = poolSnapshot?.marketCapUsd ?: sellMarket?.marketCapUsd ?: closed.currentMarketCapUsd,
+        liquidityUsd = poolSnapshot?.liquidityUsd ?: sellMarket?.liquidityUsd,
         momentumPct = sellFeatures.momentumPct, volatilityPct = sellFeatures.volatilityPct,
         liquidityChangePct = sellFeatures.liquidityChangePct,
         probabilityProfit = null, expectedNetReturnPct = null,
         predictionId = position.predictionId, transactionSignature = null,
-        marketTimestampMillis = sellMarket?.timestampMillis,
+        marketTimestampMillis = poolSnapshot?.fetchedAtMillis ?: sellMarket?.timestampMillis,
+        blockId = poolSnapshot?.blockId,
+        marketContextSource = "Jupiter Price V3 / last pool snapshot",
         initialTokenAmount = closed.initialTokenAmount,
         cumulativeSoldTokenAmount = closed.confirmedSoldTokenAmount,
         remainingTokenAmount = closed.remainingTokenAmount,
@@ -1834,7 +2129,7 @@ class AgentOrchestrator(
     repository.addLog(
       AgentType.BANK,
       if (finalPnlSol >= 0.0) LogLevel.PASS else LogLevel.WARN,
-      "Closed ${closed.symbol} ($reason) • ${formatSignedPct(finalPnlPct)} (${formatSignedSol(finalPnlSol)})",
+      "Closed ${closed.symbol} ($reason) • ${formatSignedPct(finalPnlPct)} (${formatSignedSol(finalPnlSol)}) • pool ${riskMintPool.activeSize()}/${JupiterRiskClient.MAX_MINTS_PER_BATCH}",
       closed.contractAddress
     )
 
@@ -1910,7 +2205,8 @@ class AgentOrchestrator(
         timestampMillis = it.timestampMillis,
         price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
         liquidityUsd = it.liquidityUsd, buyVolumeUsd = it.buyVolumeUsd,
-        sellVolumeUsd = it.sellVolumeUsd, buyCount = it.buyCount, sellCount = it.sellCount
+        sellVolumeUsd = it.sellVolumeUsd, buyCount = it.buyCount, sellCount = it.sellCount,
+        source = it.source
       )
     })
     val anchorMarketCap = sellAnchor.marketCapUsd?.takeIf { it > 0.0 }
@@ -1991,13 +2287,19 @@ class AgentOrchestrator(
       "RE-ENTRY QUANT ${position.symbol} • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • SELL anchor MC ${formatCompact(anchorMarketCap ?: 0.0)} • current MC ${formatCompact(currentMarketCapUsd)} • since SELL ${formatSignedPct(moveSinceLastSellPct)} • momentum ${String.format(Locale.US, "%.2f", momentumInput)}% • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}% • snapshot pairs ${lifecyclePairs.size} • source ${if (hasFreshLedgerTick) "fresh ledger tick" else "last SELL snapshot"}",
       position.contractAddress)
 
+    val resolvedSupply = resolveTotalSupply(
+      mint = position.contractAddress,
+      explicitSupply = position.totalSupply,
+      knownMarketCapUsd = latestTick?.marketCapUsd,
+      knownPriceUsd = latestTick?.priceUsd
+    )
     val report = AnalystAuditRecord(
       mint = position.contractAddress, symbol = position.symbol,
       pool = position.pool, decision = AnalystDecision.PASS,
       riskLevel = "Prior verification snapshot", riskScore = null,
       top10HoldersPct = null, devHoldingPct = null, insiderPct = null,
       liquidityUsd = currentLiquidityUsd, marketCapUsd = currentMarketCapUsd,
-      reasons = listOf("Re-entry starts immediately from SELL snapshot; Jupiter refresh runs asynchronously"),
+      reasons = listOf("Re-entry starts immediately from SELL snapshot; Jupiter Price V3 refresh runs asynchronously"),
       tokenName = position.tokenName,
       imageUrl = position.tokenImageUrl,
       predictionId = predictionId, isReentryQuant = true, momentumPct = momentumInput,
@@ -2006,12 +2308,13 @@ class AgentOrchestrator(
       probabilityLoss = probability.probabilityLoss,
       expectedNetReturnPct = probability.expectedNetReturnPct,
       quantConfidence = probability.confidence,
-      orderFlowAvailable = features.buyPressurePct != null
+      orderFlowAvailable = features.buyPressurePct != null,
+      totalSupply = resolvedSupply
     )
     val marketRefresh = CompletableDeferred<JupiterRiskMarketData?>()
     val existingWatch = reentryRiskWatchlist.putIfAbsent(
       position.contractAddress.lowercase(),
-      ReentryRiskWatch(position.symbol, position.pool, System.currentTimeMillis(), marketRefresh)
+      ReentryRiskWatch(position.symbol, position.pool, resolvedSupply, System.currentTimeMillis(), marketRefresh)
     )
     val queuedMarketRefresh = existingWatch?.deferred ?: marketRefresh
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
@@ -2036,9 +2339,11 @@ class AgentOrchestrator(
 
     repository.recordMarketTick(com.example.data.local.MarketTickEntity(
       mint = report.mint,
+      timestampMillis = market.fetchedAtMillis,
       priceUsd = market.priceUsd,
       marketCapUsd = market.marketCapUsd,
-      liquidityUsd = market.liquidityUsd
+      liquidityUsd = market.liquidityUsd,
+      source = if (market.hasDirectLiquidity) "JUPITER_V3" else "JUPITER_V3_NO_LIQ"
     ))
     val history = repository.getMarketTicks(report.mint, 120)
     val features = MarketIntelligenceEngine.analyze(history.map {
@@ -2046,7 +2351,8 @@ class AgentOrchestrator(
         timestampMillis = it.timestampMillis,
         price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
         liquidityUsd = it.liquidityUsd, buyVolumeUsd = it.buyVolumeUsd,
-        sellVolumeUsd = it.sellVolumeUsd, buyCount = it.buyCount, sellCount = it.sellCount
+        sellVolumeUsd = it.sellVolumeUsd, buyCount = it.buyCount, sellCount = it.sellCount,
+        source = it.source
       )
     })
     val closed = repository.getClosedPositionsOnce(isPaper = mode == "PAPER")
@@ -2074,6 +2380,7 @@ class AgentOrchestrator(
       probabilityOther = probability.probabilityOther, confidence = probability.confidence,
       expectedNetReturnPct = probability.expectedNetReturnPct
     ))
+    repository.discardUnattachedPrediction(report.predictionId)
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
       "RE-ENTRY JUPITER REFRESH • ${report.symbol} • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • MC ${formatCompact(market.marketCapUsd)} • liquidity ${formatCompact(market.liquidityUsd)} • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}%",
       report.mint)
@@ -2118,7 +2425,9 @@ class AgentOrchestrator(
     lastQuantSellTargetPct: Double? = null,
     peakMarketCapUsd: Double? = null,
     profitCaptureEfficiencyPct: Double? = null,
-    missedUpsideSol: Double? = null
+    missedUpsideSol: Double? = null,
+    blockId: Long? = null,
+    marketContextSource: String = "Jupiter Price V3 / last pool snapshot"
   ) {
     val capturedAt = System.currentTimeMillis()
     val payload = JSONObject()
@@ -2126,6 +2435,7 @@ class AgentOrchestrator(
       .put("mode", mode).put("eventType", eventType)
       .put("capturedAtMillis", capturedAt)
       .put("marketTimestampMillis", marketTimestampMillis ?: JSONObject.NULL)
+      .put("blockId", blockId ?: JSONObject.NULL)
       .put("executionPriceSolPerToken", executionPriceSolPerToken ?: JSONObject.NULL)
       .put("tokenAmountDelta", tokenAmountDelta ?: JSONObject.NULL)
       .put("walletDeltaSol", walletDeltaSol ?: JSONObject.NULL)
@@ -2150,7 +2460,7 @@ class AgentOrchestrator(
       .put("peakMarketCapUsd", peakMarketCapUsd ?: JSONObject.NULL)
       .put("profitCaptureEfficiencyPct", profitCaptureEfficiencyPct ?: JSONObject.NULL)
       .put("missedUpsideSol", missedUpsideSol ?: JSONObject.NULL)
-      .put("marketContextSource", "Jupiter/last persisted market tick")
+      .put("marketContextSource", marketContextSource)
       .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")
     repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
       positionId = positionId, mint = mint, symbol = symbol, mode = mode,

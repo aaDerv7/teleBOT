@@ -1,10 +1,14 @@
 package com.example
 
+import com.example.engine.DynamicExitPlan
 import com.example.engine.DynamicExitPolicy
 import com.example.engine.DynamicExitTrigger
+import com.example.engine.ExitConfirmationDecision
+import com.example.engine.ExitConfirmationTracker
 import com.example.engine.LiquidityAwareExitEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DynamicExitPolicyTest {
@@ -142,4 +146,39 @@ class DynamicExitPolicyTest {
     assertEquals(0, assessment.confirmationSamples)
   }
 
+  @Test fun singleTickDrawdownDoesNotCloseUntilConfirmedOnSecondConsecutiveTick() {
+    val tracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
+    val ddPlan = DynamicExitPlan(DynamicExitTrigger.MAX_DRAWDOWN, 100, 22.5)
+
+    val first = tracker.recordEvaluation(1L, ddPlan)
+    assertTrue(first is ExitConfirmationDecision.AwaitingConfirmation)
+    assertEquals(1, (first as ExitConfirmationDecision.AwaitingConfirmation).currentTicks)
+
+    // Recovery resets streak
+    val hold = tracker.recordEvaluation(1L, null)
+    assertTrue(hold is ExitConfirmationDecision.Hold)
+
+    // Two consecutive ticks confirm the exit
+    assertTrue(tracker.recordEvaluation(1L, ddPlan) is ExitConfirmationDecision.AwaitingConfirmation)
+    val second = tracker.recordEvaluation(1L, ddPlan)
+    assertTrue(second is ExitConfirmationDecision.Confirmed)
+    assertEquals(2, (second as ExitConfirmationDecision.Confirmed).confirmationTicks)
+  }
+
+  @Test fun invalidQuoteResetsDestructiveExitConfirmationStreak() {
+    val tracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
+    val slPlan = DynamicExitPlan(DynamicExitTrigger.STOP_LOSS, 100)
+
+    assertTrue(tracker.recordEvaluation(7L, slPlan) is ExitConfirmationDecision.AwaitingConfirmation)
+    tracker.resetOnInvalidQuote(7L)
+    assertTrue(tracker.recordEvaluation(7L, slPlan) is ExitConfirmationDecision.AwaitingConfirmation)
+  }
+
+  @Test fun takeProfitAndLiquidityCollapseConfirmImmediately() {
+    val tracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
+    val tp = tracker.recordEvaluation(9L, DynamicExitPlan(DynamicExitTrigger.TAKE_PROFIT, 50))
+    val liq = tracker.recordEvaluation(10L, DynamicExitPlan(DynamicExitTrigger.LIQUIDITY_COLLAPSE, 100))
+    assertTrue(tp is ExitConfirmationDecision.Confirmed)
+    assertTrue(liq is ExitConfirmationDecision.Confirmed)
+  }
 }

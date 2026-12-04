@@ -27,7 +27,7 @@
     <!-- Settings -->
     <string name="settings_title">5-Agent Configuration</string>
     <string name="settings_save_success">Configuration saved</string>
-    <string name="settings_reset_paper">Reset Paper Account (14.85 SOL)</string>
+    <string name="settings_reset_paper">Reset Paper Account ($10.00 USD)</string>
 
     <!-- Positions & Logs -->
     <string name="tab_active_positions">Active Positions</string>

@@ -289,16 +289,40 @@ private fun MarketIntelligenceDashboard(
   logs: List<AgentLogEntity>
 ) {
   val latest = audits.firstOrNull()
-  val quantLogs = logs.filter { it.message.contains("QUANT", true) }
-  val regimeLogs = logs.filter { it.message.contains("MARKET REGIME", true) }
-  val backtestLogs = quantLogs.filter { it.message.contains("backtest", true) || it.message.contains("champion", true) }
-  val latestQuant = quantLogs.firstOrNull()?.message
+  val allQuantLogs = logs.filter { it.message.contains("QUANT", true) || it.message.contains("EXIT QUALITY", true) }
+  val calibrationLogs = logs.filter {
+    it.message.contains("INITIAL QUANT", true) ||
+      it.message.contains("RE-ENTRY QUANT", true) ||
+      it.message.contains("calibration n=", true)
+  }
+  val backtestLogs = logs.filter {
+    it.message.contains("QUANT BACKTEST", true) ||
+      it.message.contains("backtest n=", true) ||
+      it.message.contains("champion ", true)
+  }
+  val latestCalibration = calibrationLogs.firstOrNull()?.message
   val latestBacktest = backtestLogs.firstOrNull()?.message
-  val brier = latestQuant?.let { Regex("Brier=([0-9.]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
-  val sampleCount = latestQuant?.let { Regex("calibration n=(\\d+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
-  val backtestCount = latestQuant?.let { Regex("backtest n=(\\d+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
-  val profitFactor = latestQuant?.let { Regex("PF=([0-9.]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1) }
-  val champion = latestBacktest?.let { Regex("champion ([^•]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1)?.trim() }
+  val brierNumeric = latestCalibration?.let { msg ->
+    Regex("(?:holdout Brier |Brier=)([0-9.]+)", RegexOption.IGNORE_CASE).find(msg)?.groupValues?.getOrNull(1)
+  }
+  val sampleCount = latestCalibration?.let { msg ->
+    Regex("(?:resolved samples |calibration n=)(\\d+)", RegexOption.IGNORE_CASE).find(msg)?.groupValues?.getOrNull(1)
+  }
+  val sampleInt = sampleCount?.toIntOrNull()
+  val brierDisplay = when {
+    brierNumeric != null -> brierNumeric
+    sampleInt != null && sampleInt < 60 -> "Perlu 60+ ($sampleInt/60)"
+    else -> "Belum ada"
+  }
+  val backtestCount = latestBacktest?.let {
+    Regex("backtest n=(\\d+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1)
+  }
+  val profitFactor = latestBacktest?.let {
+    Regex("PF=([0-9.]+|INF)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1)
+  }
+  val champion = latestBacktest?.let {
+    Regex("champion ([^•]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1)?.trim()
+  }
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -320,9 +344,9 @@ private fun MarketIntelligenceDashboard(
       IntelligenceSectionTitle("MODEL CALIBRATION", "Confidence support dan akurasi probabilitas")
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         IntelligenceMetric("SAMPLES", sampleCount ?: "Belum ada", Modifier.weight(1f))
-        IntelligenceMetric("BRIER SCORE", brier ?: "Belum ada", Modifier.weight(1f))
+        IntelligenceMetric("BRIER SCORE", brierDisplay, Modifier.weight(1f))
       }
-      Text("Brier Score makin rendah makin baik. Nilai belum tersedia sampai prediksi memiliki hasil yang bisa dievaluasi.", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
+      Text("Brier Score makin rendah makin baik. Holdout Brier aktif setelah minimal 60 trade resolved terkumpul.", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
     }
     item {
       IntelligenceSectionTitle("BACKTEST & TOURNAMENT", "Hasil replay historis lokal; bukan jaminan performa live")
@@ -330,23 +354,26 @@ private fun MarketIntelligenceDashboard(
         IntelligenceMetric("BACKTEST N", backtestCount ?: "Belum ada", Modifier.weight(1f))
         IntelligenceMetric("PROFIT FACTOR", profitFactor ?: "Belum ada", Modifier.weight(1f))
       }
+      Spacer(Modifier.height(8.dp))
       IntelligenceMetric("CHAMPION", champion ?: "Belum terpilih", Modifier.fillMaxWidth())
-      Text("Champion/challenger saat ini merupakan hasil evaluasi internal yang dicatat engine; promosi strategi otomatis ke trading live belum diaktifkan.", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
+      Text("Champion/challenger merupakan evaluasi pasif di background dari histori tick; tidak memblokir entry pertama.", color = TextSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
     }
     item {
-      IntelligenceSectionTitle("LATEST ENGINE SIGNALS", "QUANT dan MARKET REGIME")
-      val visible = (quantLogs.take(3) + regimeLogs.take(3)).sortedByDescending { it.timestampMillis }.take(6)
+      IntelligenceSectionTitle("LATEST ENGINE SIGNALS", "QUANT, BACKTEST, dan EXIT QUALITY")
+      val visible = allQuantLogs.sortedByDescending { it.timestampMillis }.take(6)
       if (visible.isEmpty()) {
         Surface(color = TerminalSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, TerminalBorder)) {
           Text("Menunggu aktivitas agent. Dashboard tetap bisa dibuka tanpa coin atau log.", modifier = Modifier.padding(14.dp), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
       } else {
-        visible.forEach { log ->
-          Surface(color = TerminalSurface, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, TerminalBorder)) {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text(log.agentName + " • " + log.level, color = AnalystTint, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-              Text(log.message, color = TextPrimary, style = MaterialTheme.typography.bodySmall)
-              Text(SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(log.timestampMillis)), color = TextMuted, style = MaterialTheme.typography.labelSmall)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          visible.forEach { log ->
+            Surface(color = TerminalSurface, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, TerminalBorder)) {
+              Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(log.agentName + " • " + log.level, color = AnalystTint, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Text(log.message, color = TextPrimary, style = MaterialTheme.typography.bodySmall)
+                Text(SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(log.timestampMillis)), color = TextMuted, style = MaterialTheme.typography.labelSmall)
+              }
             }
           }
         }

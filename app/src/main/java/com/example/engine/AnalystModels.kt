@@ -53,7 +53,8 @@ data class AnalystAuditRecord(
   val topTradersNetPnlUsd: Double? = null,
   val profitableTradersCount: Int = 0,
   val smartMoneyTradersCount: Int = 0,
-  val gmgnSignalCount: Int = 0
+  val gmgnSignalCount: Int = 0,
+  val totalSupply: Double? = null
 )
 
 /** Normalized security fields mapped from the on-demand GMGN token snapshot. */
@@ -90,5 +91,6 @@ data class AnalystMarketData(
   val liquidityUsd: Double,
   val buysCount: Int = 0,
   val sellsCount: Int = 0,
-  val volume24hUsd: Double = 0.0
+  val volume24hUsd: Double = 0.0,
+  val totalSupply: Double? = null
 )

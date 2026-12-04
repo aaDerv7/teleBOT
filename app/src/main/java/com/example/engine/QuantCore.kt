@@ -13,7 +13,8 @@ data class MarketTick(
   val buyVolumeUsd: Double,
   val sellVolumeUsd: Double,
   val buyCount: Int = 0,
-  val sellCount: Int = 0
+  val sellCount: Int = 0,
+  val source: String? = null
 )
 
 enum class MarketRegime {
@@ -84,9 +85,17 @@ object MarketIntelligenceEngine {
     val realizedVariance = logReturnsPct.sumOf { it * it }
     val volatility = if (elapsed > 0L) sqrt(realizedVariance * scale) else 0.0
 
-    val liquidityAvailable = first.liquidityUsd > 0.0 && last.liquidityUsd > 0.0
-    val liquidityChange = if (liquidityAvailable && elapsed > 0L) {
-      ln(last.liquidityUsd / first.liquidityUsd) * 100.0 * scale
+    val liquidityPair = if (last.source != null) {
+      val sameSource = window.filter { it.source == last.source && it.liquidityUsd > 0.0 }
+      if (sameSource.size >= 2) sameSource.first() to sameSource.last() else null
+    } else if (first.liquidityUsd > 0.0 && last.liquidityUsd > 0.0) {
+      first to last
+    } else null
+    val liqElapsed = liquidityPair?.let { (a, b) -> (b.timestampMillis - a.timestampMillis).coerceAtLeast(0L) } ?: 0L
+    val liquidityAvailable = liquidityPair != null && liqElapsed > 0L
+    val liquidityChange = if (liquidityAvailable && liquidityPair != null) {
+      ln(liquidityPair.second.liquidityUsd / liquidityPair.first.liquidityUsd) * 100.0 *
+        (windowMillis.toDouble() / liqElapsed.toDouble())
     } else 0.0
 
     val totalBuy = window.sumOf { it.buyVolumeUsd }

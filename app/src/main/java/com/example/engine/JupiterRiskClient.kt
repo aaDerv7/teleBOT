@@ -5,30 +5,40 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 data class JupiterRiskSnapshot(
   val mint: String,
   val priceUsd: Double,
-  val marketCapUsd: Double,
-  val liquidityUsd: Double,
-  val volume5mUsd: Double,
-  val buys5m: Int,
-  val sells5m: Int,
+  val liquidityUsd: Double?,
+  val blockId: Long?,
+  val priceChange24hPct: Double?,
+  val quoteCreatedAtMillis: Long?,
   val fetchedAtMillis: Long
 )
 
+data class JupiterBatchResponse(
+  val snapshots: Map<String, JupiterRiskSnapshot> = emptyMap(),
+  val httpCode: Int? = null,
+  val missingApiKey: Boolean = false,
+  val rateLimited: Boolean = false,
+  val errorMessage: String? = null
+)
+
 /**
- * Dedicated Jupiter API-key lane for RISK.
- * Tokens API V2 accepts comma-separated mint addresses in one request.
- * RISK sends exactly one request per cycle, capped at 50 mints.
+ * Dedicated Jupiter Price API V3 lane for RISK.
+ * Endpoint: https://api.jup.ag/price/v3?ids=<mints>
+ * Free plan target: max 1 request per 1,050ms, capped at 50 mint addresses per batch.
  */
 class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
   companion object {
-    private const val MIN_REQUEST_INTERVAL_MS = 1_050L
-    private const val MAX_MINTS_PER_BATCH = 50
+    const val MIN_REQUEST_INTERVAL_MS = 1_050L
+    const val MAX_MINTS_PER_BATCH = 50
+    private const val PRICE_V3_BASE_URL = "https://api.jup.ag/price/v3"
+    private const val DEFAULT_429_COOLDOWN_MS = 2_100L
   }
 
   private val http = OkHttpClient.Builder()
@@ -37,71 +47,127 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
     .callTimeout(7, TimeUnit.SECONDS)
     .build()
 
-  private var lastRequestAtMs = 0L
+  @Volatile private var lastRequestAtMs = 0L
+  @Volatile private var rateLimitedUntilMs = 0L
 
   private suspend fun paceRequest() {
-    val waitMs = (MIN_REQUEST_INTERVAL_MS - (System.currentTimeMillis() - lastRequestAtMs))
-      .coerceAtLeast(0L)
+    val now = System.currentTimeMillis()
+    val intervalReadyAt = lastRequestAtMs + MIN_REQUEST_INTERVAL_MS
+    val targetAt = maxOf(intervalReadyAt, rateLimitedUntilMs)
+    val waitMs = (targetAt - now).coerceAtLeast(0L)
     if (waitMs > 0L) delay(waitMs)
     lastRequestAtMs = System.currentTimeMillis()
   }
 
-  suspend fun fetchMarkets(mints: List<String>): Map<String, JupiterRiskSnapshot> =
+  suspend fun fetchMarketsBatch(mints: List<String>): JupiterBatchResponse =
     withContext(Dispatchers.IO) {
-      val key = apiKeyProvider()?.takeIf { it.isNotBlank() } ?: return@withContext emptyMap()
+      val key = apiKeyProvider()?.trim()?.takeIf { it.isNotBlank() }
+        ?: return@withContext JupiterBatchResponse(missingApiKey = true, errorMessage = "Missing Jupiter API key")
       val uniqueMints = mints.map { it.trim() }
         .filter { it.isNotBlank() }
         .distinctBy { it.lowercase() }
-      if (uniqueMints.isEmpty()) return@withContext emptyMap()
+      if (uniqueMints.isEmpty()) return@withContext JupiterBatchResponse()
 
-      // One RISK request only. Excess mints are intentionally omitted for this cycle;
-      // the orchestrator rebuilds the list from current OPEN positions on the next cycle.
       val batch = uniqueMints.take(MAX_MINTS_PER_BATCH)
-      if (batch.isEmpty()) return@withContext emptyMap()
-
       paceRequest()
+
       val requested = batch.associateBy { it.lowercase() }
-      val query = batch.joinToString(",")
+      val encodedIds = URLEncoder.encode(batch.joinToString(","), Charsets.UTF_8.name())
       val request = Request.Builder()
-        .url("https://api.jup.ag/tokens/v2/search?query=$query")
+        .url("$PRICE_V3_BASE_URL?ids=$encodedIds")
         .header("Accept", "application/json")
         .header("x-api-key", key)
         .build()
 
-      val result = linkedMapOf<String, JupiterRiskSnapshot>()
-      runCatching {
+      try {
         http.newCall(request).execute().use { response ->
-          if (!response.isSuccessful) return@use
-          val tokens = JSONArray(response.body?.string().orEmpty())
-          val fetchedAt = System.currentTimeMillis()
-          for (i in 0 until tokens.length()) {
-            val data = tokens.optJSONObject(i) ?: continue
-            val mint = data.optString("id").trim()
-            val canonicalMint = requested[mint.lowercase()] ?: continue
-            val price = data.optDouble("usdPrice", Double.NaN)
-            val marketCap = data.optDouble("mcap", Double.NaN)
-            val liquidity = data.optDouble("liquidity", Double.NaN)
-
-            // Missing/invalid fields remain unavailable. Never substitute FDV for mcap.
-            // Price and market cap drive position valuation. Liquidity is an independent
-            // risk signal: a missing liquidity field must not freeze a valid price/MC update.
-            if (!price.isFinite() || price <= 0.0 ||
-              !marketCap.isFinite() || marketCap <= 0.0) continue
-
-            val stats5m = data.optJSONObject("stats5m") ?: JSONObject()
-            result[canonicalMint.lowercase()] = JupiterRiskSnapshot(
-              mint = canonicalMint,
-              priceUsd = price,
-              marketCapUsd = marketCap,
-              liquidityUsd = if (liquidity.isFinite() && liquidity > 0.0) liquidity else 0.0,
-              volume5mUsd = stats5m.optDouble("volume", 0.0).coerceAtLeast(0.0),
-              buys5m = stats5m.optInt("numBuys", stats5m.optInt("buys", 0)).coerceAtLeast(0),
-              sells5m = stats5m.optInt("numSells", stats5m.optInt("sells", 0)).coerceAtLeast(0),
-              fetchedAtMillis = fetchedAt
+          val code = response.code
+          if (code == 429) {
+            val retryAfterSeconds = response.header("Retry-After")?.trim()?.toLongOrNull()
+            val cooldownMs = retryAfterSeconds?.times(1_000L)?.coerceIn(1_050L, 15_000L)
+              ?: DEFAULT_429_COOLDOWN_MS
+            rateLimitedUntilMs = System.currentTimeMillis() + cooldownMs
+            return@use JupiterBatchResponse(
+              httpCode = code,
+              rateLimited = true,
+              errorMessage = "HTTP 429 rate limited (cooldown ${cooldownMs}ms)"
             )
           }
+          if (!response.isSuccessful) {
+            return@use JupiterBatchResponse(
+              httpCode = code,
+              errorMessage = "HTTP $code from Jupiter Price V3"
+            )
+          }
+          val body = response.body?.string().orEmpty()
+          val fetchedAt = System.currentTimeMillis()
+          val snapshots = parsePriceV3Response(
+            rawJson = body,
+            requestedByLowercase = requested,
+            fetchedAtMillis = fetchedAt
+          )
+          JupiterBatchResponse(snapshots = snapshots, httpCode = code)
         }
+      } catch (e: Exception) {
+        JupiterBatchResponse(errorMessage = "${e.javaClass.simpleName}: ${e.message ?: "network error"}")
       }
-      result
     }
+
+  suspend fun fetchMarkets(mints: List<String>): Map<String, JupiterRiskSnapshot> =
+    fetchMarketsBatch(mints).snapshots
+
+  internal fun parsePriceV3Response(
+    rawJson: String,
+    requestedByLowercase: Map<String, String>,
+    fetchedAtMillis: Long
+  ): Map<String, JupiterRiskSnapshot> {
+    if (rawJson.isBlank()) return emptyMap()
+    val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyMap()
+    // Price V3 returns mint keys at the top level: { "<mint>": { usdPrice, liquidity, blockId, ... } }.
+    // Also tolerate a "data" envelope if a proxy/gateway wraps the payload.
+    val entriesObj = if (root.has("data") && root.optJSONObject("data") != null &&
+      requestedByLowercase.keys.none { key ->
+        root.keys().asSequence().any { it.equals(key, ignoreCase = true) }
+      }
+    ) {
+      root.optJSONObject("data") ?: root
+    } else {
+      root
+    }
+
+    val result = linkedMapOf<String, JupiterRiskSnapshot>()
+    val keys = entriesObj.keys()
+    while (keys.hasNext()) {
+      val responseKey = keys.next()
+      val canonicalMint = requestedByLowercase[responseKey.lowercase()] ?: continue
+      val entry = entriesObj.optJSONObject(responseKey) ?: continue
+      val price = entry.optDouble("usdPrice", Double.NaN)
+      if (!price.isFinite() || price <= 0.0) continue
+
+      val rawLiquidity = entry.optDouble("liquidity", Double.NaN)
+      val liquidity = if (rawLiquidity.isFinite() && rawLiquidity > 0.0) rawLiquidity else null
+
+      val blockId = if (entry.has("blockId") && !entry.isNull("blockId")) {
+        entry.optLong("blockId", -1L).takeIf { it > 0L }
+      } else null
+
+      val rawChange24h = entry.optDouble("priceChange24h", Double.NaN)
+      val priceChange24h = if (rawChange24h.isFinite()) rawChange24h else null
+
+      val quoteCreatedAt = entry.optString("createdAt", "").trim()
+        .takeIf { it.isNotBlank() }
+        ?.let { iso -> runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull() }
+
+      result[canonicalMint.lowercase()] = JupiterRiskSnapshot(
+        mint = canonicalMint,
+        priceUsd = price,
+        liquidityUsd = liquidity,
+        blockId = blockId,
+        priceChange24hPct = priceChange24h,
+        quoteCreatedAtMillis = quoteCreatedAt,
+        fetchedAtMillis = fetchedAtMillis
+      )
+    }
+    return result
+  }
 }

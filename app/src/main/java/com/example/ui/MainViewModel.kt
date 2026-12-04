@@ -54,6 +54,7 @@ data class TradeSnapshotInfo(
   val eventType: String,
   val capturedAtMillis: Long,
   val marketTimestampMillis: Long?,
+  val blockId: Long? = null,
   val marketPriceUsd: Double?,
   val marketCapUsd: Double?,
   val liquidityUsd: Double?,
@@ -69,6 +70,7 @@ data class WalletUiState(
   val withdrawalKeySaved: Boolean = false,
   val withdrawalBusy: Boolean = false,
   val withdrawalSignature: String = "",
+  val withdrawalConfirmed: Boolean = false,
   val withdrawalError: String = "",
   val withdrawalFeeSol: Double? = null,
   val withdrawalMaxSendableSol: Double? = null
@@ -147,28 +149,45 @@ class MainViewModel(
 
   fun verifyWithdrawalPrivateKey(privateKey: String) {
     viewModelScope.launch {
-      val verified = withdrawalService.verifyAndStorePrivateKey(privateKey)
+      val (verified, errorMessage) = withdrawalService.verifyAndStorePrivateKeyDetailed(privateKey)
       val quote = if (verified) withdrawalService.quote() else null
       _walletUiState.value = _walletUiState.value.copy(
         withdrawalKeySaved = verified,
-        withdrawalError = if (verified) "" else "Private key tidak cocok dengan public address trading wallet.",
+        withdrawalError = if (verified) "" else (errorMessage ?: "Private key tidak cocok dengan public address trading wallet."),
         withdrawalFeeSol = quote?.networkFeeSol?.toDouble(),
         withdrawalMaxSendableSol = quote?.maxSendableSol?.toDouble()
       )
       repository.addLog(AgentType.SYSTEM, if (verified) LogLevel.INFO else LogLevel.WARN,
-        if (verified) "Withdrawal signing key verified against trading wallet" else "Withdrawal signing key verification failed")
+        if (verified) "Withdrawal signing key verified against trading wallet" else "Withdrawal signing key verification failed: ${errorMessage.orEmpty()}")
+    }
+  }
+
+  fun clearWithdrawalFeedback() {
+    val current = _walletUiState.value
+    if (current.withdrawalSignature.isNotBlank() || current.withdrawalError.isNotBlank() || current.withdrawalConfirmed) {
+      _walletUiState.value = current.copy(
+        withdrawalSignature = "",
+        withdrawalConfirmed = false,
+        withdrawalError = ""
+      )
     }
   }
 
   fun withdrawSol(amountSol: String) {
     val destination = lightningWalletStore.recipientAddress() ?: return
     if (_walletUiState.value.withdrawalBusy) return
-    _walletUiState.value = _walletUiState.value.copy(withdrawalBusy = true, withdrawalSignature = "", withdrawalError = "")
+    _walletUiState.value = _walletUiState.value.copy(
+      withdrawalBusy = true,
+      withdrawalSignature = "",
+      withdrawalConfirmed = false,
+      withdrawalError = ""
+    )
     viewModelScope.launch {
       val result = withdrawalService.withdraw(destination, amountSol)
       _walletUiState.value = _walletUiState.value.copy(
         withdrawalBusy = false,
         withdrawalSignature = result.signature.orEmpty(),
+        withdrawalConfirmed = result.confirmed,
         withdrawalError = result.error ?: if (!result.confirmed && result.signature != null) "Transaction submitted; confirmation is still pending. Do not retry until checked." else ""
       )
       if (result.signature != null) refreshLightningBalance()
@@ -179,9 +198,19 @@ class MainViewModel(
     val address = lightningWalletStore.publicAddress() ?: return
     _walletUiState.value = _walletUiState.value.copy(isRefreshing = true)
     viewModelScope.launch {
-      val balance = lightningClient.getSolBalance(address)
-      _walletUiState.value = _walletUiState.value.copy(balanceSol = balance, isRefreshing = false)
-      if (balance != null) repository.setLiveWalletBalance(balance, configState.value.solPriceUsd)
+      val rpcBalance = lightningClient.getSolBalance(address)
+      val quote = if (lightningWalletStore.hasWithdrawalPrivateKey()) withdrawalService.quote() else null
+      val resolvedBalance = rpcBalance ?: quote?.balanceSol?.toDouble()
+      val current = _walletUiState.value
+      _walletUiState.value = current.copy(
+        balanceSol = resolvedBalance ?: current.balanceSol,
+        isRefreshing = false,
+        withdrawalFeeSol = quote?.networkFeeSol?.toDouble() ?: current.withdrawalFeeSol,
+        withdrawalMaxSendableSol = quote?.maxSendableSol?.toDouble() ?: current.withdrawalMaxSendableSol
+      )
+      if (resolvedBalance != null) {
+        repository.setLiveWalletBalance(resolvedBalance, configState.value.solPriceUsd)
+      }
     }
   }
 
@@ -190,7 +219,8 @@ class MainViewModel(
     _walletUiState.value = _walletUiState.value.copy(
       publicAddress = "", apiKeySaved = false, balanceSol = null, isRefreshing = false,
       withdrawalKeySaved = false, withdrawalBusy = false, withdrawalSignature = "",
-      withdrawalError = "", withdrawalFeeSol = null, withdrawalMaxSendableSol = null
+      withdrawalConfirmed = false, withdrawalError = "", withdrawalFeeSol = null,
+      withdrawalMaxSendableSol = null
     )
   }
 
@@ -208,18 +238,22 @@ class MainViewModel(
       val result = linkedMapOf<Long, TradeSnapshotInfo>()
       for (position in positions) {
         val snapshot = repository.getLatestLifecycleSnapshotForPosition(position.id) ?: continue
-        val marketTimestamp = runCatching {
-          JSONObject(snapshot.snapshotJson).optLong("marketTimestampMillis").takeIf { it > 0L }
-        }.getOrNull()
+        val parsedJson = runCatching { JSONObject(snapshot.snapshotJson) }.getOrNull()
+        val marketTimestamp = parsedJson?.optLong("marketTimestampMillis")?.takeIf { it > 0L }
+        val blockId = parsedJson?.optLong("blockId")?.takeIf { it > 0L }
         val hasPrice = snapshot.marketPriceUsd?.let { it.isFinite() && it > 0.0 } == true
         val hasMarketCap = snapshot.marketCapUsd?.let { it.isFinite() && it > 0.0 } == true
         val hasLiquidity = snapshot.liquidityUsd?.let { it.isFinite() && it > 0.0 } == true
         val ageMs = marketTimestamp?.let { (snapshot.timestampMillis - it).coerceAtLeast(0L) }
+        val freshness = when {
+          ageMs == null -> "TIME UNKNOWN"
+          ageMs <= 15_000L -> "FRESH"
+          ageMs <= 60_000L -> "DELAYED"
+          else -> "STALE"
+        }
         val status = when {
-          hasPrice && hasMarketCap && hasLiquidity && ageMs != null && ageMs <= 15_000L -> "FRESH"
-          hasPrice && hasMarketCap && hasLiquidity && ageMs != null && ageMs <= 60_000L -> "DELAYED"
-          hasPrice && hasMarketCap && hasLiquidity && ageMs == null -> "TIME UNKNOWN"
-          hasPrice && hasMarketCap && hasLiquidity -> "STALE"
+          hasPrice && hasMarketCap && hasLiquidity -> freshness
+          hasPrice && hasMarketCap -> if (freshness == "TIME UNKNOWN") "PRICE/MC ONLY" else "$freshness (NO LIQ)"
           hasPrice || hasMarketCap || hasLiquidity -> "PARTIAL DATA"
           else -> "NO MARKET DATA"
         }
@@ -227,6 +261,7 @@ class MainViewModel(
           eventType = snapshot.eventType,
           capturedAtMillis = snapshot.timestampMillis,
           marketTimestampMillis = marketTimestamp,
+          blockId = blockId,
           marketPriceUsd = snapshot.marketPriceUsd,
           marketCapUsd = snapshot.marketCapUsd,
           liquidityUsd = snapshot.liquidityUsd,

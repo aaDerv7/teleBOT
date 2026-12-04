@@ -147,7 +147,7 @@ class TradingForegroundService : Service() {
   private fun stopEngineAndSelf() {
     val app = application as SolBotApplication
     app.orchestrator.stop()
-    serviceScope.launch { app.preferences.setEngineEnabled(false) }
+    CoroutineScope(Dispatchers.IO).launch { app.preferences.setEngineEnabled(false) }
     _isServiceRunning.value = false
     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     stopSelf()
@@ -212,7 +212,7 @@ class TradingForegroundService : Service() {
       .setSmallIcon(R.mipmap.ic_launcher)
       .setCustomContentView(compact)
       .setCustomBigContentView(compact)
-      .setContentTitle("teleBOT")
+      .setContentTitle(getString(R.string.app_name))
       .setContentText(latestCoinName.ifBlank { "5-agent trading pipeline" })
       .setOngoing(true)
       .setOnlyAlertOnce(true)

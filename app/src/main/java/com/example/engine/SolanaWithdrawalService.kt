@@ -31,14 +31,20 @@ class SolanaWithdrawalService(
 ) {
   private val connection by lazy { Connection(RpcUrl.MAINNET) }
 
-  suspend fun verifyAndStorePrivateKey(privateKey: String): Boolean = withContext(Dispatchers.IO) {
-    runCatching {
+  suspend fun verifyAndStorePrivateKey(privateKey: String): Boolean =
+    verifyAndStorePrivateKeyDetailed(privateKey).first
+
+  suspend fun verifyAndStorePrivateKeyDetailed(privateKey: String): Pair<Boolean, String?> = withContext(Dispatchers.IO) {
+    val result = runCatching {
+      val connected = walletStore.publicAddress()?.takeIf { it.isNotBlank() }
+        ?: throw IllegalStateException("Connect trading wallet first before verifying signing key")
       val keypair = keypairFromInput(privateKey)
-      require(keypair.publicKey.toString() == walletStore.publicAddress()) {
-        "Private key does not match the connected PumpPortal wallet"
+      require(keypair.publicKey.toString() == connected) {
+        "Private key tidak cocok dengan public address trading wallet."
       }
       walletStore.saveWithdrawalPrivateKey(privateKey.trim())
-    }.isSuccess
+    }
+    if (result.isSuccess) true to null else false to (result.exceptionOrNull()?.message ?: "Verifikasi private key gagal.")
   }
 
   suspend fun quote(): WithdrawalQuote? = withContext(Dispatchers.IO) {
@@ -61,6 +67,7 @@ class SolanaWithdrawalService(
       require(destination.matches(Regex("^[1-9A-HJ-NP-Za-km-z]{32,44}$"))) { "Invalid Solana destination address" }
       val amount = BigDecimal(amountSol.trim())
       require(amount > BigDecimal.ZERO) { "Withdrawal amount must be greater than zero" }
+      require(amount.stripTrailingZeros().scale() <= 9) { "Maximum 9 decimal places allowed for SOL" }
       val lamportsDecimal = amount.movePointRight(9).setScale(0, RoundingMode.UNNECESSARY)
       val lamports = lamportsDecimal.longValueExact()
       val sender = loadSender()

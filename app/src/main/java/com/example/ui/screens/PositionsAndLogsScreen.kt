@@ -178,7 +178,11 @@ fun PositionsAndLogsScreen(
                   position = closed,
                   timeFormatter = timeFormatter,
                   executions = executions.filter { it.positionId == closed.id },
-                  snapshot = snapshots[closed.id]
+                  snapshot = snapshots[closed.id],
+                  onCopyCa = {
+                    clipboardManager.setText(AnnotatedString(closed.contractAddress))
+                    onShowFeedback("Copied CA ${closed.contractAddress.take(6)}...")
+                  }
                 )
               }
             }
@@ -440,7 +444,8 @@ private fun ClosedPositionRow(
   position: PositionEntity,
   timeFormatter: SimpleDateFormat,
   executions: List<TradeExecutionEntity>,
-  snapshot: TradeSnapshotInfo?
+  snapshot: TradeSnapshotInfo?,
+  onCopyCa: () -> Unit
 ) {
   var expanded by remember(position.id) { androidx.compose.runtime.mutableStateOf(false) }
   val lastSell = executions.filter { it.side.equals("SELL", ignoreCase = true) }.maxByOrNull { it.timestampMillis }
@@ -456,8 +461,13 @@ private fun ClosedPositionRow(
           TokenAvatar(imageUrl = position.tokenImageUrl, tokenName = position.tokenName ?: position.symbol, modifier = Modifier.size(30.dp))
           Column(modifier = Modifier.weight(1f)) {
             Text(text = "${position.tokenName?.takeIf { it.isNotBlank() } ?: position.symbol} • ${position.symbol} • ${position.closeReason ?: "CLOSED"}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-            val ts = position.closedAtMillis ?: position.openedAtMillis
-            Text(text = "${timeFormatter.format(Date(ts))} • Entry $${formatCompactNumber(position.entryMarketCapUsd)}", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            val entryTime = timeFormatter.format(Date(position.openedAtMillis))
+            val exitTime = position.closedAtMillis?.let { timeFormatter.format(Date(it)) } ?: "N/A"
+            Text(
+              text = "In $entryTime ($${formatCompactNumber(position.entryMarketCapUsd)}) → Out $exitTime",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextMuted
+            )
           }
         }
         Column(horizontalAlignment = Alignment.End) {
@@ -467,6 +477,30 @@ private fun ClosedPositionRow(
       }
       Text(if (expanded) "HIDE TRADE DETAILS ▲" else "TRADE DETAILS ▼", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
       if (expanded) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+          Text(
+            text = "CA ${position.contractAddress.take(10)}...${position.contractAddress.takeLast(8)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextMuted
+          )
+          IconButton(
+            onClick = onCopyCa,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("copy_closed_ca_${position.id}")
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.ContentCopy,
+              contentDescription = "Copy Contract Address",
+              tint = TextSecondary,
+              modifier = Modifier.size(16.dp)
+            )
+          }
+        }
         androidx.compose.material3.HorizontalDivider(color = TerminalBorder)
         Text("LAST SELL", style = MaterialTheme.typography.labelSmall, color = WarningAmber, fontWeight = FontWeight.Bold)
         if (lastSell == null) {
@@ -498,7 +532,8 @@ private fun ClosedPositionRow(
         } else {
           ForensicMetric("Snapshot event", snapshot.eventType)
           ForensicMetric("Data status", snapshot.dataStatus)
-          ForensicMetric("Market time", snapshot.marketTimestampMillis?.let { timeFormatter.format(Date(it)) } ?: "N/A")
+          ForensicMetric("Quote fetched", snapshot.marketTimestampMillis?.let { timeFormatter.format(Date(it)) } ?: "N/A")
+          ForensicMetric("Solana block", snapshot.blockId?.toString() ?: "N/A")
           ForensicMetric("Captured", timeFormatter.format(Date(snapshot.capturedAtMillis)))
           ForensicMetric("Market cap", snapshot.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { "$" + formatCompactNumber(it) } ?: "N/A")
           ForensicMetric("Token price", snapshot.marketPriceUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { String.format(Locale.US, "$%.10g", it) } ?: "N/A")

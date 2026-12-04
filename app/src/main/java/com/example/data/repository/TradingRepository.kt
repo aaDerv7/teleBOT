@@ -96,6 +96,12 @@ class TradingRepository(private val database: AppDatabase) {
     }
   }
 
+  suspend fun discardUnattachedPrediction(predictionId: String?) {
+    if (!predictionId.isNullOrBlank()) {
+      predictionDao.deleteUnattached(predictionId)
+    }
+  }
+
   suspend fun getRecentPredictions(limit: Int = 200): List<TradePredictionEntity> =
     predictionDao.recent(limit.coerceIn(1, 1000))
 
@@ -197,7 +203,8 @@ class TradingRepository(private val database: AppDatabase) {
     maxEntriesPerMint: Int = 3,
     maxExposurePerMintSol: Double = 1.5,
     principalSol: Double = investedSol,
-    predictionId: String? = null
+    predictionId: String? = null,
+    totalSupply: Double? = null
   ): Result<PositionEntity> {
     return database.withTransaction {
       val activeForMint = positionDao.countActiveByContract(contractAddress, isPaper)
@@ -255,6 +262,7 @@ class TradingRepository(private val database: AppDatabase) {
         pool = pool,
         tokenName = tokenName,
         tokenImageUrl = tokenImageUrl,
+        totalSupply = totalSupply?.takeIf { it.isFinite() && it > 0.0 },
         entryMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
         currentMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),
         peakMarketCapUsd = entryMarketCapUsd.coerceAtLeast(1.0),

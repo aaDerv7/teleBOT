@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Lock
@@ -14,13 +16,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalUriHandler
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Locale
 
 @Composable
@@ -34,6 +40,7 @@ fun WalletScreen(
   withdrawalKeySaved: Boolean,
   withdrawalBusy: Boolean,
   withdrawalSignature: String,
+  withdrawalConfirmed: Boolean = false,
   withdrawalError: String,
   withdrawalFeeSol: Double?,
   withdrawalMaxSendableSol: Double?,
@@ -42,6 +49,7 @@ fun WalletScreen(
   onSaveRecipient: (String) -> Unit,
   onVerifyWithdrawalKey: (String) -> Unit,
   onWithdraw: (String) -> Unit,
+  onResetWithdrawal: () -> Unit = {},
   onRefresh: () -> Unit,
   onDisconnect: () -> Unit,
   feedback: (String) -> Unit
@@ -80,6 +88,9 @@ fun WalletScreen(
           Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("TRADING WALLET BALANCE", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, fontWeight = FontWeight.Bold)
             Text(balanceSol?.let { String.format(Locale.US, "%.6f SOL", it) } ?: "— SOL", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            if (balanceSol != null && solPriceUsd > 0.0) {
+              Text(String.format(Locale.US, "≈ $%.2f USD", balanceSol * solPriceUsd), style = MaterialTheme.typography.bodySmall, color = colors.primary, fontWeight = FontWeight.Medium)
+            }
             Text(if (walletConnected) "PumpPortal Lightning" else "Wallet belum terhubung", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
           }
           Surface(shape = RoundedCornerShape(14.dp), color = colors.primaryContainer) {
@@ -89,7 +100,7 @@ fun WalletScreen(
         OutlinedButton(
           onClick = onRefresh,
           enabled = walletConnected && !refreshing,
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().testTag("wallet_refresh_button"),
           shape = RoundedCornerShape(12.dp)
         ) {
           if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -181,7 +192,7 @@ fun WalletScreen(
               }
             }
           },
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().testTag("wallet_save_button"),
           shape = RoundedCornerShape(12.dp)
         ) { Text("Save & lock wallet") }
       }
@@ -243,14 +254,17 @@ fun WalletScreen(
           Button(
             onClick = {
               val clean = recipientInput.trim()
-              if (!isSolanaAddress(clean)) feedback("Format alamat penerima Solana tidak valid")
-              else {
-                onSaveRecipient(clean)
-                editingRecipient = false
-                feedback("Alamat penerima Solana tersimpan dan dikunci")
+              when {
+                !isSolanaAddress(clean) -> feedback("Format alamat penerima Solana tidak valid")
+                address.isNotBlank() && clean == address.trim() -> feedback("Alamat penerima tidak boleh sama dengan trading wallet")
+                else -> {
+                  onSaveRecipient(clean)
+                  editingRecipient = false
+                  feedback("Alamat penerima Solana tersimpan dan dikunci")
+                }
               }
             },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).testTag("wallet_recipient_save_button"),
             shape = RoundedCornerShape(12.dp)
           ) { Text("Save address") }
         }
@@ -260,7 +274,11 @@ fun WalletScreen(
         shape = RoundedCornerShape(12.dp)
       ) {
         Text(
-          "Alamat penerima Solana tersimpan. WD akan diaktifkan setelah private key trading wallet terverifikasi dan transaksi transfer berhasil diuji.",
+          if (withdrawalKeySaved) {
+            "Alamat penerima dan signing key siap digunakan untuk manual SOL withdrawal di bawah."
+          } else {
+            "Alamat penerima Solana tersimpan. Verifikasi private key trading wallet di bagian Manual SOL Withdrawal di bawah untuk mengaktifkan pengiriman."
+          },
           modifier = Modifier.padding(12.dp),
           style = MaterialTheme.typography.bodySmall,
           color = colors.onTertiaryContainer
@@ -279,21 +297,30 @@ fun WalletScreen(
         Text("Masukkan private key Lightning wallet yang public address-nya sama dengan wallet trading. Kunci diverifikasi lalu disimpan terenkripsi.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         OutlinedTextField(
           value = withdrawalKeyInput,
-          onValueChange = { withdrawalKeyInput = it },
+          onValueChange = {
+            withdrawalKeyInput = it
+            if (withdrawalError.isNotBlank()) onResetWithdrawal()
+          },
           modifier = Modifier.fillMaxWidth(),
           label = { Text("Lightning wallet private key (Base58)") },
           singleLine = true,
           visualTransformation = PasswordVisualTransformation(),
           shape = RoundedCornerShape(12.dp)
         )
-        Button(onClick = {
-          if (withdrawalKeyInput.isBlank()) feedback("Masukkan private key Lightning wallet")
-          else {
-            onVerifyWithdrawalKey(withdrawalKeyInput.trim())
-            withdrawalKeyInput = ""
-            feedback("Memverifikasi private key terhadap public address...")
-          }
-        }, modifier = Modifier.fillMaxWidth()) { Text("Verify & encrypt signing key") }
+        Button(
+          onClick = {
+            if (withdrawalKeyInput.isBlank()) feedback("Masukkan private key Lightning wallet")
+            else {
+              onVerifyWithdrawalKey(withdrawalKeyInput.trim())
+              withdrawalKeyInput = ""
+              feedback("Memverifikasi private key terhadap public address...")
+            }
+          },
+          modifier = Modifier.fillMaxWidth().testTag("wallet_verify_key_button")
+        ) { Text("Verify & encrypt signing key") }
+        if (withdrawalError.isNotBlank()) {
+          Text(withdrawalError, color = colors.error, style = MaterialTheme.typography.bodySmall)
+        }
       } else {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Icon(Icons.Outlined.Lock, contentDescription = null, tint = colors.primary)
@@ -301,45 +328,137 @@ fun WalletScreen(
         }
         OutlinedTextField(
           value = withdrawalAmount,
-          onValueChange = { if (it.matches(Regex("^\\d{0,9}(\\.\\d{0,9})?$"))) withdrawalAmount = it },
+          onValueChange = {
+            if (it.matches(Regex("^\\d{0,9}(\\.\\d{0,9})?$"))) {
+              withdrawalAmount = it
+              if (withdrawalSignature.isNotBlank() || withdrawalError.isNotBlank()) {
+                onResetWithdrawal()
+              }
+            }
+          },
           modifier = Modifier.fillMaxWidth(),
           label = { Text("Withdrawal amount (SOL)") },
           placeholder = { Text("0.50") },
           singleLine = true,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          trailingIcon = {
+            val maxSol = withdrawalMaxSendableSol
+            if (maxSol != null && maxSol > 0.0) {
+              TextButton(
+                onClick = {
+                  withdrawalAmount = BigDecimal.valueOf(maxSol)
+                    .setScale(9, RoundingMode.DOWN)
+                    .stripTrailingZeros()
+                    .toPlainString()
+                  if (withdrawalSignature.isNotBlank() || withdrawalError.isNotBlank()) {
+                    onResetWithdrawal()
+                  }
+                },
+                modifier = Modifier.testTag("wallet_max_button")
+              ) {
+                Text("MAX", fontWeight = FontWeight.Bold)
+              }
+            }
+          },
           shape = RoundedCornerShape(12.dp)
         )
         val amountValue = withdrawalAmount.toBigDecimalOrNull()
-        val usdValue = amountValue?.multiply(solPriceUsd.toBigDecimal())
-        Text(usdValue?.let { String.format(Locale.US, "≈ $%.2f USD", it.toDouble()) } ?: "USD estimate will appear here",
-          style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        val usdValue = amountValue?.multiply(BigDecimal.valueOf(solPriceUsd))
         Text(
-          withdrawalFeeSol?.let { "Estimated network fee: " + String.format(Locale.US, "%.9f SOL", it) + " (≈ $" + String.format(Locale.US, "%.4f", it * solPriceUsd) + ")" }
-            ?: "Network fee akan diambil dari Solana RPC saat transaksi disiapkan.",
-          style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
+          usdValue?.let { String.format(Locale.US, "≈ $%.2f USD", it.toDouble()) } ?: "USD estimate will appear here",
+          style = MaterialTheme.typography.bodyMedium,
+          color = colors.onSurfaceVariant
         )
-        val totalDebit = amountValue?.let { it.toDouble() + (withdrawalFeeSol ?: 0.0) }
+        Text(
+          withdrawalFeeSol?.let {
+            "Estimated network fee: " + String.format(Locale.US, "%.9f SOL", it) +
+              " (≈ $" + String.format(Locale.US, "%.4f", it * solPriceUsd) + ")"
+          } ?: "Network fee akan diambil dari Solana RPC saat transaksi disiapkan.",
+          style = MaterialTheme.typography.bodySmall,
+          color = colors.onSurfaceVariant
+        )
+        val totalDebit = amountValue?.add(BigDecimal.valueOf(withdrawalFeeSol ?: 0.0))
         if (totalDebit != null) {
-          Text("Wallet debit estimate: " + String.format(Locale.US, "%.9f SOL", totalDebit) +
-            (withdrawalMaxSendableSol?.let { " • Max sendable: " + String.format(Locale.US, "%.6f SOL", it) } ?: ""),
-            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+          Text(
+            "Wallet debit estimate: " + String.format(Locale.US, "%.9f SOL", totalDebit.toDouble()) +
+              (withdrawalMaxSendableSol?.let { " • Max sendable: " + String.format(Locale.US, "%.6f SOL", it) } ?: ""),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant
+          )
         }
-        Button(onClick = {
-          when {
-            recipientAddress.isBlank() -> feedback("Simpan alamat penerima terlebih dahulu")
-            amountValue == null || amountValue <= java.math.BigDecimal.ZERO -> feedback("Masukkan nominal SOL yang valid")
-            amountValue.scale().coerceAtLeast(0) > 9 -> feedback("Maksimal 9 angka desimal SOL")
-            else -> confirmWithdrawal = true
-          }
-        }, enabled = !withdrawalBusy && withdrawalSignature.isBlank(), modifier = Modifier.fillMaxWidth()) {
+        val exceedsMax = amountValue != null && withdrawalMaxSendableSol != null &&
+          amountValue > BigDecimal.valueOf(withdrawalMaxSendableSol)
+        if (exceedsMax) {
+          Text(
+            "Nominal melebihi batas maksimal setelah memperhitungkan network fee.",
+            color = colors.error,
+            style = MaterialTheme.typography.bodySmall
+          )
+        }
+        Button(
+          onClick = {
+            when {
+              recipientAddress.isBlank() -> feedback("Simpan alamat penerima terlebih dahulu")
+              address.isNotBlank() && recipientAddress.trim() == address.trim() ->
+                feedback("Alamat penerima tidak boleh sama dengan trading wallet")
+              amountValue == null || amountValue <= BigDecimal.ZERO -> feedback("Masukkan nominal SOL yang valid")
+              amountValue.stripTrailingZeros().scale() > 9 -> feedback("Maksimal 9 angka desimal SOL")
+              exceedsMax -> feedback("Nominal melebihi max sendable setelah fee jaringan")
+              else -> confirmWithdrawal = true
+            }
+          },
+          enabled = !withdrawalBusy && withdrawalSignature.isBlank(),
+          modifier = Modifier.fillMaxWidth().testTag("wallet_withdraw_button")
+        ) {
           if (withdrawalBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
           else Text("Review & withdraw SOL")
         }
         if (withdrawalError.isNotBlank()) Text(withdrawalError, color = colors.error, style = MaterialTheme.typography.bodySmall)
         if (withdrawalSignature.isNotBlank()) {
-          Text("Transaction signature", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-          Text(withdrawalSignature, style = MaterialTheme.typography.bodySmall)
-          OutlinedButton(onClick = { clipboard.setText(AnnotatedString(withdrawalSignature)); feedback("Transaction signature copied") },
-            modifier = Modifier.fillMaxWidth()) { Text("Copy transaction signature") }
+          Surface(
+            color = colors.surfaceVariant.copy(alpha = 0.55f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, colors.outlineVariant)
+          ) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text(
+                if (withdrawalConfirmed) "Transaction confirmed on-chain" else "Transaction submitted (awaiting finality)",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (withdrawalConfirmed) colors.primary else colors.tertiary,
+                fontWeight = FontWeight.SemiBold
+              )
+              Text(withdrawalSignature, style = MaterialTheme.typography.bodySmall)
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                  onClick = { clipboard.setText(AnnotatedString(withdrawalSignature)); feedback("Transaction signature copied") },
+                  modifier = Modifier.weight(1f),
+                  shape = RoundedCornerShape(10.dp)
+                ) {
+                  Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Copy sig")
+                }
+                OutlinedButton(
+                  onClick = { uri.openUri("https://solscan.io/tx/$withdrawalSignature") },
+                  modifier = Modifier.weight(1f),
+                  shape = RoundedCornerShape(10.dp)
+                ) {
+                  Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Solscan")
+                }
+              }
+              TextButton(
+                onClick = {
+                  withdrawalAmount = ""
+                  onResetWithdrawal()
+                },
+                modifier = Modifier.fillMaxWidth().testTag("wallet_new_withdrawal_button")
+              ) {
+                Text("New withdrawal")
+              }
+            }
+          }
         }
       }
     }
@@ -353,10 +472,22 @@ fun WalletScreen(
 
 
   if (confirmWithdrawal) {
+    val parsedAmount = withdrawalAmount.toBigDecimalOrNull() ?: BigDecimal.ZERO
+    val totalDebitDialog = parsedAmount.add(BigDecimal.valueOf(withdrawalFeeSol ?: 0.0))
     AlertDialog(
       onDismissRequest = { confirmWithdrawal = false },
       title = { Text("Confirm SOL withdrawal") },
-      text = { Text("Penerima akan mendapat " + withdrawalAmount + " SOL (≈ $" + String.format(Locale.US, "%.2f", (withdrawalAmount.toDoubleOrNull() ?: 0.0) * solPriceUsd) + "). Estimasi fee jaringan: " + (withdrawalFeeSol?.let { String.format(Locale.US, "%.9f SOL", it) } ?: "dihitung sebelum kirim") + ". Total debit wallet: " + String.format(Locale.US, "%.9f SOL", (withdrawalAmount.toDoubleOrNull() ?: 0.0) + (withdrawalFeeSol ?: 0.0)) + ".\\n\\nTujuan:\\n" + recipientAddress + "\\n\\nTransaksi dikirim ke Solana mainnet. Pastikan alamat benar.") },
+      text = {
+        Text(
+          "Penerima akan mendapat " + withdrawalAmount + " SOL (≈ $" +
+            String.format(Locale.US, "%.2f", parsedAmount.toDouble() * solPriceUsd) +
+            "). Estimasi fee jaringan: " +
+            (withdrawalFeeSol?.let { String.format(Locale.US, "%.9f SOL", it) } ?: "dihitung sebelum kirim") +
+            ". Total debit wallet: " + String.format(Locale.US, "%.9f SOL", totalDebitDialog.toDouble()) +
+            ".\n\nTujuan:\n" + recipientAddress +
+            "\n\nTransaksi dikirim ke Solana mainnet. Pastikan alamat benar."
+        )
+      },
       confirmButton = { TextButton(onClick = { confirmWithdrawal = false; onWithdraw(withdrawalAmount) }) { Text("Send SOL") } },
       dismissButton = { TextButton(onClick = { confirmWithdrawal = false }) { Text("Cancel") } }
     )

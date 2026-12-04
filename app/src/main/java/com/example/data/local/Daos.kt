@@ -140,6 +140,9 @@ interface TradePredictionDao {
   @Query("UPDATE prediction_records SET outcomeNetReturnPct = :outcomePct, resolvedAtMillis = :resolvedAtMillis WHERE predictionId = :predictionId")
   suspend fun resolve(predictionId: String, outcomePct: Double, resolvedAtMillis: Long)
 
+  @Query("DELETE FROM prediction_records WHERE predictionId = :predictionId AND positionId IS NULL")
+  suspend fun deleteUnattached(predictionId: String)
+
   @Query("SELECT * FROM prediction_records ORDER BY createdAtMillis DESC LIMIT :limit")
   suspend fun recent(limit: Int): List<TradePredictionEntity>
 }

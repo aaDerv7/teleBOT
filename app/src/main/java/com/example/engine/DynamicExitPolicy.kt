@@ -148,3 +148,73 @@ object DynamicExitPolicy {
       .toInt().coerceIn(10, 100)
   }
 }
+
+sealed interface ExitConfirmationDecision {
+  data class Confirmed(val plan: DynamicExitPlan, val confirmationTicks: Int) : ExitConfirmationDecision
+  data class AwaitingConfirmation(
+    val plan: DynamicExitPlan,
+    val currentTicks: Int,
+    val requiredTicks: Int
+  ) : ExitConfirmationDecision
+  data object Hold : ExitConfirmationDecision
+}
+
+/**
+ * Prevents single-tick outlier swaps/quotes from falsely closing a position via
+ * MAX_DRAWDOWN, STOP_LOSS, or TRAILING_STOP. Those triggers require 2 consecutive
+ * valid RISK ticks. LIQUIDITY_COLLAPSE already requires 2 samples in LiquidityAwareExitEngine,
+ * and TAKE_PROFIT executes immediately on target hit.
+ */
+class ExitConfirmationTracker(
+  private val requiredDestructiveTicks: Int = 2
+) {
+  private val destructiveStreaks = mutableMapOf<Long, Int>()
+
+  @Synchronized
+  fun recordEvaluation(positionId: Long, plan: DynamicExitPlan?): ExitConfirmationDecision {
+    if (plan == null) {
+      destructiveStreaks.remove(positionId)
+      return ExitConfirmationDecision.Hold
+    }
+    return when (plan.trigger) {
+      DynamicExitTrigger.LIQUIDITY_COLLAPSE,
+      DynamicExitTrigger.TAKE_PROFIT -> {
+        destructiveStreaks.remove(positionId)
+        ExitConfirmationDecision.Confirmed(plan = plan, confirmationTicks = 1)
+      }
+      DynamicExitTrigger.MAX_DRAWDOWN,
+      DynamicExitTrigger.STOP_LOSS,
+      DynamicExitTrigger.TRAILING_STOP -> {
+        val next = (destructiveStreaks[positionId] ?: 0) + 1
+        destructiveStreaks[positionId] = next
+        if (next >= requiredDestructiveTicks) {
+          destructiveStreaks.remove(positionId)
+          ExitConfirmationDecision.Confirmed(plan = plan, confirmationTicks = next)
+        } else {
+          ExitConfirmationDecision.AwaitingConfirmation(
+            plan = plan,
+            currentTicks = next,
+            requiredTicks = requiredDestructiveTicks
+          )
+        }
+      }
+    }
+  }
+
+  /** Resets streak on missing/stale quotes so non-adjacent glitches never stack. */
+  @Synchronized
+  fun resetOnInvalidQuote(positionId: Long) {
+    destructiveStreaks.remove(positionId)
+  }
+
+  @Synchronized
+  fun clear(positionId: Long) {
+    destructiveStreaks.remove(positionId)
+  }
+
+  @Synchronized
+  fun clearAll() {
+    destructiveStreaks.clear()
+  }
+}
+

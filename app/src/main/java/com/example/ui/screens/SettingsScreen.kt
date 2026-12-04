@@ -63,6 +63,7 @@ import com.example.ui.theme.TerminalSurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
 
 @Composable
 fun SettingsScreen(
@@ -512,16 +513,20 @@ fun SettingsScreen(
       }
 
       item {
-        AgentConfigSection(title = "JUPITER API • RISK ONLY", accentColor = AnalystTint) {
+        AgentConfigSection(title = "JUPITER PRICE API V3 • RISK ONLY", accentColor = AnalystTint) {
           Text(
-            text = if (jupiterApiKeySaved) "API key saved securely on this device • Free tier target: 1 request/second" else "No Jupiter API key saved • RISK uses keyless access",
-            color = if (jupiterApiKeySaved) ProfitGreen else TextSecondary,
+            text = if (jupiterApiKeySaved) {
+              "Price API V3 key saved securely on this device • Active pool: max 50 mints / 1,050ms"
+            } else {
+              "No Jupiter API key saved • Price API V3 requires an x-api-key (free plan: 1 req / 1,050ms, max 50 mints)"
+            },
+            color = if (jupiterApiKeySaved) ProfitGreen else WarningAmber,
             style = MaterialTheme.typography.bodySmall
           )
           OutlinedTextField(
             value = jupiterApiKeyInput,
             onValueChange = { jupiterApiKeyInput = it },
-            label = { Text("Jupiter Server API Key") },
+            label = { Text("Jupiter Price V3 API Key") },
             placeholder = { Text(if (jupiterApiKeySaved) "Enter a new key to replace saved key" else "Paste Jupiter API key") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
@@ -529,7 +534,9 @@ fun SettingsScreen(
             textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
             colors = terminalTextFieldColors(),
             shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("jupiter_api_key_input")
           )
           Button(
             onClick = {
@@ -541,11 +548,14 @@ fun SettingsScreen(
               }
             },
             enabled = jupiterApiKeyInput.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .minimumInteractiveComponentSize()
+              .testTag("save_jupiter_api_key_button"),
             colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
           ) { Text("Save Jupiter API Key") }
           Text(
-            text = "The key is encrypted with Android Keystore and used only by RISK in the x-api-key request header. Do not share it or commit it to GitHub.",
+            text = "RISK polls /price/v3 once every 1,050ms for up to 50 open/watched mints. Closed positions leave the pool while retaining their last snapshot. Key is encrypted with Android Keystore.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )

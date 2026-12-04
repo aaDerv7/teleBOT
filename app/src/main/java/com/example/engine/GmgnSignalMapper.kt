@@ -93,7 +93,8 @@ object GmgnSignalMapper {
       liquidityUsd = liquidity,
       buysCount = result.info.buysCount,
       sellsCount = result.info.sellsCount,
-      volume24hUsd = result.info.volume24h
+      volume24hUsd = result.info.volume24h,
+      totalSupply = supply.takeIf { it > 0.0 }
     )
 
     val security = if (securityReady) {

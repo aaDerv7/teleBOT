@@ -40,7 +40,8 @@ data class PositionEntity(
   val closeReason: String? = null,
   val predictionId: String? = null,
   val tokenName: String? = null,
-  val tokenImageUrl: String? = null
+  val tokenImageUrl: String? = null,
+  val totalSupply: Double? = null
 )
 
 @Entity(tableName = "portfolio_snapshots")
@@ -109,11 +110,12 @@ data class MarketTickEntity(
   val priceUsd: Double? = null,
   val marketCapUsd: Double,
   val liquidityUsd: Double,
-  // Jupiter token search does not provide reliable live buy/sell flow; these stay zero until a verified trade feed is connected.
+  // Jupiter Price V3 does not provide live buy/sell order flow; these stay zero on V3 ticks.
   val buyVolumeUsd: Double = 0.0,
   val sellVolumeUsd: Double = 0.0,
   val buyCount: Int = 0,
-  val sellCount: Int = 0
+  val sellCount: Int = 0,
+  val source: String = "GMGN"
 )
 
 
