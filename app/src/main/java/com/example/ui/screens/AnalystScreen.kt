@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.engine.AnalystAuditRecord
 import com.example.engine.AnalystDecision
+import com.example.engine.MarketIntelligenceSummary
 import com.example.engine.OrchestratorStatus
 import com.example.data.local.AgentLogEntity
 import androidx.compose.runtime.getValue
@@ -60,7 +61,8 @@ fun AnalystScreen(
   audits: List<AnalystAuditRecord>,
   logs: List<AgentLogEntity> = emptyList(),
   orchestratorStatus: OrchestratorStatus = OrchestratorStatus(),
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  marketIntelligence: MarketIntelligenceSummary = MarketIntelligenceSummary()
 ) {
   var selectedSection by remember { mutableIntStateOf(0) }
   val formatter = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -154,7 +156,7 @@ fun AnalystScreen(
     }
     Spacer(Modifier.height(12.dp))
     if (selectedSection == 1) {
-      MarketIntelligenceDashboard(audits = audits, logs = logs)
+      MarketIntelligenceDashboard(audits = audits, logs = logs, marketIntelligence = marketIntelligence)
     } else if (audits.isEmpty()) {
       Surface(
         color = TerminalSurface,
@@ -286,7 +288,8 @@ private fun compact(value: Double): String = when {
 @Composable
 private fun MarketIntelligenceDashboard(
   audits: List<AnalystAuditRecord>,
-  logs: List<AgentLogEntity>
+  logs: List<AgentLogEntity>,
+  marketIntelligence: MarketIntelligenceSummary
 ) {
   val latest = audits.firstOrNull()
   val allQuantLogs = logs.filter { it.message.contains("QUANT", true) || it.message.contains("EXIT QUALITY", true) }
@@ -302,25 +305,29 @@ private fun MarketIntelligenceDashboard(
   }
   val latestCalibration = calibrationLogs.firstOrNull()?.message
   val latestBacktest = backtestLogs.firstOrNull()?.message
-  val brierNumeric = latestCalibration?.let { msg ->
+  val brierNumeric = marketIntelligence.calibrationBrierScore?.let {
+    String.format(Locale.US, "%.4f", it)
+  } ?: latestCalibration?.let { msg ->
     Regex("(?:holdout Brier |Brier=)([0-9.]+)", RegexOption.IGNORE_CASE).find(msg)?.groupValues?.getOrNull(1)
   }
-  val sampleCount = latestCalibration?.let { msg ->
-    Regex("(?:resolved samples |calibration n=)(\\d+)", RegexOption.IGNORE_CASE).find(msg)?.groupValues?.getOrNull(1)
+  val sampleInt = marketIntelligence.resolvedSampleCount ?: latestCalibration?.let { msg ->
+    Regex("(?:resolved samples |calibration n=)(\\d+)", RegexOption.IGNORE_CASE).find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()
   }
-  val sampleInt = sampleCount?.toIntOrNull()
+  val sampleCount = sampleInt?.toString()
   val brierDisplay = when {
     brierNumeric != null -> brierNumeric
     sampleInt != null && sampleInt < 60 -> "Perlu 60+ ($sampleInt/60)"
     else -> "Belum ada"
   }
-  val backtestCount = latestBacktest?.let {
+  val backtestCount = marketIntelligence.backtestTrades?.toString() ?: latestBacktest?.let {
     Regex("backtest n=(\\d+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1)
   }
-  val profitFactor = latestBacktest?.let {
+  val profitFactor = marketIntelligence.profitFactor?.let { pf ->
+    if (pf.isFinite()) String.format(Locale.US, "%.2f", pf) else "INF"
+  } ?: latestBacktest?.let {
     Regex("PF=([0-9.]+|INF)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1)
   }
-  val champion = latestBacktest?.let {
+  val champion = marketIntelligence.championStrategyId?.takeIf { it.isNotBlank() } ?: latestBacktest?.let {
     Regex("champion ([^•]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.getOrNull(1)?.trim()
   }
   LazyColumn(

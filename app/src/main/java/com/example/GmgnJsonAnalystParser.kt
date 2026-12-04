@@ -478,7 +478,22 @@ object GmgnJsonAnalystParser {
 
         val isMintable = when {
             obj.has("is_mintable") -> optBool(obj, "is_mintable", current.isMintable)
-            obj.has("mint_authority") -> !optBool(obj, "mint_authority", false) && optText(obj, listOf("mint_authority")).isNotBlank()
+            obj.has("mint_authority") -> {
+                if (obj.isNull("mint_authority")) {
+                    false
+                } else {
+                    val authorityText = optText(obj, listOf("mint_authority"))
+                    when {
+                        authorityText.isBlank() ||
+                            authorityText.equals("false", ignoreCase = true) ||
+                            authorityText == "0" ||
+                            authorityText.equals("none", ignoreCase = true) ||
+                            authorityText.equals("renounced", ignoreCase = true) ||
+                            authorityText.equals("disabled", ignoreCase = true) -> false
+                        else -> true
+                    }
+                }
+            }
             obj.has("renounced_mint") -> !optBool(obj, "renounced_mint", true)
             else -> current.isMintable
         }

@@ -24,7 +24,7 @@ object PaperExecutionMath {
     sellFraction: Double,
     estimatedFeeSol: Double
   ): PaperSellSettlement {
-    val fraction = sellFraction.coerceIn(0.05, 1.0)
+    val fraction = sellFraction.coerceIn(0.000001, 1.0)
     val costBasis = investedCostBasisSol.coerceAtLeast(0.0) * fraction
     val grossProceeds = currentValueSol.coerceAtLeast(0.0) * fraction
     val fee = estimatedFeeSol.coerceAtLeast(0.0)

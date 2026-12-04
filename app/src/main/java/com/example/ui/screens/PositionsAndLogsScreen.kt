@@ -89,7 +89,8 @@ fun PositionsAndLogsScreen(
   onPanicSell: (PositionEntity) -> Unit,
   onClearLogs: () -> Unit,
   onShowFeedback: (String) -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  onReconcilePendingSell: (PositionEntity) -> Unit = {}
 ) {
   var selectedTab by rememberSaveable { mutableIntStateOf(0) }
   val clipboardManager = LocalClipboardManager.current
@@ -159,7 +160,8 @@ fun PositionsAndLogsScreen(
                     clipboardManager.setText(AnnotatedString(pos.contractAddress))
                     onShowFeedback("Copied CA ${pos.contractAddress.take(6)}...")
                   },
-                  onPanicSell = { onPanicSell(pos) }
+                  onPanicSell = { onPanicSell(pos) },
+                  onReconcilePendingSell = { onReconcilePendingSell(pos) }
                 )
               }
             }
@@ -263,11 +265,12 @@ private fun SegmentedTabItem(
 ) {
   Box(
     modifier = modifier
+      .minimumInteractiveComponentSize()
       .clip(RoundedCornerShape(9.dp))
       .background(if (selected) TerminalSurfaceElevated else Color.Transparent)
+      .clickable(onClick = onClick)
       .testTag(tag)
-      .padding(vertical = 10.dp, horizontal = 8.dp)
-      .clickable(onClick = onClick),
+      .padding(vertical = 10.dp, horizontal = 8.dp),
     contentAlignment = Alignment.Center
   ) {
     Text(
@@ -284,7 +287,8 @@ private fun SegmentedTabItem(
 private fun ActivePositionCard(
   position: PositionEntity,
   onCopyCa: () -> Unit,
-  onPanicSell: () -> Unit
+  onPanicSell: () -> Unit,
+  onReconcilePendingSell: () -> Unit = {}
 ) {
   val isProfit = position.pnlPct >= 0.0
   val pnlColor = if (isProfit) ProfitGreen else LossRed
@@ -385,7 +389,7 @@ private fun ActivePositionCard(
         )
         IconButton(
           onClick = onCopyCa,
-          modifier = Modifier.size(32.dp)
+          modifier = Modifier.minimumInteractiveComponentSize()
         ) {
           Icon(
             imageVector = Icons.Rounded.ContentCopy,
@@ -434,6 +438,25 @@ private fun ActivePositionCard(
           text = if (isPendingSell) "Closing..." else stringResource(R.string.action_panic_sell),
           style = MaterialTheme.typography.labelLarge
         )
+      }
+      if (isPendingSell) {
+        OutlinedButton(
+          onClick = onReconcilePendingSell,
+          modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag("reconcile_sell_${position.id}"),
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.55f)),
+          colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = WarningAmber
+          )
+        ) {
+          Text(
+            text = "Reconcile / Unlock",
+            style = MaterialTheme.typography.labelLarge
+          )
+        }
       }
     }
   }

@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -103,6 +104,7 @@ class MainViewModel(
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val analystAudits = orchestrator.analystAudits
+  val marketIntelligence = orchestrator.marketIntelligence
 
   private val _jupiterApiKeySaved = MutableStateFlow(lightningWalletStore.hasJupiterApiKey())
   val jupiterApiKeySaved: StateFlow<Boolean> = _jupiterApiKeySaved.asStateFlow()
@@ -118,7 +120,25 @@ class MainViewModel(
   val liveActivePositionsState: StateFlow<List<PositionEntity>> = repository.observeActivePositions(isPaper = false)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-  init { refreshLightningBalance() }
+  init {
+    refreshLightningBalance()
+    viewModelScope.launch {
+      repository.observeWallet(isPaper = false).collect { liveWallet ->
+        val current = _walletUiState.value
+        if (current.apiKeySaved && current.publicAddress.isNotBlank() &&
+          (current.balanceSol != null || liveWallet.solBalance > 0.0)
+        ) {
+          _walletUiState.value = current.copy(balanceSol = liveWallet.solBalance)
+        }
+      }
+    }
+    viewModelScope.launch {
+      val cfg = preferences.agentConfigFlow.first()
+      if (cfg.engineEnabled && !TradingForegroundService.isServiceRunning.value) {
+        runCatching { TradingForegroundService.startService(appContext) }
+      }
+    }
+  }
 
 
 
@@ -352,6 +372,9 @@ class MainViewModel(
   fun toggleEngineService() {
     if (TradingForegroundService.isServiceRunning.value) {
       TradingForegroundService.stopService(appContext)
+    } else if (orchestrator.status.value.isRunning) {
+      orchestrator.stop()
+      viewModelScope.launch { preferences.setEngineEnabled(false) }
     } else {
       TradingForegroundService.startService(appContext)
     }
@@ -377,6 +400,12 @@ class MainViewModel(
   fun panicSell(position: PositionEntity) {
     viewModelScope.launch {
       orchestrator.panicSell(position)
+    }
+  }
+
+  fun reconcilePendingSell(position: PositionEntity) {
+    viewModelScope.launch {
+      orchestrator.reconcileOrUnlockPendingSell(position)
     }
   }
 

@@ -240,21 +240,12 @@ class TradingRepository(private val database: AppDatabase) {
         )
       }
 
-      if (isPaper) {
-        walletDao.upsert(
-          wallet.copy(
-            solBalance = (wallet.solBalance - investedSol).coerceAtLeast(0.0),
-            updatedAtMillis = System.currentTimeMillis()
-          )
+      walletDao.upsert(
+        wallet.copy(
+          solBalance = (wallet.solBalance - investedSol).coerceAtLeast(0.0),
+          updatedAtMillis = System.currentTimeMillis()
         )
-      } else if (wallet.solBalance >= investedSol) {
-        walletDao.upsert(
-          wallet.copy(
-            solBalance = (wallet.solBalance - investedSol).coerceAtLeast(0.0),
-            updatedAtMillis = System.currentTimeMillis()
-          )
-        )
-      }
+      )
 
       val position = PositionEntity(
         contractAddress = contractAddress,
@@ -427,6 +418,7 @@ class TradingRepository(private val database: AppDatabase) {
         )
       )
 
+      val initialTokensForFullClose = pos.initialTokenAmount?.takeIf { it.isFinite() && it > 0.0 }
       val next = if (fullyClosed) {
         pos.copy(
           status = PositionStatus.CLOSED.name,
@@ -440,11 +432,13 @@ class TradingRepository(private val database: AppDatabase) {
             reason.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> reason
             else -> reason
           },
-          confirmedSoldTokenAmount = harvestState?.get(0) ?: pos.confirmedSoldTokenAmount,
-          remainingTokenAmount = harvestState?.get(1) ?: pos.remainingTokenAmount,
-          cumulativeSoldPct = harvestState?.get(2) ?: pos.cumulativeSoldPct,
-          remainingPct = harvestState?.get(3) ?: pos.remainingPct,
-          lastQuantSellTargetPct = harvestState?.get(4) ?: pos.lastQuantSellTargetPct,
+          confirmedSoldTokenAmount = harvestState?.get(0) ?: initialTokensForFullClose ?: pos.confirmedSoldTokenAmount,
+          remainingTokenAmount = harvestState?.get(1) ?: initialTokensForFullClose?.let { 0.0 } ?: pos.remainingTokenAmount,
+          cumulativeSoldPct = harvestState?.get(2) ?: initialTokensForFullClose?.let { 100.0 } ?: pos.cumulativeSoldPct,
+          remainingPct = harvestState?.get(3) ?: initialTokensForFullClose?.let { 0.0 } ?: pos.remainingPct,
+          lastQuantSellTargetPct = harvestState?.get(4)
+            ?: initialTokensForFullClose?.let { maxOf(pos.lastQuantSellTargetPct, harvestTargetCumulativePct ?: 100.0).coerceIn(0.0, 100.0) }
+            ?: pos.lastQuantSellTargetPct,
           lastSellMarketCapUsd = harvestMarketCapUsd ?: pos.lastSellMarketCapUsd,
           profitCaptureEfficiencyPct = profitCapture?.efficiencyPct ?: pos.profitCaptureEfficiencyPct,
           missedUpsideSol = profitCapture?.missedUpsideSol ?: pos.missedUpsideSol
@@ -516,6 +510,11 @@ class TradingRepository(private val database: AppDatabase) {
     executionDao.observeByPosition(positionId)
 
   suspend fun recordExecution(execution: TradeExecutionEntity): Long = executionDao.insert(execution)
+
+  suspend fun updateExecution(execution: TradeExecutionEntity) = executionDao.update(execution)
+
+  suspend fun findPendingSellExecution(positionId: Long): TradeExecutionEntity? =
+    executionDao.findPendingSell(positionId)
 
   suspend fun addLog(
     agent: AgentType,

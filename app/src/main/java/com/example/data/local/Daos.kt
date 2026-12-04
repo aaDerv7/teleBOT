@@ -108,8 +108,14 @@ interface TradeExecutionDao {
   @Query("SELECT * FROM trade_executions WHERE positionId = :positionId ORDER BY timestampMillis ASC, id ASC")
   fun observeByPosition(positionId: Long): Flow<List<TradeExecutionEntity>>
 
+  @Query("SELECT * FROM trade_executions WHERE positionId = :positionId AND side = 'SELL' AND status = 'SUBMITTED' ORDER BY timestampMillis DESC, id DESC LIMIT 1")
+  suspend fun findPendingSell(positionId: Long): TradeExecutionEntity?
+
   @Insert(onConflict = OnConflictStrategy.IGNORE)
   suspend fun insert(execution: TradeExecutionEntity): Long
+
+  @Update
+  suspend fun update(execution: TradeExecutionEntity)
 }
 
 

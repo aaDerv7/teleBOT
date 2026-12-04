@@ -15,6 +15,19 @@ data class LightningTradeResult(val signature: String? = null, val error: String
   val isSuccess: Boolean get() = !signature.isNullOrBlank() && error == null
 }
 
+enum class TxConfirmationState {
+  CONFIRMED,
+  FAILED_ON_CHAIN,
+  TIMEOUT
+}
+
+enum class SignatureChainState {
+  CONFIRMED,
+  FAILED_ON_CHAIN,
+  PENDING,
+  UNKNOWN
+}
+
 data class SolanaWalletSettlement(
   val walletDeltaSol: Double,
   val networkFeeSol: Double,
@@ -72,21 +85,35 @@ class PumpPortalLightningClient {
       if (!response.isSuccessful) null else JSONObject(response.body?.string().orEmpty()).optJSONObject("result")?.optLong("value", -1L)?.takeIf { it >= 0 }?.div(1_000_000_000.0)
     } } catch (_: Throwable) { null }
   }
-  suspend fun awaitConfirmation(signature: String, timeoutMs: Long = 20000): Boolean = withContext(Dispatchers.IO) {
+  suspend fun getSignatureChainState(signature: String): SignatureChainState = withContext(Dispatchers.IO) {
+    val request = rpc("getSignatureStatuses", JSONArray().put(JSONArray().put(signature)).put(JSONObject().put("searchTransactionHistory", true)))
+    val result = try { http.newCall(request).execute().use { response ->
+      if (!response.isSuccessful) null else JSONObject(response.body?.string().orEmpty()).optJSONObject("result")?.optJSONArray("value")?.optJSONObject(0)
+    } } catch (_: Throwable) { null }
+    if (result == null) return@withContext SignatureChainState.UNKNOWN
+    if (result.opt("err") != null && result.opt("err") != JSONObject.NULL) return@withContext SignatureChainState.FAILED_ON_CHAIN
+    val confirmationStatus = result.optString("confirmationStatus")
+    if (confirmationStatus == "confirmed" || confirmationStatus == "finalized") {
+      SignatureChainState.CONFIRMED
+    } else {
+      SignatureChainState.PENDING
+    }
+  }
+
+  suspend fun awaitConfirmationState(signature: String, timeoutMs: Long = 20000): TxConfirmationState = withContext(Dispatchers.IO) {
     val end = System.currentTimeMillis() + timeoutMs
     while (System.currentTimeMillis() < end) {
-      val request = rpc("getSignatureStatuses", JSONArray().put(JSONArray().put(signature)).put(JSONObject().put("searchTransactionHistory", true)))
-      val result = try { http.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) null else JSONObject(response.body?.string().orEmpty()).optJSONObject("result")?.optJSONArray("value")?.optJSONObject(0)
-      } } catch (_: Throwable) { null }
-      if (result != null) {
-        if (result.opt("err") != null && result.opt("err") != JSONObject.NULL) return@withContext false
-        if (result.optString("confirmationStatus") == "confirmed" || result.optString("confirmationStatus") == "finalized") return@withContext true
+      when (getSignatureChainState(signature)) {
+        SignatureChainState.CONFIRMED -> return@withContext TxConfirmationState.CONFIRMED
+        SignatureChainState.FAILED_ON_CHAIN -> return@withContext TxConfirmationState.FAILED_ON_CHAIN
+        SignatureChainState.PENDING, SignatureChainState.UNKNOWN -> delay(800)
       }
-      delay(800)
     }
-    false
+    TxConfirmationState.TIMEOUT
   }
+
+  suspend fun awaitConfirmation(signature: String, timeoutMs: Long = 20000): Boolean =
+    awaitConfirmationState(signature, timeoutMs) == TxConfirmationState.CONFIRMED
   suspend fun getWalletSettlement(signature: String, walletAddress: String, mint: String? = null): SolanaWalletSettlement? = withContext(Dispatchers.IO) {
     val config = JSONObject()
       .put("encoding", "jsonParsed")

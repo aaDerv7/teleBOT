@@ -9,7 +9,7 @@
     <string name="nav_wallet">Wallet</string>
 
     <!-- Dashboard -->
-    <string name="dashboard_network_cash_fmt">solana • %.2f SOL free cash</string>
+    <string name="dashboard_network_cash_fmt">solana • %.4f SOL free cash</string>
     <string name="mode_paper">PAPER MODE</string>
     <string name="mode_live">LIVE MODE</string>
     <string name="agents_header">Agents</string>

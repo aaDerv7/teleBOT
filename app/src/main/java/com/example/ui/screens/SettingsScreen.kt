@@ -82,7 +82,6 @@ fun SettingsScreen(
   var riskAuto by remember { mutableStateOf(config.riskAutoEnabled) }
   var bankAuto by remember { mutableStateOf(config.bankAutoEnabled) }
   var sniperAuto by remember { mutableStateOf(config.sniperAutoEnabled) }
-  var minLiq by remember { mutableStateOf(config.minLiquidityUsd.toInt().toString()) }
   var maxMc by remember { mutableStateOf(config.maxMarketCapUsd.toInt().toString()) }
 
   var maxTop10 by remember { mutableStateOf(formatNumberInput(config.maxTop10HoldersPct)) }
@@ -117,44 +116,116 @@ fun SettingsScreen(
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
   var jupiterApiKeyInput by remember { mutableStateOf("") }
+  var lastSyncedConfig by remember { mutableStateOf(config) }
 
   LaunchedEffect(config) {
-    fullAutoMode = config.fullAutoModeEnabled
-    scoutAuto = config.scoutAutoEnabled
-    analystAuto = config.analystAutoEnabled
-    riskAuto = config.riskAutoEnabled
-    bankAuto = config.bankAutoEnabled
-    sniperAuto = config.sniperAutoEnabled
-    minLiq = config.minLiquidityUsd.toInt().toString()
-    maxMc = config.maxMarketCapUsd.toInt().toString()
-    maxTop10 = formatNumberInput(config.maxTop10HoldersPct)
-    maxDev = formatNumberInput(config.maxDevHoldingPct)
-    maxSnipers = config.maxSnipersCount.toString()
-    requireMintDisabled = config.requireMintDisabled
-    requireFreezeDisabled = config.requireFreezeDisabled
-    tradeSizeSol = formatNumberInput(config.tradeSizeSol)
-    autoSizing = config.autoSizingEnabled
-    walletReserveSol = formatNumberInput(config.walletReserveSol)
-    maxTradeSizeSol = formatNumberInput(config.maxTradeSizeSol)
-    riskPerTradePct = formatNumberInput(config.riskPerTradePct)
-    kellyMode = config.kellyMode
-    maxPositions = config.maxConcurrentPositions.toString()
-    autoMaxPositions = config.autoMaxPositionsEnabled
-    maxPriceImpact = formatNumberInput(config.maxPriceImpactPct)
-    maxEntriesPerMint = config.maxEntriesPerMint.toString()
-    maxExposurePerMintSol = formatNumberInput(config.maxExposurePerMintSol)
-    slippagePct = formatNumberInput(config.slippagePct)
-    priorityFeeSol = formatNumberInput(config.priorityFeeSol)
-    targetPool = config.targetPool
-    takeProfitPct = formatNumberInput(config.takeProfitPct)
-    maxDrawdownPct = formatNumberInput(config.maxDrawdownPct)
-    emergencyExit = config.emergencyExitEnabled
-    stopLossPct = formatNumberInput(config.stopLossPct)
-    trailingStopPct = formatNumberInput(config.trailingStopPct)
-    autoHarvest = config.autoHarvestEnabled
-    sellPct = formatNumberInput(config.sellPercentagePerSignal)
-    autoCompound = config.autoCompoundEnabled
-    reinvestRate = formatNumberInput(config.profitReinvestRatePct)
+    val prev = lastSyncedConfig
+    if (config.fullAutoModeEnabled != prev.fullAutoModeEnabled && fullAutoMode == prev.fullAutoModeEnabled) {
+      fullAutoMode = config.fullAutoModeEnabled
+    }
+    if (config.scoutAutoEnabled != prev.scoutAutoEnabled && scoutAuto == prev.scoutAutoEnabled) {
+      scoutAuto = config.scoutAutoEnabled
+    }
+    if (config.analystAutoEnabled != prev.analystAutoEnabled && analystAuto == prev.analystAutoEnabled) {
+      analystAuto = config.analystAutoEnabled
+    }
+    if (config.riskAutoEnabled != prev.riskAutoEnabled && riskAuto == prev.riskAutoEnabled) {
+      riskAuto = config.riskAutoEnabled
+    }
+    if (config.bankAutoEnabled != prev.bankAutoEnabled && bankAuto == prev.bankAutoEnabled) {
+      bankAuto = config.bankAutoEnabled
+    }
+    if (config.sniperAutoEnabled != prev.sniperAutoEnabled && sniperAuto == prev.sniperAutoEnabled) {
+      sniperAuto = config.sniperAutoEnabled
+    }
+    if (config.maxMarketCapUsd != prev.maxMarketCapUsd && maxMc == prev.maxMarketCapUsd.toInt().toString()) {
+      maxMc = config.maxMarketCapUsd.toInt().toString()
+    }
+    if (config.maxTop10HoldersPct != prev.maxTop10HoldersPct && maxTop10 == formatNumberInput(prev.maxTop10HoldersPct)) {
+      maxTop10 = formatNumberInput(config.maxTop10HoldersPct)
+    }
+    if (config.maxDevHoldingPct != prev.maxDevHoldingPct && maxDev == formatNumberInput(prev.maxDevHoldingPct)) {
+      maxDev = formatNumberInput(config.maxDevHoldingPct)
+    }
+    if (config.maxSnipersCount != prev.maxSnipersCount && maxSnipers == prev.maxSnipersCount.toString()) {
+      maxSnipers = config.maxSnipersCount.toString()
+    }
+    if (config.requireMintDisabled != prev.requireMintDisabled && requireMintDisabled == prev.requireMintDisabled) {
+      requireMintDisabled = config.requireMintDisabled
+    }
+    if (config.requireFreezeDisabled != prev.requireFreezeDisabled && requireFreezeDisabled == prev.requireFreezeDisabled) {
+      requireFreezeDisabled = config.requireFreezeDisabled
+    }
+    if (config.tradeSizeSol != prev.tradeSizeSol && tradeSizeSol == formatNumberInput(prev.tradeSizeSol)) {
+      tradeSizeSol = formatNumberInput(config.tradeSizeSol)
+    }
+    if (config.autoSizingEnabled != prev.autoSizingEnabled && autoSizing == prev.autoSizingEnabled) {
+      autoSizing = config.autoSizingEnabled
+    }
+    if (config.walletReserveSol != prev.walletReserveSol && walletReserveSol == formatNumberInput(prev.walletReserveSol)) {
+      walletReserveSol = formatNumberInput(config.walletReserveSol)
+    }
+    if (config.maxTradeSizeSol != prev.maxTradeSizeSol && maxTradeSizeSol == formatNumberInput(prev.maxTradeSizeSol)) {
+      maxTradeSizeSol = formatNumberInput(config.maxTradeSizeSol)
+    }
+    if (config.riskPerTradePct != prev.riskPerTradePct && riskPerTradePct == formatNumberInput(prev.riskPerTradePct)) {
+      riskPerTradePct = formatNumberInput(config.riskPerTradePct)
+    }
+    if (config.kellyMode != prev.kellyMode && kellyMode == prev.kellyMode) {
+      kellyMode = config.kellyMode
+    }
+    if (config.maxConcurrentPositions != prev.maxConcurrentPositions && maxPositions == prev.maxConcurrentPositions.toString()) {
+      maxPositions = config.maxConcurrentPositions.toString()
+    }
+    if (config.autoMaxPositionsEnabled != prev.autoMaxPositionsEnabled && autoMaxPositions == prev.autoMaxPositionsEnabled) {
+      autoMaxPositions = config.autoMaxPositionsEnabled
+    }
+    if (config.maxPriceImpactPct != prev.maxPriceImpactPct && maxPriceImpact == formatNumberInput(prev.maxPriceImpactPct)) {
+      maxPriceImpact = formatNumberInput(config.maxPriceImpactPct)
+    }
+    if (config.maxEntriesPerMint != prev.maxEntriesPerMint && maxEntriesPerMint == prev.maxEntriesPerMint.toString()) {
+      maxEntriesPerMint = config.maxEntriesPerMint.toString()
+    }
+    if (config.maxExposurePerMintSol != prev.maxExposurePerMintSol && maxExposurePerMintSol == formatNumberInput(prev.maxExposurePerMintSol)) {
+      maxExposurePerMintSol = formatNumberInput(config.maxExposurePerMintSol)
+    }
+    if (config.slippagePct != prev.slippagePct && slippagePct == formatNumberInput(prev.slippagePct)) {
+      slippagePct = formatNumberInput(config.slippagePct)
+    }
+    if (config.priorityFeeSol != prev.priorityFeeSol && priorityFeeSol == formatNumberInput(prev.priorityFeeSol)) {
+      priorityFeeSol = formatNumberInput(config.priorityFeeSol)
+    }
+    if (config.targetPool != prev.targetPool && targetPool == prev.targetPool) {
+      targetPool = config.targetPool
+    }
+    if (config.takeProfitPct != prev.takeProfitPct && takeProfitPct == formatNumberInput(prev.takeProfitPct)) {
+      takeProfitPct = formatNumberInput(config.takeProfitPct)
+    }
+    if (config.maxDrawdownPct != prev.maxDrawdownPct && maxDrawdownPct == formatNumberInput(prev.maxDrawdownPct)) {
+      maxDrawdownPct = formatNumberInput(config.maxDrawdownPct)
+    }
+    if (config.emergencyExitEnabled != prev.emergencyExitEnabled && emergencyExit == prev.emergencyExitEnabled) {
+      emergencyExit = config.emergencyExitEnabled
+    }
+    if (config.stopLossPct != prev.stopLossPct && stopLossPct == formatNumberInput(prev.stopLossPct)) {
+      stopLossPct = formatNumberInput(config.stopLossPct)
+    }
+    if (config.trailingStopPct != prev.trailingStopPct && trailingStopPct == formatNumberInput(prev.trailingStopPct)) {
+      trailingStopPct = formatNumberInput(config.trailingStopPct)
+    }
+    if (config.autoHarvestEnabled != prev.autoHarvestEnabled && autoHarvest == prev.autoHarvestEnabled) {
+      autoHarvest = config.autoHarvestEnabled
+    }
+    if (config.sellPercentagePerSignal != prev.sellPercentagePerSignal && sellPct == formatNumberInput(prev.sellPercentagePerSignal)) {
+      sellPct = formatNumberInput(config.sellPercentagePerSignal)
+    }
+    if (config.autoCompoundEnabled != prev.autoCompoundEnabled && autoCompound == prev.autoCompoundEnabled) {
+      autoCompound = config.autoCompoundEnabled
+    }
+    if (config.profitReinvestRatePct != prev.profitReinvestRatePct && reinvestRate == formatNumberInput(prev.profitReinvestRatePct)) {
+      reinvestRate = formatNumberInput(config.profitReinvestRatePct)
+    }
+    lastSyncedConfig = config
   }
 
   val savedMsg = stringResource(R.string.settings_save_success)
@@ -190,7 +261,7 @@ fun SettingsScreen(
       // 1. Scout — discovery only; no market filters here.
       item {
         AgentConfigSection(title = "1. Scout • Discovery", accentColor = ScoutTint) {
-          TerminalSwitchRow(label = "Auto Mode • Continuous Discovery", checked = fullAutoMode || scoutAuto, onCheckedChange = { scoutAuto = it })
+          TerminalSwitchRow(label = "Auto Mode • Continuous Discovery", checked = fullAutoMode || scoutAuto, onCheckedChange = { scoutAuto = it }, enabled = !fullAutoMode)
           Text("Scout Auto controls discovery behavior; already emitted signals are never blocked from downstream agents.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("Source: PumpPortal WebSocket", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
           Text("Migration-only discovery • PumpSwap candidates", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -201,7 +272,7 @@ fun SettingsScreen(
       // 2. Analyst
       item {
         AgentConfigSection(title = "2. Analyst • Contract Audit", accentColor = AnalystTint) {
-          TerminalSwitchRow(label = "Auto Mode • Security & Market Audit", checked = fullAutoMode || analystAuto, onCheckedChange = { analystAuto = it })
+          TerminalSwitchRow(label = "Auto Mode • Security & Market Audit", checked = fullAutoMode || analystAuto, onCheckedChange = { analystAuto = it }, enabled = !fullAutoMode)
           Text("Analyst Auto controls its own audit automation; completed PASS results are forwarded to Sniper regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Maximum Market Cap ($)", value = maxMc, onValueChange = { maxMc = it }, enabled = !fullAutoMode && !analystAuto, modifier = Modifier.fillMaxWidth())
           Text("Liquidity is no longer filtered by a fixed dollar threshold. Sniper calculates the order size first, then checks estimated entry and exit impact against the reported pool liquidity.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -246,9 +317,9 @@ fun SettingsScreen(
       // 3. Sniper
       item {
         AgentConfigSection(title = "3. Sniper • Execution", accentColor = SniperTint) {
-          TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = fullAutoMode || sniperAuto, onCheckedChange = { sniperAuto = it })
+          TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = fullAutoMode || sniperAuto, onCheckedChange = { sniperAuto = it }, enabled = !fullAutoMode)
           Text("Sniper Auto is an execution preference; Analyst PASS routing remains active in both PAPER and LIVE modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = fullAutoMode || autoSizing, onCheckedChange = { autoSizing = it })
+          TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = fullAutoMode || autoSizing, onCheckedChange = { autoSizing = it }, enabled = !fullAutoMode)
           Text(if (autoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, price impact and spendable wallet balance. Auto Buy selects MICRO (<$20), SMALL ($20–100) or GROWTH ($100+) from wallet balance and adapts the priority-fee ceiling." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("KELLY MODE • Fraction of calculated Full Kelly", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -286,7 +357,7 @@ fun SettingsScreen(
             onValueChange = { riskPerTradePct = it },
             modifier = Modifier.fillMaxWidth()
           )
-          TerminalSwitchRow(label = "AUTO MAX POSITIONS • Balance-aware", checked = fullAutoMode || autoMaxPositions, onCheckedChange = { autoMaxPositions = it })
+          TerminalSwitchRow(label = "AUTO MAX POSITIONS • Balance-aware", checked = fullAutoMode || autoMaxPositions, onCheckedChange = { autoMaxPositions = it }, enabled = !fullAutoMode)
           Text(if (autoMaxPositions) "Active position capacity is recalculated from available balance, wallet reserve and estimated round-trip fees. Max Positions below is the hard ceiling." else "Uses the fixed global position limit below.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -371,7 +442,7 @@ fun SettingsScreen(
       // 4. Risk
       item {
         AgentConfigSection(title = "4. Risk • Position Guardian", accentColor = RiskTint) {
-          TerminalSwitchRow(label = "Auto Mode • Position Protection", checked = fullAutoMode || riskAuto, onCheckedChange = { riskAuto = it })
+          TerminalSwitchRow(label = "Auto Mode • Position Protection", checked = fullAutoMode || riskAuto, onCheckedChange = { riskAuto = it }, enabled = !fullAutoMode)
           Text("Risk Auto controls its own protection mode; position and exit events continue through the pipeline regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.weight(1f))
@@ -386,7 +457,7 @@ fun SettingsScreen(
       // 5. Bank
       item {
         AgentConfigSection(title = "5. Bank • Treasury & Compounding", accentColor = BankTint) {
-          TerminalSwitchRow(label = "Auto Mode • Exit & Treasury", checked = fullAutoMode || bankAuto, onCheckedChange = { bankAuto = it })
+          TerminalSwitchRow(label = "Auto Mode • Exit & Treasury", checked = fullAutoMode || bankAuto, onCheckedChange = { bankAuto = it }, enabled = !fullAutoMode)
           Text("Bank Auto controls treasury automation; every completed exit is still recorded and handed to Bank regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = autoHarvest, onCheckedChange = { autoHarvest = it })
           Text(if (autoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -403,14 +474,15 @@ fun SettingsScreen(
               label = "Reinvest Rate (%)",
               value = reinvestRate,
               onValueChange = { reinvestRate = it },
-              enabled = !fullAutoMode && !autoCompound,
+              enabled = !fullAutoMode && !(fullAutoMode || autoCompound),
               modifier = Modifier.weight(1f)
             )
           }
           TerminalSwitchRow(
             label = "Enable Auto-Compound",
-            checked = autoCompound,
-            onCheckedChange = { autoCompound = it }
+            checked = fullAutoMode || autoCompound,
+            onCheckedChange = { autoCompound = it },
+            enabled = !fullAutoMode
           )
         }
       }

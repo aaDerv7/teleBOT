@@ -67,6 +67,27 @@ private data class ReentryRiskWatch(
   val deferred: CompletableDeferred<JupiterRiskMarketData?>
 )
 
+private data class PendingLiveSellMeta(
+  val reason: String,
+  val sellPercent: Int,
+  val harvestTargetCumulativePct: Double?,
+  val slippagePct: Double,
+  val priorityFeeSol: Double,
+  val sellLiquidityUsd: Double?,
+  val sellFeatures: MarketFeatures
+)
+
+data class MarketIntelligenceSummary(
+  val resolvedSampleCount: Int? = null,
+  val calibrationBrierScore: Double? = null,
+  val backtestTrades: Int? = null,
+  val profitFactor: Double? = null,
+  val championStrategyId: String? = null,
+  val expectancyPct: Double? = null,
+  val winRatePct: Double? = null,
+  val eligibleForPromotion: Boolean = false
+)
+
 data class OrchestratorStatus(
   val isRunning: Boolean = false,
   val scoutStatus: AgentStatus = AgentStatus.IDLE,
@@ -126,7 +147,11 @@ class AgentOrchestrator(
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
   private val analystAuditsLock = Any()
   val analystAudits: StateFlow<List<AnalystAuditRecord>> = _analystAudits.asStateFlow()
+  private val _marketIntelligence = MutableStateFlow(MarketIntelligenceSummary())
+  val marketIntelligence: StateFlow<MarketIntelligenceSummary> = _marketIntelligence.asStateFlow()
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
+  private val pendingLiveSellMeta = ConcurrentHashMap<Long, PendingLiveSellMeta>()
+  private val lastPendingSellReconcileAt = ConcurrentHashMap<Long, Long>()
   // Reserves funds across parallel Analyst PASS events so each entry sizes against a distinct balance slice.
   private val liveEntryReservationMutex = Mutex()
   private val mintEntryMutexes = ConcurrentHashMap<String, Mutex>()
@@ -144,8 +169,15 @@ class AgentOrchestrator(
       val initial = preferences.agentConfigFlow.first()
       _currentConfig.value = initial
       repository.ensureInitialized(initial.solPriceUsd)
+      refreshCalibrationSummaryFromDb(if (initial.isLiveMode) "LIVE" else "PAPER")
+      refreshBacktestTournamentSummary(initial, force = true)
+      var lastModeIsLive: Boolean? = initial.isLiveMode
       preferences.agentConfigFlow.collect { updated ->
         _currentConfig.value = updated
+        if (lastModeIsLive != updated.isLiveMode) {
+          lastModeIsLive = updated.isLiveMode
+          refreshCalibrationSummaryFromDb(if (updated.isLiveMode) "LIVE" else "PAPER")
+        }
         if (updated.engineEnabled && !_status.value.isRunning) {
           start()
         } else if (!updated.engineEnabled && _status.value.isRunning) {
@@ -216,10 +248,10 @@ class AgentOrchestrator(
               permitAcquired = true
               queuedSnapshotCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
               activeSnapshotCounter.incrementAndGet()
-              activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (0/5)"
+              activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (0/3)"
               refreshSnapshotStatusBanner(
                 activeSymbol = candidate.symbol,
-                progressText = "0/5 modules (0s)"
+                progressText = "0/3 modules (0s)"
               )
               try {
                 beginGmgnCandidate(candidate, _currentConfig.value)
@@ -299,8 +331,33 @@ class AgentOrchestrator(
     val walletBalance = repository.getWalletOnce(isPaper = position.isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(walletBalance, baseConfig)
     repository.addLog(AgentType.RISK, LogLevel.WARN, "PANIC SELL triggered for ${position.symbol}", position.contractAddress)
-    if (!position.isPaper) executeLiveSell(position, 100, "PANIC_SELL", config)
-    else processClosedPosition(position, position.pnlPct, position.pnlSol, 1.0, "PANIC_SELL", config)
+    if (!position.isPaper) {
+      executeLiveSell(
+        position = position,
+        sellPercent = 100,
+        reason = "PANIC_SELL",
+        config = config,
+        harvestTargetCumulativePct = position.initialTokenAmount?.let { 100.0 }
+      )
+    } else {
+      val remainingSynthetic = position.remainingTokenAmount
+      processClosedPosition(
+        position = position,
+        exitPnlPct = position.pnlPct,
+        exitPnlSol = position.pnlSol - position.realizedPnlSol,
+        sellFraction = 1.0,
+        reason = "PANIC_SELL",
+        config = config,
+        harvestSoldTokenAmount = if (remainingSynthetic != null && position.initialTokenAmount != null) remainingSynthetic else null,
+        harvestTargetCumulativePct = position.initialTokenAmount?.let { 100.0 },
+        harvestMarketCapUsd = position.currentMarketCapUsd
+      )
+    }
+  }
+
+  suspend fun reconcileOrUnlockPendingSell(position: PositionEntity) {
+    val config = _currentConfig.value
+    reconcilePendingLiveSell(position, config, manualTrigger = true)
   }
 
   private suspend fun handlePumpPortalMigration(
@@ -620,7 +677,7 @@ class AgentOrchestrator(
       insiderPct = rug?.insiderPct,
       liquidityUsd = market.liquidityUsd,
       marketCapUsd = market.marketCapUsd,
-      reasons = reasons.ifEmpty { listOf("GMGN 5-module audit passed • BUY signal active") },
+      reasons = reasons.ifEmpty { listOf("GMGN 3-module audit passed • BUY signal active") },
       tokenName = market.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
       imageUrl = market.imageUrl,
       predictionId = null,
@@ -659,7 +716,7 @@ class AgentOrchestrator(
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
     }
-    latestGmgnSummaryText = "${audit.symbol} • ${mapped.signalAction} • EV ${formatSignedPct(mapped.expectedEvPct)} • Risk ${mapped.compositeRiskScore.toInt()} (${mapped.completedModules}/5)"
+    latestGmgnSummaryText = "${audit.symbol} • ${mapped.signalAction} • EV ${formatSignedPct(mapped.expectedEvPct)} • Risk ${mapped.compositeRiskScore.toInt()} (${mapped.completedModules}/${mapped.totalModules})"
     refreshSnapshotStatusBanner()
 
     when (decision) {
@@ -745,6 +802,10 @@ class AgentOrchestrator(
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
       "INITIAL QUANT • ${audit.symbol} • P(win) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • GMGN EV ${audit.expectedNetReturnPct?.let { formatSignedPct(it) } ?: "N/A"} • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • holdout Brier ${probability.calibrationBrierScore?.let { String.format(Locale.US, "%.3f", it) } ?: "N/A"} • sample support ${String.format(Locale.US, "%.1f", probability.confidence * 100)}% • resolved samples ${returns.size}",
       audit.mint)
+    _marketIntelligence.value = _marketIntelligence.value.copy(
+      resolvedSampleCount = returns.size,
+      calibrationBrierScore = probability.calibrationBrierScore ?: _marketIntelligence.value.calibrationBrierScore
+    )
     return audit.copy(
       predictionId = predictionId,
       isReentryQuant = false,
@@ -894,7 +955,7 @@ class AgentOrchestrator(
           "PAPER BUY CANCELLED • mint terminal lock became active before execution", report.mint)
         return
       }
-      val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
+      var entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) return
       val executionQuote = AdaptiveExecutionPolicy.quote(
         config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd,
@@ -904,6 +965,16 @@ class AgentOrchestrator(
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority fee ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL",
         report.mint)
+      if (config.autoSizingEnabled) {
+        val fixedPaperFee = executionQuote.priorityFeeSol.coerceAtLeast(0.000001) + 0.00001
+        val maxAffordablePaper = ((spendableAfterReserve - fixedPaperFee) / 1.01).coerceAtLeast(0.0)
+        entrySizeSol = minOf(entrySizeSol, maxAffordablePaper)
+        if (entrySizeSol < 0.001) {
+          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+            "BUY BLOCKED • wallet cannot cover 0.001 SOL min entry + estimated BUY fee", report.mint)
+          return
+        }
+      }
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionConfig)) return
       val buyFeeEstimateSol = estimatedSideFeeSol(executionConfig, entrySizeSol)
@@ -1015,7 +1086,7 @@ class AgentOrchestrator(
           calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
         }
       }
-      val entrySizeSol = minOf(calculatedSize, remainingMintExposure)
+      var entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • remaining coin exposure is below 0.001 SOL", report.mint)
@@ -1025,6 +1096,15 @@ class AgentOrchestrator(
         config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd,
         networkCongestion = networkCongestionEstimate()
       )
+      if (config.autoSizingEnabled) {
+        val maxAffordableLive = ((spendableBeforeFees - (executionQuote.priorityFeeSol + 0.002)) / 1.01).coerceAtLeast(0.0)
+        entrySizeSol = minOf(entrySizeSol, maxAffordableLive)
+        if (entrySizeSol < 0.001) {
+          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+            "BUY BLOCKED • wallet cannot cover 0.001 SOL min entry + execution fee buffer after reserve", report.mint)
+          return@withLock null
+        }
+      }
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionConfig)) return@withLock null
       val feeBufferSol = executionQuote.priorityFeeSol + 0.002 + entrySizeSol * 0.01
@@ -1267,7 +1347,9 @@ class AgentOrchestrator(
       // Adaptive allocation only reduces the configured user risk; it never increases it.
       val riskBudgetSol = adaptiveRisk.riskBudgetSol
       val riskLimited = adaptiveRisk.riskSizedSol
-      var sized = minOf(config.maxTradeSizeSol, riskLimited, spendableSol)
+      val fixedEntryFee = config.priorityFeeSol.coerceAtLeast(0.000001) + if (isLive) 0.002 else 0.00001
+      val maxAffordableBySpendable = ((spendableSol - fixedEntryFee) / 1.01).coerceAtLeast(0.0)
+      var sized = minOf(config.maxTradeSizeSol, riskLimited, maxAffordableBySpendable)
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "ADAPTIVE RISK • base ${String.format(Locale.US, "%.2f", config.riskPerTradePct)}% • multiplier ${String.format(Locale.US, "%.2f", adaptiveRisk.multiplier)} • budget ${String.format(Locale.US, "%.6f", riskBudgetSol)} SOL • size ${String.format(Locale.US, "%.4f", sized)} SOL",
         report.mint)
@@ -1340,7 +1422,8 @@ class AgentOrchestrator(
         return
       }
       val percent = sellPercent.coerceIn(1, 100)
-      if (harvestTargetCumulativePct != null && position.initialTokenAmount != null) {
+      // Emergency PANIC_SELL must never be blocked by a pre-trade RPC balance lookup.
+      if (reason != "PANIC_SELL" && harvestTargetCumulativePct != null && position.initialTokenAmount != null) {
         val trackedRemaining = position.remainingTokenAmount
           ?.takeIf { it.isFinite() && it > 0.0 }
         val chainRemaining = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
@@ -1376,117 +1459,355 @@ class AgentOrchestrator(
       }
       transactionSubmitted = true
       val signature = result.signature!!
-      repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "LIGHTNING SELL submitted • ${signature.take(10)}…", position.contractAddress)
-      val sellConfirmed = lightningClient.awaitConfirmation(signature)
-      recentConfirmationLatencyMs = (System.currentTimeMillis() - submissionStartedAt).coerceAtLeast(0L)
-      if (!sellConfirmed) {
-        repository.addLog(AgentType.RISK, LogLevel.WARN, "SELL confirmation timeout; position locked pending reconciliation to prevent duplicate SELL", position.contractAddress)
-        return
-      }
-      val settlement = lightningClient.getWalletSettlement(signature, walletAddress, position.contractAddress)
-      if (settlement == null) {
-        repository.addLog(AgentType.RISK, LogLevel.ERROR,
-          "SELL CONFIRMED BUT SETTLEMENT UNAVAILABLE • position locked pending manual reconciliation",
-          position.contractAddress)
-        return
-      }
-      val netReceivedSol = settlement.walletDeltaSol
-      val soldTokenAmount = settlement.tokenAmountDelta?.let { kotlin.math.abs(it) }
-      val harvestEnabled = harvestTargetCumulativePct != null && position.initialTokenAmount != null
-      val remainingTokenAmount = position.remainingTokenAmount
-      if (harvestEnabled && (soldTokenAmount == null || settlement.tokenAmountDelta!! >= 0.0 ||
-          remainingTokenAmount == null || remainingTokenAmount <= 0.0 ||
-          soldTokenAmount > remainingTokenAmount + maxOf(remainingTokenAmount * 1e-8, 1e-12))) {
-        repository.addLog(AgentType.RISK, LogLevel.ERROR,
-          "HARVEST RECONCILIATION FAILED • confirmed token delta missing or inconsistent • position remains locked",
-          position.contractAddress)
-        return
-      }
-      val fraction = if (harvestEnabled) {
-        (soldTokenAmount!! / remainingTokenAmount!!).coerceIn(0.0, 1.0)
-      } else percent / 100.0
-      if (fraction <= 0.0) {
-        repository.addLog(AgentType.RISK, LogLevel.ERROR, "SELL settlement reported zero token movement • position remains locked", position.contractAddress)
-        return
-      }
-      val costBasisSoldSol = position.investedSol * fraction
-      val realizedNetPnlSol = netReceivedSol - costBasisSoldSol
-      val realizedNetPnlPct = if (costBasisSoldSol > 0.0) realizedNetPnlSol / costBasisSoldSol * 100.0 else -100.0
-      repository.recordExecution(TradeExecutionEntity(
-        positionId = position.id, contractAddress = position.contractAddress, symbol = position.symbol,
-        side = "SELL", mode = "LIVE", pool = position.pool, status = "CONFIRMED",
-        requestedAmountSol = position.principalSol * fraction,
-        walletDeltaSol = settlement.walletDeltaSol,
-        networkFeeSol = settlement.networkFeeSol,
+      val sellMeta = PendingLiveSellMeta(
+        reason = reason,
+        sellPercent = percent,
+        harvestTargetCumulativePct = harvestTargetCumulativePct,
+        slippagePct = executionQuote.slippagePct,
+        priorityFeeSol = executionQuote.priorityFeeSol,
+        sellLiquidityUsd = sellLiquidityUsd,
+        sellFeatures = sellFeatures
+      )
+      pendingLiveSellMeta[position.id] = sellMeta
+      val submittedExecutionId = repository.recordExecution(TradeExecutionEntity(
+        positionId = position.id,
+        contractAddress = position.contractAddress,
+        symbol = position.symbol,
+        side = "SELL",
+        mode = "LIVE",
+        pool = position.pool,
+        status = "SUBMITTED",
+        requestedAmountSol = position.principalSol * percent / 100.0,
         requestedSlippagePct = executionQuote.slippagePct,
         requestedPriorityFeeSol = executionQuote.priorityFeeSol,
-        estimatedPriceImpactPct = estimatePriceImpactPct(sellLiquidityUsd, position.principalSol * fraction, config),
+        estimatedPriceImpactPct = estimatePriceImpactPct(sellLiquidityUsd, position.principalSol * percent / 100.0, config),
+        liquiditySnapshotUsd = sellLiquidityUsd,
         transactionSignature = signature,
-        tokenAmountDelta = settlement.tokenAmountDelta,
-        effectivePriceSolPerToken = settlement.effectivePriceSolPerToken,
-        parsedSlot = settlement.slot,
-        parsedBlockTime = settlement.blockTime,
-        parseStatus = settlement.parseStatus,
-        notes = "Confirmed SELL settlement; swap-level token delta and effective price are recorded when available."
+        notes = "SELL $percent% ($reason) submitted; awaiting confirmation."
       ))
-      val sellMarket = repository.getMarketTicks(position.contractAddress, 1).lastOrNull()
-      val poolSnapshot = riskMintPool.lastSnapshot(position.contractAddress)
-      val sellPriceUsd = poolSnapshot?.priceUsd ?: sellMarket?.priceUsd
-      val sellMarketCapUsd = poolSnapshot?.marketCapUsd ?: sellMarket?.marketCapUsd ?: position.currentMarketCapUsd
-      val sellSnapshotLiquidity = poolSnapshot?.liquidityUsd ?: sellMarket?.liquidityUsd
-      val harvestAfter = if (harvestEnabled) DynamicHarvestPolicy.reconcile(
-        position.initialTokenAmount!!, position.confirmedSoldTokenAmount, soldTokenAmount!!
-      ) else null
-      val harvestSoldAfter = harvestAfter?.first
-      val harvestRemainingAfter = harvestAfter?.second
-      val harvestSoldPctAfter = if (harvestSoldAfter != null && position.initialTokenAmount!! > 0.0)
-        harvestSoldAfter / position.initialTokenAmount * 100.0 else null
-      val captureAfter = if (harvestEnabled) ProfitCaptureAnalytics.calculate(
-        position.originalInvestedSol.takeIf { it > 0.0 } ?: position.investedSol,
-        position.realizedPnlSol + realizedNetPnlSol,
-        position.entryMarketCapUsd,
-        position.peakMarketCapUsd
-      ) else null
-      recordLifecycleSnapshot(
-        positionId = position.id, mint = position.contractAddress, symbol = position.symbol,
-        pool = position.pool, mode = "LIVE", eventType = "SELL",
-        executionPriceSolPerToken = settlement.effectivePriceSolPerToken,
-        tokenAmountDelta = settlement.tokenAmountDelta,
-        walletDeltaSol = settlement.walletDeltaSol, networkFeeSol = settlement.networkFeeSol,
-        netPnlSol = realizedNetPnlSol, marketPriceUsd = sellPriceUsd,
-        marketCapUsd = sellMarketCapUsd, liquidityUsd = sellSnapshotLiquidity,
-        momentumPct = sellFeatures.momentumPct, volatilityPct = sellFeatures.volatilityPct,
-        liquidityChangePct = sellFeatures.liquidityChangePct,
-        probabilityProfit = null, expectedNetReturnPct = null,
-        predictionId = position.predictionId, transactionSignature = signature,
-        marketTimestampMillis = poolSnapshot?.fetchedAtMillis ?: sellMarket?.timestampMillis,
-        blockId = poolSnapshot?.blockId,
-        marketContextSource = "Jupiter Price V3 / last pool snapshot",
-        initialTokenAmount = position.initialTokenAmount,
-        cumulativeSoldTokenAmount = harvestSoldAfter,
-        remainingTokenAmount = harvestRemainingAfter,
-        cumulativeSoldPct = harvestSoldPctAfter,
-        remainingPct = harvestSoldPctAfter?.let { (100.0 - it).coerceIn(0.0, 100.0) },
-        lastQuantSellTargetPct = harvestTargetCumulativePct,
-        peakMarketCapUsd = position.peakMarketCapUsd,
-        profitCaptureEfficiencyPct = captureAfter?.efficiencyPct,
-        missedUpsideSol = if (harvestTargetCumulativePct != null &&
-          harvestTargetCumulativePct >= 100.0 && harvestRemainingAfter != null &&
-          harvestRemainingAfter <= maxOf(position.initialTokenAmount!! * 1e-8, 1e-12))
-          captureAfter?.missedUpsideSol else null
-      )
-      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-        "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
-        position.contractAddress)
-      processClosedPosition(
-        position, realizedNetPnlPct, realizedNetPnlSol, fraction, reason, config,
-        alreadyClaimed = true,
-        harvestSoldTokenAmount = if (harvestEnabled) soldTokenAmount else null,
-        harvestTargetCumulativePct = harvestTargetCumulativePct,
-        harvestMarketCapUsd = sellMarketCapUsd
-      )
+      val submittedRow = repository.findPendingSellExecution(position.id)
+        ?: if (submittedExecutionId > 0L) TradeExecutionEntity(
+          id = submittedExecutionId,
+          positionId = position.id,
+          contractAddress = position.contractAddress,
+          symbol = position.symbol,
+          side = "SELL",
+          mode = "LIVE",
+          pool = position.pool,
+          status = "SUBMITTED",
+          requestedAmountSol = position.principalSol * percent / 100.0,
+          requestedSlippagePct = executionQuote.slippagePct,
+          requestedPriorityFeeSol = executionQuote.priorityFeeSol,
+          estimatedPriceImpactPct = estimatePriceImpactPct(sellLiquidityUsd, position.principalSol * percent / 100.0, config),
+          liquiditySnapshotUsd = sellLiquidityUsd,
+          transactionSignature = signature
+        ) else null
+
+      repository.addLog(AgentType.SNIPER, LogLevel.EXEC, "LIGHTNING SELL submitted • ${signature.take(10)}…", position.contractAddress)
+      val confirmState = lightningClient.awaitConfirmationState(signature)
+      recentConfirmationLatencyMs = (System.currentTimeMillis() - submissionStartedAt).coerceAtLeast(0L)
+      when (confirmState) {
+        TxConfirmationState.FAILED_ON_CHAIN -> {
+          if (submittedRow != null) {
+            repository.updateExecution(submittedRow.copy(status = "FAILED", notes = "On-chain SELL transaction failed."))
+          }
+          pendingLiveSellMeta.remove(position.id)
+          repository.releasePositionSellClaim(position.id)
+          repository.addLog(AgentType.RISK, LogLevel.ERROR,
+            "SELL FAILED ON-CHAIN • unlocked position for retry • ${signature.take(10)}…",
+            position.contractAddress)
+          return
+        }
+        TxConfirmationState.TIMEOUT -> {
+          repository.addLog(AgentType.RISK, LogLevel.WARN,
+            "SELL confirmation timeout; queued for automatic reconciliation • ${signature.take(10)}…",
+            position.contractAddress)
+          return
+        }
+        TxConfirmationState.CONFIRMED -> {
+          finalizeLiveSellSettlement(
+            position = position,
+            signature = signature,
+            walletAddress = walletAddress,
+            meta = sellMeta,
+            submittedRow = submittedRow,
+            config = config
+          )
+        }
+      }
     } finally {
       if (claimed && !transactionSubmitted) repository.releasePositionSellClaim(position.id)
+      pendingLiveSells.remove(position.id)
+    }
+  }
+
+  private suspend fun finalizeLiveSellSettlement(
+    position: PositionEntity,
+    signature: String,
+    walletAddress: String,
+    meta: PendingLiveSellMeta,
+    submittedRow: TradeExecutionEntity?,
+    config: AgentConfig
+  ): Boolean {
+    val settlement = lightningClient.getWalletSettlement(signature, walletAddress, position.contractAddress)
+    if (settlement == null) {
+      repository.addLog(AgentType.RISK, LogLevel.WARN,
+        "SELL confirmed on-chain; awaiting RPC settlement in reconciliation • ${signature.take(10)}…",
+        position.contractAddress)
+      return false
+    }
+    val netReceivedSol = settlement.walletDeltaSol
+    var soldTokenAmount = settlement.tokenAmountDelta?.let { kotlin.math.abs(it) }
+    val harvestEnabled = meta.harvestTargetCumulativePct != null && position.initialTokenAmount != null
+    val remainingTokenAmount = position.remainingTokenAmount
+    if (harvestEnabled && soldTokenAmount == null && (meta.sellPercent >= 100 || meta.reason == "PANIC_SELL")) {
+      val chainRemaining = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
+      if (chainRemaining != null && remainingTokenAmount != null && remainingTokenAmount > 0.0) {
+        val dust = maxOf(position.initialTokenAmount!! * 1e-6, 1e-9)
+        soldTokenAmount = if (chainRemaining <= dust) {
+          remainingTokenAmount
+        } else {
+          (remainingTokenAmount - chainRemaining).coerceIn(0.0, remainingTokenAmount)
+        }
+      }
+    }
+    if (harvestEnabled && (soldTokenAmount == null ||
+        (settlement.tokenAmountDelta != null && settlement.tokenAmountDelta >= 0.0) ||
+        remainingTokenAmount == null || remainingTokenAmount <= 0.0 ||
+        soldTokenAmount > remainingTokenAmount + maxOf(remainingTokenAmount * 1e-8, 1e-12))) {
+      repository.addLog(AgentType.RISK, LogLevel.ERROR,
+        "HARVEST RECONCILIATION FAILED • confirmed token delta missing or inconsistent • pending reconcile",
+        position.contractAddress)
+      return false
+    }
+    val fraction = if (harvestEnabled) {
+      (soldTokenAmount!! / remainingTokenAmount!!).coerceIn(0.0, 1.0)
+    } else meta.sellPercent / 100.0
+    if (fraction <= 0.0) {
+      repository.addLog(AgentType.RISK, LogLevel.ERROR,
+        "SELL settlement reported zero token movement • pending reconcile",
+        position.contractAddress)
+      return false
+    }
+    val costBasisSoldSol = position.investedSol * fraction
+    val realizedNetPnlSol = netReceivedSol - costBasisSoldSol
+    val realizedNetPnlPct = if (costBasisSoldSol > 0.0) realizedNetPnlSol / costBasisSoldSol * 100.0 else -100.0
+    val confirmedExecution = TradeExecutionEntity(
+      id = submittedRow?.id ?: 0L,
+      positionId = position.id,
+      contractAddress = position.contractAddress,
+      symbol = position.symbol,
+      side = "SELL",
+      mode = "LIVE",
+      pool = position.pool,
+      status = "CONFIRMED",
+      requestedAmountSol = position.principalSol * fraction,
+      walletDeltaSol = settlement.walletDeltaSol,
+      networkFeeSol = settlement.networkFeeSol,
+      requestedSlippagePct = meta.slippagePct,
+      requestedPriorityFeeSol = meta.priorityFeeSol,
+      estimatedPriceImpactPct = estimatePriceImpactPct(meta.sellLiquidityUsd, position.principalSol * fraction, config),
+      liquiditySnapshotUsd = meta.sellLiquidityUsd,
+      transactionSignature = signature,
+      tokenAmountDelta = settlement.tokenAmountDelta,
+      effectivePriceSolPerToken = settlement.effectivePriceSolPerToken,
+      parsedSlot = settlement.slot,
+      parsedBlockTime = settlement.blockTime,
+      parseStatus = settlement.parseStatus,
+      timestampMillis = submittedRow?.timestampMillis ?: System.currentTimeMillis(),
+      notes = "Confirmed SELL settlement; swap-level token delta and effective price are recorded when available."
+    )
+    if (submittedRow != null && submittedRow.id > 0L) {
+      repository.updateExecution(confirmedExecution)
+    } else {
+      repository.recordExecution(confirmedExecution)
+    }
+    val sellMarket = repository.getMarketTicks(position.contractAddress, 1).lastOrNull()
+    val poolSnapshot = riskMintPool.lastSnapshot(position.contractAddress)
+    val sellPriceUsd = poolSnapshot?.priceUsd ?: sellMarket?.priceUsd
+    val sellMarketCapUsd = poolSnapshot?.marketCapUsd ?: sellMarket?.marketCapUsd ?: position.currentMarketCapUsd
+    val sellSnapshotLiquidity = poolSnapshot?.liquidityUsd ?: sellMarket?.liquidityUsd
+    val harvestAfter = if (harvestEnabled) DynamicHarvestPolicy.reconcile(
+      position.initialTokenAmount!!, position.confirmedSoldTokenAmount, soldTokenAmount!!
+    ) else null
+    val harvestSoldAfter = harvestAfter?.first
+    val harvestRemainingAfter = harvestAfter?.second
+    val harvestSoldPctAfter = if (harvestSoldAfter != null && position.initialTokenAmount!! > 0.0)
+      harvestSoldAfter / position.initialTokenAmount * 100.0 else null
+    val captureAfter = if (harvestEnabled) ProfitCaptureAnalytics.calculate(
+      position.originalInvestedSol.takeIf { it > 0.0 } ?: position.investedSol,
+      position.realizedPnlSol + realizedNetPnlSol,
+      position.entryMarketCapUsd,
+      position.peakMarketCapUsd
+    ) else null
+    recordLifecycleSnapshot(
+      positionId = position.id, mint = position.contractAddress, symbol = position.symbol,
+      pool = position.pool, mode = "LIVE", eventType = "SELL",
+      executionPriceSolPerToken = settlement.effectivePriceSolPerToken,
+      tokenAmountDelta = settlement.tokenAmountDelta ?: soldTokenAmount?.let { -it },
+      walletDeltaSol = settlement.walletDeltaSol, networkFeeSol = settlement.networkFeeSol,
+      netPnlSol = realizedNetPnlSol, marketPriceUsd = sellPriceUsd,
+      marketCapUsd = sellMarketCapUsd, liquidityUsd = sellSnapshotLiquidity,
+      momentumPct = meta.sellFeatures.momentumPct, volatilityPct = meta.sellFeatures.volatilityPct,
+      liquidityChangePct = meta.sellFeatures.liquidityChangePct,
+      probabilityProfit = null, expectedNetReturnPct = null,
+      predictionId = position.predictionId, transactionSignature = signature,
+      marketTimestampMillis = poolSnapshot?.fetchedAtMillis ?: sellMarket?.timestampMillis,
+      blockId = poolSnapshot?.blockId,
+      marketContextSource = "Jupiter Price V3 / last pool snapshot",
+      initialTokenAmount = position.initialTokenAmount,
+      cumulativeSoldTokenAmount = harvestSoldAfter,
+      remainingTokenAmount = harvestRemainingAfter,
+      cumulativeSoldPct = harvestSoldPctAfter,
+      remainingPct = harvestSoldPctAfter?.let { (100.0 - it).coerceIn(0.0, 100.0) },
+      lastQuantSellTargetPct = meta.harvestTargetCumulativePct,
+      peakMarketCapUsd = position.peakMarketCapUsd,
+      profitCaptureEfficiencyPct = captureAfter?.efficiencyPct,
+      missedUpsideSol = if (meta.harvestTargetCumulativePct != null &&
+        meta.harvestTargetCumulativePct >= 100.0 && harvestRemainingAfter != null &&
+        harvestRemainingAfter <= maxOf(position.initialTokenAmount!! * 1e-8, 1e-12))
+        captureAfter?.missedUpsideSol else null
+    )
+    repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+      "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
+      position.contractAddress)
+    processClosedPosition(
+      position, realizedNetPnlPct, realizedNetPnlSol, fraction, meta.reason, config,
+      alreadyClaimed = true,
+      harvestSoldTokenAmount = if (harvestEnabled) soldTokenAmount else null,
+      harvestTargetCumulativePct = meta.harvestTargetCumulativePct,
+      harvestMarketCapUsd = sellMarketCapUsd
+    )
+    pendingLiveSellMeta.remove(position.id)
+    lastPendingSellReconcileAt.remove(position.id)
+    return true
+  }
+
+  private suspend fun reconcilePendingLiveSell(
+    position: PositionEntity,
+    config: AgentConfig,
+    manualTrigger: Boolean
+  ) {
+    if (position.isPaper || position.status != "PENDING_SELL") return
+    if (!pendingLiveSells.add(position.id)) return
+    try {
+      val nowMs = System.currentTimeMillis()
+      if (!manualTrigger) {
+        val lastCheck = lastPendingSellReconcileAt[position.id] ?: 0L
+        if (nowMs - lastCheck < 3_000L) return
+      }
+      lastPendingSellReconcileAt[position.id] = nowMs
+
+      val walletAddress = walletStore.publicAddress()
+      if (walletAddress.isNullOrBlank()) {
+        if (manualTrigger) {
+          repository.releasePositionSellClaim(position.id)
+          repository.addLog(AgentType.RISK, LogLevel.WARN,
+            "PENDING SELL unlocked • Lightning wallet unavailable", position.contractAddress)
+        }
+        return
+      }
+
+      val pendingExec = repository.findPendingSellExecution(position.id)
+      val signature = pendingExec?.transactionSignature?.takeIf { it.isNotBlank() }
+      if (signature == null) {
+        if (manualTrigger) {
+          val chainBal = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
+          if (chainBal != null && chainBal <= 1e-9) {
+            processClosedPosition(
+              position = position,
+              exitPnlPct = position.pnlPct,
+              exitPnlSol = position.pnlSol - position.realizedPnlSol,
+              sellFraction = 1.0,
+              reason = "RECONCILED_CHAIN_ZERO",
+              config = config,
+              alreadyClaimed = true,
+              harvestSoldTokenAmount = position.remainingTokenAmount,
+              harvestTargetCumulativePct = position.initialTokenAmount?.let { 100.0 },
+              harvestMarketCapUsd = position.currentMarketCapUsd
+            )
+            repository.addLog(AgentType.RISK, LogLevel.INFO,
+              "PENDING SELL reconciled • on-chain balance is zero; position closed", position.contractAddress)
+          } else {
+            repository.releasePositionSellClaim(position.id)
+            repository.addLog(AgentType.RISK, LogLevel.WARN,
+              "PENDING SELL unlocked back to OPEN • no pending tx signature found", position.contractAddress)
+          }
+        }
+        return
+      }
+
+      val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
+      val resolvedMeta = pendingLiveSellMeta[position.id] ?: run {
+        val notes = pendingExec.notes.orEmpty()
+        val parsedPct = Regex("""SELL (\d+)%""").find(notes)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 100
+        val parsedReason = Regex("""\(([^)]+)\)""").find(notes)?.groupValues?.getOrNull(1) ?: "SELL_RECONCILED"
+        PendingLiveSellMeta(
+          reason = parsedReason,
+          sellPercent = parsedPct.coerceIn(1, 100),
+          harvestTargetCumulativePct = if (position.initialTokenAmount != null && parsedPct >= 100) 100.0 else null,
+          slippagePct = pendingExec.requestedSlippagePct,
+          priorityFeeSol = pendingExec.requestedPriorityFeeSol ?: config.priorityFeeSol,
+          sellLiquidityUsd = pendingExec.liquiditySnapshotUsd ?: sellLiquidityUsd,
+          sellFeatures = sellFeatures
+        )
+      }
+
+      when (val chainState = lightningClient.getSignatureChainState(signature)) {
+        SignatureChainState.CONFIRMED -> {
+          finalizeLiveSellSettlement(
+            position = position,
+            signature = signature,
+            walletAddress = walletAddress,
+            meta = resolvedMeta,
+            submittedRow = pendingExec,
+            config = config
+          )
+        }
+        SignatureChainState.FAILED_ON_CHAIN -> {
+          repository.updateExecution(pendingExec.copy(status = "FAILED", notes = "On-chain SELL failed during reconciliation."))
+          pendingLiveSellMeta.remove(position.id)
+          lastPendingSellReconcileAt.remove(position.id)
+          repository.releasePositionSellClaim(position.id)
+          repository.addLog(AgentType.RISK, LogLevel.ERROR,
+            "PENDING SELL failed on-chain • unlocked back to OPEN • ${signature.take(10)}…",
+            position.contractAddress)
+        }
+        SignatureChainState.PENDING, SignatureChainState.UNKNOWN -> {
+          val ageMs = nowMs - pendingExec.timestampMillis
+          val expired = ageMs > 90_000L || (manualTrigger && chainState == SignatureChainState.UNKNOWN && ageMs > 25_000L)
+          if (expired) {
+            val chainBal = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
+            if (chainBal != null && chainBal > 1e-9) {
+              repository.updateExecution(pendingExec.copy(status = "FAILED", notes = "SELL transaction expired/dropped; tokens still in wallet."))
+              pendingLiveSellMeta.remove(position.id)
+              lastPendingSellReconcileAt.remove(position.id)
+              repository.releasePositionSellClaim(position.id)
+              repository.addLog(AgentType.RISK, LogLevel.WARN,
+                "PENDING SELL unlocked • tx expired and tokens remain on-chain", position.contractAddress)
+            } else if (manualTrigger && chainBal != null && chainBal <= 1e-9) {
+              repository.updateExecution(pendingExec.copy(status = "CONFIRMED", notes = "Reconciled: on-chain token balance is zero."))
+              pendingLiveSellMeta.remove(position.id)
+              lastPendingSellReconcileAt.remove(position.id)
+              processClosedPosition(
+                position = position,
+                exitPnlPct = position.pnlPct,
+                exitPnlSol = position.pnlSol - position.realizedPnlSol,
+                sellFraction = 1.0,
+                reason = resolvedMeta.reason,
+                config = config,
+                alreadyClaimed = true,
+                harvestSoldTokenAmount = position.remainingTokenAmount,
+                harvestTargetCumulativePct = position.initialTokenAmount?.let { 100.0 },
+                harvestMarketCapUsd = position.currentMarketCapUsd
+              )
+              repository.addLog(AgentType.RISK, LogLevel.INFO,
+                "PENDING SELL reconciled • on-chain balance zero; position closed", position.contractAddress)
+            }
+          }
+        }
+      }
+    } finally {
       pendingLiveSells.remove(position.id)
     }
   }
@@ -1624,10 +1945,48 @@ class AgentOrchestrator(
     val pfText = if (champion.profitFactor.isFinite()) {
       String.format(Locale.US, "%.2f", champion.profitFactor)
     } else "INF"
+    _marketIntelligence.value = _marketIntelligence.value.copy(
+      backtestTrades = champion.trades,
+      profitFactor = champion.profitFactor,
+      championStrategyId = champion.strategyId,
+      expectancyPct = champion.expectancyPct,
+      winRatePct = champion.winRatePct,
+      eligibleForPromotion = champion.eligibleForPromotion
+    )
     repository.addLog(
       AgentType.ANALYST,
       LogLevel.INFO,
       "QUANT BACKTEST • champion ${champion.strategyId} • backtest n=${champion.trades} • PF=$pfText • win ${String.format(Locale.US, "%.1f", champion.winRatePct)}% • EV ${formatSignedPct(champion.expectancyPct)} • ${if (champion.eligibleForPromotion) "ELIGIBLE" else "COLLECTING"}"
+    )
+  }
+
+  private suspend fun refreshCalibrationSummaryFromDb(mode: String) {
+    val prior = repository.getRecentPredictions(500).filter {
+      it.outcomeNetReturnPct != null && it.mode == mode
+    }
+    val returns = prior.mapNotNull { it.outcomeNetReturnPct?.takeIf { value -> value.isFinite() } }
+    val wins = returns.filter { it > 0.05 }
+    val losses = returns.filter { it < -0.05 }
+    val base = ProbabilityEngine.estimate(
+      wins = wins.size,
+      losses = losses.size,
+      other = returns.size - wins.size - losses.size,
+      averageWinPct = wins.average().takeIf { it.isFinite() } ?: 0.0,
+      averageLossPct = losses.map { kotlin.math.abs(it) }.average().takeIf { it.isFinite() } ?: 0.0,
+      roundTripCostPct = 0.0
+    )
+    val conditioned = ProbabilityEngine.estimateConditioned(
+      base = base,
+      resolved = prior,
+      mint = "",
+      regime = MarketRegime.SIDEWAYS,
+      momentumPct = 0.0,
+      volatilityPct = 0.0,
+      liquidityChangePct = 0.0
+    )
+    _marketIntelligence.value = _marketIntelligence.value.copy(
+      resolvedSampleCount = returns.size,
+      calibrationBrierScore = conditioned.calibrationBrierScore
     )
   }
 
@@ -1647,8 +2006,13 @@ class AgentOrchestrator(
 
     val baseConfig = _currentConfig.value
     val isPaper = !baseConfig.isLiveMode
-    val activePositions = repository.getActivePositionsOnce(isPaper = isPaper)
-      .filter { it.status == "OPEN" }
+    val allActive = repository.getActivePositionsOnce(isPaper = isPaper)
+    if (!isPaper) {
+      allActive.filter { it.status == "PENDING_SELL" }.forEach { pending ->
+        reconcilePendingLiveSell(pending, baseConfig, manualTrigger = false)
+      }
+    }
+    val activePositions = allActive.filter { it.status == "OPEN" }
     activePositions.forEach { pos ->
       riskMintPool.cacheTotalSupply(pos.contractAddress, pos.totalSupply)
     }
@@ -1898,9 +2262,14 @@ class AgentOrchestrator(
         }
         val sellPercent = exitPlan.sellPercent
         val fraction = sellPercent / 100.0
+        val exitLabel = if (sellPercent >= 100) "full exit 100%" else "partial TP exit $sellPercent%"
+        val targetCumulativePct = updated.initialTokenAmount?.let {
+          if (sellPercent >= 100) 100.0
+          else (updated.cumulativeSoldPct + (100.0 - updated.cumulativeSoldPct) * fraction).coerceIn(0.0, 100.0)
+        }
         repository.addLog(
           AgentType.RISK, LogLevel.EXEC,
-          "$triggerReason triggered on ${updated.symbol} (confirmed ${confirmation.confirmationTicks} tick) • full/legacy exit $sellPercent% • ${formatSignedPct(updated.pnlPct)}" +
+          "$triggerReason triggered on ${updated.symbol} (confirmed ${confirmation.confirmationTicks} tick) • $exitLabel • ${formatSignedPct(updated.pnlPct)}" +
             (exitPlan.effectiveMaxDrawdownPct?.let { " • dynamic DD ${String.format(Locale.US, "%.1f", it)}% / hard cap ${String.format(Locale.US, "%.1f", config.maxDrawdownPct)}%" } ?: "") +
             " • $aggregateRiskSummary",
           updated.contractAddress
@@ -1908,19 +2277,22 @@ class AgentOrchestrator(
         if (!updated.isPaper) {
           executeLiveSell(
             updated, sellPercent, triggerReason, config,
-            harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 }
+            harvestTargetCumulativePct = targetCumulativePct
           )
         } else {
           val remainingSynthetic = updated.remainingTokenAmount
+          val soldSynthetic = if (remainingSynthetic != null && updated.initialTokenAmount != null) {
+            if (sellPercent >= 100) remainingSynthetic else remainingSynthetic * fraction
+          } else null
           processClosedPosition(
             position = updated,
             exitPnlPct = updated.pnlPct,
-            exitPnlSol = updated.pnlSol * fraction,
+            exitPnlSol = (updated.currentValueSol - updated.investedSol) * fraction,
             sellFraction = fraction,
             reason = triggerReason,
             config = config,
-            harvestSoldTokenAmount = if (remainingSynthetic != null && updated.initialTokenAmount != null) remainingSynthetic else null,
-            harvestTargetCumulativePct = updated.initialTokenAmount?.let { 100.0 },
+            harvestSoldTokenAmount = soldSynthetic,
+            harvestTargetCumulativePct = targetCumulativePct,
             harvestMarketCapUsd = updated.currentMarketCapUsd
           )
         }
@@ -1999,7 +2371,7 @@ class AgentOrchestrator(
         processClosedPosition(
           position = updated,
           exitPnlPct = updated.pnlPct,
-          exitPnlSol = updated.pnlSol * executionSellFraction,
+          exitPnlSol = (updated.currentValueSol - updated.investedSol) * executionSellFraction,
           sellFraction = executionSellFraction,
           reason = "DYNAMIC_HARVEST",
           config = config,
@@ -2311,12 +2683,18 @@ class AgentOrchestrator(
       orderFlowAvailable = features.buyPressurePct != null,
       totalSupply = resolvedSupply
     )
+    val mintKey = position.contractAddress.lowercase()
+    val watchNowMs = System.currentTimeMillis()
     val marketRefresh = CompletableDeferred<JupiterRiskMarketData?>()
-    val existingWatch = reentryRiskWatchlist.putIfAbsent(
-      position.contractAddress.lowercase(),
-      ReentryRiskWatch(position.symbol, position.pool, resolvedSupply, System.currentTimeMillis(), marketRefresh)
-    )
-    val queuedMarketRefresh = existingWatch?.deferred ?: marketRefresh
+    val newWatch = ReentryRiskWatch(position.symbol, position.pool, resolvedSupply, watchNowMs, marketRefresh)
+    val activeWatch = reentryRiskWatchlist.compute(mintKey) { _, existing ->
+      if (existing != null && existing.deferred.isActive && (watchNowMs - existing.queuedAtMillis) <= 15_000L) {
+        existing
+      } else {
+        newWatch
+      }
+    }!!
+    val queuedMarketRefresh = activeWatch.deferred
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
       "RE-ENTRY WATCHLIST • ${position.symbol} • waiting for shared RISK batch",
       position.contractAddress)
@@ -2333,7 +2711,9 @@ class AgentOrchestrator(
     val market = try {
       withTimeoutOrNull(15_000L) { marketRefresh.await() }
     } finally {
-      reentryRiskWatchlist.remove(report.mint.lowercase())
+      reentryRiskWatchlist.entries.removeIf {
+        it.key == report.mint.lowercase() && it.value.deferred === marketRefresh
+      }
     } ?: return report
     if (market.marketCapUsd <= 0.0 || market.liquidityUsd <= 0.0) return report
 
@@ -2381,6 +2761,10 @@ class AgentOrchestrator(
       expectedNetReturnPct = probability.expectedNetReturnPct
     ))
     repository.discardUnattachedPrediction(report.predictionId)
+    _marketIntelligence.value = _marketIntelligence.value.copy(
+      resolvedSampleCount = returns.size,
+      calibrationBrierScore = probability.calibrationBrierScore ?: _marketIntelligence.value.calibrationBrierScore
+    )
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
       "RE-ENTRY JUPITER REFRESH • ${report.symbol} • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • MC ${formatCompact(market.marketCapUsd)} • liquidity ${formatCompact(market.liquidityUsd)} • P(profit) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • Net EV ${String.format(Locale.US, "%.2f", probability.expectedNetReturnPct)}%",
       report.mint)

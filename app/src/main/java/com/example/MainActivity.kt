@@ -119,6 +119,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
   val executionsState by viewModel.executionsState.collectAsStateWithLifecycle()
   val closedSnapshotInfo by viewModel.closedSnapshotInfoState.collectAsStateWithLifecycle()
   val analystAudits by viewModel.analystAudits.collectAsStateWithLifecycle()
+  val marketIntelligence by viewModel.marketIntelligence.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
@@ -267,7 +268,8 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
           AnalystScreen(
             audits = analystAudits,
             logs = logsState,
-            orchestratorStatus = dashboardState.orchestratorStatus
+            orchestratorStatus = dashboardState.orchestratorStatus,
+            marketIntelligence = marketIntelligence
           )
         }
         composable<AppRoute.Settings> {
@@ -288,6 +290,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             executions = executionsState,
             snapshots = closedSnapshotInfo,
             onPanicSell = viewModel::panicSell,
+            onReconcilePendingSell = viewModel::reconcilePendingSell,
             onClearLogs = viewModel::clearLogs,
             onShowFeedback = showFeedback
           )
@@ -307,7 +310,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             withdrawalError = walletState.withdrawalError,
             withdrawalFeeSol = walletState.withdrawalFeeSol,
             withdrawalMaxSendableSol = walletState.withdrawalMaxSendableSol,
-            canChangeWallet = !dashboardState.isServiceRunning && liveActivePositions.isEmpty(),
+            canChangeWallet = !dashboardState.isServiceRunning && !dashboardState.orchestratorStatus.isRunning && liveActivePositions.isEmpty(),
             onSave = viewModel::saveLightningWallet,
             onSaveRecipient = viewModel::saveRecipientAddress,
             onVerifyWithdrawalKey = viewModel::verifyWithdrawalPrivateKey,

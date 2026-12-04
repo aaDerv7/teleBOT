@@ -175,7 +175,7 @@ data class TokenAnalysisResult(
     val endpointStatuses: List<EndpointFetchStatus> = emptyList(),
     val snapshotStatus: SnapshotStatus = SnapshotStatus.IDLE,
     val snapshotCompletedModules: Int = 0,
-    val snapshotTotalModules: Int = 5,
+    val snapshotTotalModules: Int = 3,
     val snapshotElapsedMs: Long = 0L,
     val completedModuleNames: Set<String> = emptySet()
 ) {
@@ -207,7 +207,7 @@ data class TokenAnalysisResult(
 
     val sniperBundlerStatus: String
         get() = when {
-            isAnalyzing -> "Snapshot ${snapshotCompletedModules}/5…"
+            isAnalyzing -> "Snapshot ${snapshotCompletedModules}/${snapshotTotalModules}…"
             holders.isEmpty() -> "No holder data"
             sniperCount == 0 && bundlerCount == 0 -> "Clean (0S / 0B)"
             else -> "${sniperCount}S • ${bundlerCount}B • ${insiderCount}I"
