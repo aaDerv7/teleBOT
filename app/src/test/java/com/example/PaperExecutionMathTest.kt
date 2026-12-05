@@ -56,4 +56,20 @@ class PaperExecutionMathTest {
     assertEquals(0.0048, settlement.netProceedsSol, 1e-12)
     assertEquals(0.0008, settlement.netPnlSol, 1e-12)
   }
+
+  @Test
+  fun thinPoolPriceImpactReducesPaperProceedsAndPnl() {
+    val settlement = PaperExecutionMath.settleSell(
+      currentValueSol = 0.010,
+      investedCostBasisSol = 0.008,
+      sellFraction = 1.0,
+      estimatedFeeSol = 0.0001,
+      estimatedPriceImpactPct = 5.0
+    )
+
+    assertEquals(5.0, settlement.estimatedPriceImpactPct, 1e-12)
+    assertEquals(0.0095, settlement.grossProceedsSol, 1e-12)
+    assertEquals(0.0094, settlement.netProceedsSol, 1e-12)
+    assertEquals(0.0014, settlement.netPnlSol, 1e-12)
+  }
 }

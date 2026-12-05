@@ -4,7 +4,9 @@ enum class DynamicExitTrigger {
   LIQUIDITY_COLLAPSE,
   MAX_DRAWDOWN,
   STOP_LOSS,
+  BREAKEVEN_STOP,
   TRAILING_STOP,
+  TIME_STOP,
   TAKE_PROFIT
 }
 
@@ -19,6 +21,13 @@ data class DynamicExitPlan(
  * close the remaining position; only a first take-profit event may be partial.
  */
 object DynamicExitPolicy {
+  private const val BREAKEVEN_ACTIVATION_MFE_PCT = 20.0
+  private const val BREAKEVEN_FLOOR_PNL_PCT = 0.5
+  private const val STALE_EXIT_MIN_HOLD_MS = 4L * 60_000L
+  private const val STALE_EXIT_MAX_MFE_PCT = 10.0
+  private const val STALE_EXIT_MAX_PNL_PCT = 2.0
+  private const val STALE_EXIT_MAX_MOMENTUM_PCT = 1.0
+
   fun evaluate(
     pnlPct: Double,
     drawdownFromPeakPct: Double,
@@ -33,7 +42,9 @@ object DynamicExitPolicy {
     momentumPct: Double,
     volatilityPct: Double,
     liquidityDropPct: Double,
-    cumulativeSoldPct: Double = 0.0
+    cumulativeSoldPct: Double = 0.0,
+    maxFavorableExcursionPct: Double = 0.0,
+    holdDurationMillis: Long = 0L
   ): DynamicExitPlan? {
     if (liquidityCollapsed) return DynamicExitPlan(DynamicExitTrigger.LIQUIDITY_COLLAPSE, 100)
 
@@ -51,12 +62,30 @@ object DynamicExitPolicy {
     }
     if (pnlPct <= -stopLossPct) return DynamicExitPlan(DynamicExitTrigger.STOP_LOSS, 100)
 
+    if (maxFavorableExcursionPct.isFinite() &&
+      maxFavorableExcursionPct >= BREAKEVEN_ACTIVATION_MFE_PCT &&
+      pnlPct <= BREAKEVEN_FLOOR_PNL_PCT
+    ) {
+      return DynamicExitPlan(DynamicExitTrigger.BREAKEVEN_STOP, 100)
+    }
+
     val trailingThreshold = dynamicTrailingThreshold(
       trailingStopPct, maxDrawdownPct, volatilityPct, momentumPct
     )
     if (peakAboveEntry && drawdownFromPeakPct >= trailingThreshold) {
       return DynamicExitPlan(DynamicExitTrigger.TRAILING_STOP, 100)
     }
+
+    if (holdDurationMillis >= STALE_EXIT_MIN_HOLD_MS &&
+      cumulativeSoldPct <= 0.0 &&
+      maxFavorableExcursionPct < STALE_EXIT_MAX_MFE_PCT &&
+      pnlPct <= STALE_EXIT_MAX_PNL_PCT &&
+      momentumPct.isFinite() &&
+      momentumPct <= STALE_EXIT_MAX_MOMENTUM_PCT
+    ) {
+      return DynamicExitPlan(DynamicExitTrigger.TIME_STOP, 100)
+    }
+
     if (!takeProfitAlreadyTaken && pnlPct >= takeProfitPct) {
       return DynamicExitPlan(
         DynamicExitTrigger.TAKE_PROFIT,
@@ -184,7 +213,9 @@ class ExitConfirmationTracker(
       }
       DynamicExitTrigger.MAX_DRAWDOWN,
       DynamicExitTrigger.STOP_LOSS,
-      DynamicExitTrigger.TRAILING_STOP -> {
+      DynamicExitTrigger.BREAKEVEN_STOP,
+      DynamicExitTrigger.TRAILING_STOP,
+      DynamicExitTrigger.TIME_STOP -> {
         val next = (destructiveStreaks[positionId] ?: 0) + 1
         destructiveStreaks[positionId] = next
         if (next >= requiredDestructiveTicks) {

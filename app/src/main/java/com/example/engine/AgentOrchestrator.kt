@@ -983,9 +983,11 @@ class AgentOrchestrator(
         return
       }
       val entryCostSol = entrySizeSol + buyFeeEstimateSol
-      val entryMc = report.marketCapUsd ?: return
+      val rawEntryMc = report.marketCapUsd ?: return
       val buyMarket = repository.getMarketTicks(report.mint, 1).lastOrNull()
-      val entrySupply = resolveTotalSupply(report.mint, report.totalSupply, entryMc, buyMarket?.priceUsd)
+      val entrySupply = resolveTotalSupply(report.mint, report.totalSupply, rawEntryMc, buyMarket?.priceUsd)
+      val buyImpactPct = (estimatePriceImpactPct(report.liquidityUsd, entrySizeSol, config) ?: 0.0).coerceIn(0.0, 25.0)
+      val entryMc = rawEntryMc * (1.0 + buyImpactPct / 100.0)
       val openResult = repository.openPosition(
         contractAddress = report.mint, symbol = report.symbol, pool = pool,
         entryMarketCapUsd = entryMc, investedSol = entryCostSol, isPaper = true,
@@ -1007,9 +1009,9 @@ class AgentOrchestrator(
           requestedAmountSol = entrySizeSol, walletDeltaSol = -entryCostSol,
           networkFeeSol = buyFeeEstimateSol, requestedSlippagePct = executionQuote.slippagePct,
           requestedPriorityFeeSol = executionQuote.priorityFeeSol,
-          estimatedPriceImpactPct = estimatePriceImpactPct(report.liquidityUsd, entrySizeSol, config),
+          estimatedPriceImpactPct = buyImpactPct,
           liquiditySnapshotUsd = report.liquidityUsd,
-          notes = "Paper execution; token quantity and realized market slippage are not simulated."
+          notes = "Paper execution; simulated AMM entry impact ${String.format(Locale.US, "%.2f", buyImpactPct)}%."
         ))
         val poolSnapshot = riskMintPool.lastSnapshot(report.mint)
         recordLifecycleSnapshot(
@@ -1093,8 +1095,12 @@ class AgentOrchestrator(
       }
       val executionQuote = AdaptiveExecutionPolicy.quote(
         config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd,
+        volatilityPct = report.volatilityPct ?: 0.0, urgency = 0.35,
         networkCongestion = networkCongestionEstimate()
       )
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority fee ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL",
+        report.mint)
       if (config.autoSizingEnabled) {
         val maxAffordableLive = ((spendableBeforeFees - (executionQuote.priorityFeeSol + 0.002)) / 1.01).coerceAtLeast(0.0)
         entrySizeSol = minOf(entrySizeSol, maxAffordableLive)
@@ -1152,7 +1158,7 @@ class AgentOrchestrator(
       }
       val settlement = lightningClient.getWalletSettlement(signature, allocation.walletAddress, report.mint)
       val actualSpendSol = settlement?.walletDeltaSol?.let { (-it).takeIf { spent -> spent > 0.0 } }
-      val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config, allocation.entrySizeSol))
+      val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config.copy(priorityFeeSol = allocation.priorityFeeSol), allocation.entrySizeSol))
       if (settlement == null) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY SETTLEMENT UNAVAILABLE • using conservative estimated cost; verify transaction • ${signature.take(10)}…",
@@ -1530,7 +1536,7 @@ class AgentOrchestrator(
           return
         }
       }
-      val urgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
+      val urgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "BREAKEVEN_STOP" || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
       val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
       val executionQuote = AdaptiveExecutionPolicy.quote(
         config.slippagePct, config.priorityFeeSol, position.principalSol * percent / 100.0,
@@ -2321,6 +2327,7 @@ class AgentOrchestrator(
         updated.contractAddress)
     }
     val (exitFeatures, _) = marketContextForMint(updated.contractAddress)
+    val holdDurationMillis = (System.currentTimeMillis() - updated.openedAtMillis).coerceAtLeast(0L)
     val rawExitPlan = DynamicExitPolicy.evaluate(
       pnlPct = updated.pnlPct,
       drawdownFromPeakPct = drawdownFromPeakPct,
@@ -2336,7 +2343,9 @@ class AgentOrchestrator(
       momentumPct = exitFeatures.momentumPct,
       volatilityPct = exitFeatures.volatilityPct,
       liquidityDropPct = liquidityAssessment.dropPct,
-      cumulativeSoldPct = updated.cumulativeSoldPct
+      cumulativeSoldPct = updated.cumulativeSoldPct,
+      maxFavorableExcursionPct = updated.maxFavorableExcursionPct,
+      holdDurationMillis = holdDurationMillis
     )
 
     when (val confirmation = exitConfirmationTracker.recordEvaluation(updated.id, rawExitPlan)) {
@@ -2355,7 +2364,9 @@ class AgentOrchestrator(
           DynamicExitTrigger.LIQUIDITY_COLLAPSE -> "LIQUIDITY_COLLAPSE"
           DynamicExitTrigger.MAX_DRAWDOWN -> "MAX_DRAWDOWN"
           DynamicExitTrigger.STOP_LOSS -> "SL"
+          DynamicExitTrigger.BREAKEVEN_STOP -> "BREAKEVEN_STOP"
           DynamicExitTrigger.TRAILING_STOP -> "TRAILING_STOP"
+          DynamicExitTrigger.TIME_STOP -> "TIME_STOP"
           DynamicExitTrigger.TAKE_PROFIT -> "TP"
         }
         val sellPercent = exitPlan.sellPercent
@@ -2444,16 +2455,18 @@ class AgentOrchestrator(
       )
       val proposedFeeConfig = config.copy(priorityFeeSol = proposedExecutionQuote.priorityFeeSol)
       val estimatedExitFeeSol = estimatedSideFeeSol(proposedFeeConfig, proposedSellValueSol)
+      val proposedImpactPct = (estimatePriceImpactPct(liquidityUsd, proposedSellValueSol, config) ?: 0.0).coerceIn(0.0, 50.0)
+      val proposedImpactCostSol = if (updated.isPaper) proposedSellValueSol * (proposedImpactPct / 100.0) else 0.0
       val proposedCostBasisSol = remainingCostBasisSol * proposedSellFraction
       val proposedGrossPnlSol = (updated.currentValueSol - remainingCostBasisSol) * proposedSellFraction
       val proposedNetPnlPct = DynamicHarvestPolicy.netProfitPctAfterExitFee(
         grossPnlSol = proposedGrossPnlSol,
-        estimatedExitFeeSol = estimatedExitFeeSol,
+        estimatedExitFeeSol = estimatedExitFeeSol + proposedImpactCostSol,
         originalInvestedSol = proposedCostBasisSol
       )
       if (proposedNetPnlPct == null || proposedNetPnlPct <= 0.0) {
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-          "DYNAMIC HARVEST WAIT • proposed tranche is not net-profitable after estimated SELL fee/priority fee",
+          "DYNAMIC HARVEST WAIT • proposed tranche is not net-profitable after estimated SELL fee/impact",
           updated.contractAddress)
         return
       }
@@ -2498,7 +2511,7 @@ class AgentOrchestrator(
     // Paper settlement is calculated once and reused by both the position ledger
     // and execution event, so the SELL fee cannot diverge or be deducted twice.
     val fractionForPolicy = sellFraction.coerceIn(0.000001, 1.0)
-    val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
+    val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason.contains("TRAILING", true) || reason == "BREAKEVEN_STOP" || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
     val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
     val executionQuote = AdaptiveExecutionPolicy.quote(
       config.slippagePct, config.priorityFeeSol, position.principalSol * fractionForPolicy,
@@ -2509,14 +2522,16 @@ class AgentOrchestrator(
       "PAPER EXIT EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}%",
       position.contractAddress)
     val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
+    val sellImpactPct = (estimatePriceImpactPct(sellLiquidityUsd, position.currentValueSol * fractionForPolicy, config) ?: 0.0).coerceIn(0.0, 50.0)
     val paperSettlement = if (position.isPaper) {
       val fraction = fractionForPolicy
-      val grossProceeds = position.currentValueSol * fraction
+      val grossProceeds = position.currentValueSol * fraction * (1.0 - sellImpactPct / 100.0)
       PaperExecutionMath.settleSell(
         currentValueSol = position.currentValueSol,
         investedCostBasisSol = position.investedSol,
         sellFraction = fraction,
-        estimatedFeeSol = estimatedSideFeeSol(executionConfig, grossProceeds)
+        estimatedFeeSol = estimatedSideFeeSol(executionConfig, grossProceeds),
+        estimatedPriceImpactPct = sellImpactPct
       )
     } else null
     val finalPnlPct = paperSettlement?.netPnlPct ?: exitPnlPct
@@ -2563,9 +2578,9 @@ class AgentOrchestrator(
         networkFeeSol = settlement.estimatedFeeSol,
         requestedSlippagePct = executionQuote.slippagePct,
         requestedPriorityFeeSol = executionQuote.priorityFeeSol,
-        estimatedPriceImpactPct = estimatePriceImpactPct(sellLiquidityUsd, position.principalSol * settlement.sellFraction, config),
+        estimatedPriceImpactPct = settlement.estimatedPriceImpactPct,
         liquiditySnapshotUsd = sellLiquidityUsd,
-        notes = "Paper exit estimate; no on-chain transaction or actual slippage."
+        notes = "Paper exit estimate; simulated AMM exit impact ${String.format(Locale.US, "%.2f", settlement.estimatedPriceImpactPct)}%."
       ))
       val sellMarket = repository.getMarketTicks(position.contractAddress, 1).lastOrNull()
       val poolSnapshot = riskMintPool.lastSnapshot(position.contractAddress)
@@ -2628,7 +2643,7 @@ class AgentOrchestrator(
   }
 
   private fun isTerminalReentryExit(reason: String?): Boolean =
-    reason?.uppercase(Locale.US) in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE")
+    reason?.uppercase(Locale.US) in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE", "TIME_STOP", "BREAKEVEN_STOP")
 
   private suspend fun dispatchReentryToSniper(position: PositionEntity, config: AgentConfig) {
     if (isTerminalReentryExit(position.closeReason) ||

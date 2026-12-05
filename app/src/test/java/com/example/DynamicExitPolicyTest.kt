@@ -181,4 +181,90 @@ class DynamicExitPolicyTest {
     assertTrue(tp is ExitConfirmationDecision.Confirmed)
     assertTrue(liq is ExitConfirmationDecision.Confirmed)
   }
+
+  @Test fun breakevenLockProtectsTradeAfterTwentyPercentPeakGain() {
+    val locked = DynamicExitPolicy.evaluate(
+      pnlPct = 0.4,
+      drawdownFromPeakPct = 18.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = -5.0,
+      volatilityPct = 10.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 0.0,
+      maxFavorableExcursionPct = 22.0,
+      holdDurationMillis = 45_000L
+    )
+    assertEquals(DynamicExitTrigger.BREAKEVEN_STOP, locked?.trigger)
+    assertEquals(100, locked?.sellPercent)
+
+    val stillHolding = DynamicExitPolicy.evaluate(
+      pnlPct = 8.0,
+      drawdownFromPeakPct = 12.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.0,
+      volatilityPct = 10.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 0.0,
+      maxFavorableExcursionPct = 22.0,
+      holdDurationMillis = 45_000L
+    )
+    assertNull(stillHolding)
+  }
+
+  @Test fun staleTimeStopClosesDeadCoinAfterFourMinutesWithoutKillngActiveRunners() {
+    val stale = DynamicExitPolicy.evaluate(
+      pnlPct = -2.0,
+      drawdownFromPeakPct = 4.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.2,
+      volatilityPct = 2.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 0.0,
+      maxFavorableExcursionPct = 4.0,
+      holdDurationMillis = 4L * 60_000L + 5_000L
+    )
+    assertEquals(DynamicExitTrigger.TIME_STOP, stale?.trigger)
+    assertEquals(100, stale?.sellPercent)
+
+    val activeMoonbag = DynamicExitPolicy.evaluate(
+      pnlPct = 1.0,
+      drawdownFromPeakPct = 5.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.2,
+      volatilityPct = 2.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 25.0,
+      maxFavorableExcursionPct = 18.0,
+      holdDurationMillis = 5L * 60_000L
+    )
+    assertNull(activeMoonbag)
+  }
 }
