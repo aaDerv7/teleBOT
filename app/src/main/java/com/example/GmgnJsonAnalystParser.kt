@@ -131,20 +131,22 @@ object GmgnJsonAnalystParser {
 
         val allObjects = collectAllObjects(rootObj, rootArr)
 
+        val targetMint = current.contractAddress.trim()
+
         // 1. TokenInfo extraction
-        val infoObj = selectTokenInfoObject(allObjects, lowerUrl)
+        val infoObj = selectTokenInfoObject(allObjects, lowerUrl, targetMint)
         if (infoObj != null) {
             nextInfo = mergeTokenInfo(nextInfo, infoObj)
         }
 
         // 2. TokenPool extraction
-        val poolObj = selectPoolObject(allObjects, lowerUrl)
+        val poolObj = selectPoolObject(allObjects, lowerUrl, targetMint)
         if (poolObj != null) {
             nextPool = mergeTokenPool(nextPool, poolObj, nextInfo.liquidity)
         }
 
         // 3. TokenSecurity extraction
-        val securityObj = selectSecurityObject(allObjects, lowerUrl)
+        val securityObj = selectSecurityObject(allObjects, lowerUrl, targetMint)
         if (securityObj != null) {
             nextSecurity = mergeTokenSecurity(nextSecurity, securityObj)
         }
@@ -289,9 +291,25 @@ object GmgnJsonAnalystParser {
         }
     }
 
+    private fun matchesTargetMint(obj: JSONObject, targetMint: String, includeGenericAddress: Boolean): Boolean {
+        if (targetMint.isBlank()) return true
+        val keys = if (includeGenericAddress) {
+            listOf("token_address", "base_address", "token_mint", "mint", "address")
+        } else {
+            listOf("token_address", "base_address", "token_mint", "mint")
+        }
+        val found = keys.mapNotNull { k ->
+            if (!obj.has(k) || obj.isNull(k)) null
+            else obj.optString(k, "").trim().takeIf { it.length >= 25 && !it.equals("null", true) }
+        }
+        if (found.isEmpty()) return true
+        return found.any { it.equals(targetMint, ignoreCase = true) }
+    }
+
     private fun selectTokenInfoObject(
         objects: List<Pair<String, JSONObject>>,
-        lowerUrl: String
+        lowerUrl: String,
+        targetMint: String
     ): JSONObject? {
         return objects
             .filter { (path, obj) ->
@@ -299,7 +317,7 @@ object GmgnJsonAnalystParser {
                 val hasTokenMetrics = obj.has("price") || obj.has("liquidity") ||
                     obj.has("total_supply") || obj.has("holder_count") || obj.has("volume_24h") ||
                     obj.has("volume_1h") || obj.has("market_cap")
-                hasTokenMetrics && (
+                hasTokenMetrics && matchesTargetMint(obj, targetMint, includeGenericAddress = true) && (
                     p.endsWith("token") ||
                         p.endsWith("token_info") ||
                         p.endsWith("price") ||
@@ -391,15 +409,17 @@ object GmgnJsonAnalystParser {
 
     private fun selectPoolObject(
         objects: List<Pair<String, JSONObject>>,
-        lowerUrl: String
+        lowerUrl: String,
+        targetMint: String
     ): JSONObject? {
         return objects
             .filter { (path, obj) ->
                 val p = path.lowercase(Locale.US)
-                obj.has("pool_address") || obj.has("pair_address") ||
+                val isPoolCandidate = obj.has("pool_address") || obj.has("pair_address") ||
                     obj.has("base_reserve") || obj.has("quote_reserve") ||
                     ((p.contains("pool") || p.contains("pair") || lowerUrl.contains("pool")) &&
                         (obj.has("dex") || obj.has("dex_name") || obj.has("exchange") || obj.has("liquidity")))
+                isPoolCandidate && matchesTargetMint(obj, targetMint, includeGenericAddress = false)
             }
             .maxByOrNull { (_, obj) ->
                 var score = 0
@@ -438,15 +458,17 @@ object GmgnJsonAnalystParser {
 
     private fun selectSecurityObject(
         objects: List<Pair<String, JSONObject>>,
-        lowerUrl: String
+        lowerUrl: String,
+        targetMint: String
     ): JSONObject? {
         return objects
             .filter { (path, obj) ->
                 val p = path.lowercase(Locale.US)
-                p.contains("security") || p.contains("rug") || lowerUrl.contains("security") ||
+                val isSecCandidate = p.contains("security") || p.contains("rug") || lowerUrl.contains("security") ||
                     obj.has("rug_ratio") || obj.has("top_10_holder_rate") ||
                     obj.has("top10_holder_percent") || obj.has("renounced_mint") ||
                     obj.has("is_mintable") || obj.has("burn_ratio")
+                isSecCandidate && matchesTargetMint(obj, targetMint, includeGenericAddress = true)
             }
             .maxByOrNull { (_, obj) ->
                 var score = 0

@@ -84,15 +84,6 @@ fun DashboardScreen(
   onNavigateToSettings: () -> Unit,
   modifier: Modifier = Modifier
 ) {
-  var currentTimeMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-  LaunchedEffect(Unit) {
-    while (true) {
-      currentTimeMillis = System.currentTimeMillis()
-      delay(1_000L)
-    }
-  }
-
-  val clockFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
   val currencyFormatter = remember {
     NumberFormat.getCurrencyInstance(Locale.US).apply {
       minimumFractionDigits = 2
@@ -134,12 +125,7 @@ fun DashboardScreen(
               style = MaterialTheme.typography.bodySmall,
               color = TextSecondary
             )
-            Text(
-              text = clockFormatter.format(Date(currentTimeMillis)),
-              style = MaterialTheme.typography.bodySmall,
-              color = TextMuted,
-              modifier = Modifier.testTag("live_clock")
-            )
+            LiveClockText(modifier = Modifier.testTag("live_clock"))
           }
 
           Row(
@@ -381,12 +367,22 @@ fun DashboardScreen(
   }
 }
 
-private fun formatCompactUsd(amount: Double): String {
-  return when {
-    amount >= 1_000_000.0 -> "${formatTrimmed(amount / 1_000_000.0)}m"
-    amount >= 1_000.0 -> "${formatTrimmed(amount / 1_000.0)}k"
-    else -> amount.toInt().toString()
+@Composable
+private fun LiveClockText(modifier: Modifier = Modifier) {
+  var currentTimeMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(Unit) {
+    while (true) {
+      currentTimeMillis = System.currentTimeMillis()
+      delay(1_000L)
+    }
   }
+  val clockFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+  Text(
+    text = clockFormatter.format(Date(currentTimeMillis)),
+    style = MaterialTheme.typography.bodySmall,
+    color = TextMuted,
+    modifier = modifier
+  )
 }
 
 private fun formatTrimmed(value: Double): String {

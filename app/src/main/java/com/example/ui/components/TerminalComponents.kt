@@ -1,8 +1,8 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import android.graphics.BitmapFactory
-import androidx.compose.foundation.Canvas
+import android.util.LruCache
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,11 +28,14 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -270,98 +273,106 @@ fun PortfolioPerformanceChart(
       .border(1.dp, TerminalBorder, RoundedCornerShape(12.dp))
       .padding(vertical = 12.dp)
   ) {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-      val width = size.width
-      val height = size.height
-      if (width <= 0f || height <= 0f) return@Canvas
+    Spacer(
+      modifier = Modifier
+        .fillMaxSize()
+        .drawWithCache {
+          val width = size.width
+          val height = size.height
+          if (width <= 0f || height <= 0f) {
+            return@drawWithCache onDrawBehind {}
+          }
 
-      // Subtle horizontal reference grid lines
-      val gridLines = 3
-      for (i in 1..gridLines) {
-        val y = height * i / (gridLines + 1)
-        drawLine(
-          color = TerminalDivider,
-          start = Offset(0f, y),
-          end = Offset(width, y),
-          strokeWidth = 1.dp.toPx()
-        )
-      }
+          val values = if (points.size >= 2) {
+            points.map { it.totalValueUsd }
+          } else {
+            val single = points.firstOrNull()?.totalValueUsd ?: 2150.0
+            listOf(single, single)
+          }
 
-      val values = if (points.size >= 2) {
-        points.map { it.totalValueUsd }
-      } else {
-        val single = points.firstOrNull()?.totalValueUsd ?: 2150.0
-        listOf(single, single)
-      }
+          val minVal = values.minOrNull() ?: 0.0
+          val maxVal = values.maxOrNull() ?: 0.0
+          val span = (maxVal - minVal).takeIf { it > 0.01 } ?: (maxVal * 0.04).coerceAtLeast(1.0)
+          val paddedMin = minVal - span * 0.15
+          val paddedSpan = (maxVal + span * 0.15) - paddedMin
 
-      val minVal = values.minOrNull() ?: 0.0
-      val maxVal = values.maxOrNull() ?: 0.0
-      val span = (maxVal - minVal).takeIf { it > 0.01 } ?: (maxVal * 0.04).coerceAtLeast(1.0)
-      val paddedMin = minVal - span * 0.15
-      val paddedSpan = (maxVal + span * 0.15) - paddedMin
+          val coords = values.mapIndexed { idx, v ->
+            val x = if (values.size == 1) width else (idx.toFloat() / (values.size - 1)) * width
+            val normalizedY = ((v - paddedMin) / paddedSpan).toFloat().coerceIn(0.05f, 0.95f)
+            val y = height - (normalizedY * height)
+            Offset(x, y)
+          }
 
-      val coords = values.mapIndexed { idx, v ->
-        val x = if (values.size == 1) width else (idx.toFloat() / (values.size - 1)) * width
-        val normalizedY = ((v - paddedMin) / paddedSpan).toFloat().coerceIn(0.05f, 0.95f)
-        val y = height - (normalizedY * height)
-        Offset(x, y)
-      }
+          val linePath = Path().apply {
+            moveTo(coords.first().x, coords.first().y)
+            for (i in 0 until coords.size - 1) {
+              val p0 = coords[i]
+              val p1 = coords[i + 1]
+              val ctrlX = (p0.x + p1.x) / 2f
+              cubicTo(ctrlX, p0.y, ctrlX, p1.y, p1.x, p1.y)
+            }
+          }
 
-      val linePath = Path().apply {
-        moveTo(coords.first().x, coords.first().y)
-        for (i in 0 until coords.size - 1) {
-          val p0 = coords[i]
-          val p1 = coords[i + 1]
-          val ctrlX = (p0.x + p1.x) / 2f
-          cubicTo(ctrlX, p0.y, ctrlX, p1.y, p1.x, p1.y)
+          val fillPath = Path().apply {
+            addPath(linePath)
+            lineTo(coords.last().x, height)
+            lineTo(coords.first().x, height)
+            close()
+          }
+
+          val fillBrush = Brush.verticalGradient(
+            colors = listOf(
+              lineColor.copy(alpha = 0.22f),
+              lineColor.copy(alpha = 0.0f)
+            ),
+            startY = 0f,
+            endY = height
+          )
+          val strokeStyle = Stroke(
+            width = 2.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+          )
+          val gridStrokePx = 1.dp.toPx()
+          val haloRadiusPx = 5.dp.toPx()
+          val dotRadiusPx = 2.5.dp.toPx()
+          val last = coords.last()
+          val haloColor = lineColor.copy(alpha = 0.28f)
+
+          onDrawBehind {
+            val gridLines = 3
+            for (i in 1..gridLines) {
+              val y = height * i / (gridLines + 1)
+              drawLine(
+                color = TerminalDivider,
+                start = Offset(0f, y),
+                end = Offset(width, y),
+                strokeWidth = gridStrokePx
+              )
+            }
+            drawPath(path = fillPath, brush = fillBrush)
+            drawPath(path = linePath, color = lineColor, style = strokeStyle)
+            drawCircle(color = haloColor, radius = haloRadiusPx, center = last)
+            drawCircle(color = lineColor, radius = dotRadiusPx, center = last)
+          }
         }
-      }
+    )
+  }
+}
 
-      val fillPath = Path().apply {
-        addPath(linePath)
-        lineTo(coords.last().x, height)
-        lineTo(coords.first().x, height)
-        close()
-      }
+private object TokenAvatarCache {
+  private val cache = LruCache<String, ImageBitmap>(64)
 
-      drawPath(
-        path = fillPath,
-        brush = Brush.verticalGradient(
-          colors = listOf(
-            lineColor.copy(alpha = 0.22f),
-            lineColor.copy(alpha = 0.0f)
-          ),
-          startY = 0f,
-          endY = height
-        )
-      )
+  fun get(url: String): ImageBitmap? = synchronized(cache) { cache.get(url) }
 
-      drawPath(
-        path = linePath,
-        color = lineColor,
-        style = Stroke(
-          width = 2.dp.toPx(),
-          cap = StrokeCap.Round,
-          join = StrokeJoin.Round
-        )
-      )
-
-      // Terminal endpoint dot
-      val last = coords.last()
-      drawCircle(
-        color = lineColor.copy(alpha = 0.28f),
-        radius = 5.dp.toPx(),
-        center = last
-      )
-      drawCircle(
-        color = lineColor,
-        radius = 2.5.dp.toPx(),
-        center = last
-      )
+  fun put(url: String, bitmap: ImageBitmap) {
+    synchronized(cache) {
+      cache.put(url, bitmap)
     }
   }
 }
 
+private const val MAX_AVATAR_DECODE_PX = 128
 
 @Composable
 fun TokenAvatar(
@@ -369,17 +380,40 @@ fun TokenAvatar(
   tokenName: String,
   modifier: Modifier = Modifier
 ) {
-  val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, imageUrl) {
-    value = if (imageUrl.isNullOrBlank()) null else withContext(Dispatchers.IO) {
+  val cachedBitmap = remember(imageUrl) {
+    if (imageUrl.isNullOrBlank()) null else TokenAvatarCache.get(imageUrl)
+  }
+  val bitmap by produceState<ImageBitmap?>(initialValue = cachedBitmap, imageUrl) {
+    if (cachedBitmap != null) {
+      value = cachedBitmap
+      return@produceState
+    }
+    if (imageUrl.isNullOrBlank()) {
+      value = null
+      return@produceState
+    }
+    val decoded = withContext(Dispatchers.IO) {
       runCatching {
-        URL(imageUrl).openConnection().apply {
+        val bytes = URL(imageUrl).openConnection().apply {
           connectTimeout = 5_000
           readTimeout = 5_000
-        }.getInputStream().use { stream ->
-          BitmapFactory.decodeStream(stream)?.asImageBitmap()
+        }.getInputStream().use { it.readBytes() }
+        if (bytes.isEmpty()) return@runCatching null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        var sampleSize = 1
+        while (maxDim / sampleSize > MAX_AVATAR_DECODE_PX) {
+          sampleSize *= 2
         }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
       }.getOrNull()
     }
+    if (decoded != null) {
+      TokenAvatarCache.put(imageUrl, decoded)
+    }
+    value = decoded
   }
   Box(
     modifier = modifier.clip(CircleShape).background(TerminalSurfaceElevated),

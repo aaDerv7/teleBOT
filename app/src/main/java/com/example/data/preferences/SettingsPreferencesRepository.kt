@@ -33,7 +33,6 @@ class SettingsPreferencesRepository(private val context: Context) {
     val SNIPER_AUTO_ENABLED = booleanPreferencesKey("sniper_auto_enabled")
 
     // Scout
-    val MIN_LIQUIDITY_USD = doublePreferencesKey("scout_min_liquidity_usd")
     val MAX_MARKET_CAP_USD = doublePreferencesKey("scout_max_market_cap_usd")
 
     // Analyst
@@ -51,7 +50,6 @@ class SettingsPreferencesRepository(private val context: Context) {
     val MAX_TRADE_SIZE_SOL = doublePreferencesKey("sniper_max_trade_size_sol")
     val RISK_PER_TRADE_PCT = doublePreferencesKey("sniper_risk_per_trade_pct")
     val KELLY_MODE = stringPreferencesKey("sniper_kelly_mode")
-    val LIQUIDITY_USAGE_CAP_PCT = doublePreferencesKey("sniper_liquidity_usage_cap_pct")
     val MAX_CONCURRENT_POSITIONS = intPreferencesKey("sniper_max_concurrent_positions")
     val AUTO_MAX_POSITIONS_ENABLED = booleanPreferencesKey("sniper_auto_max_positions_enabled")
     val MAX_PRICE_IMPACT_PCT = doublePreferencesKey("sniper_max_price_impact_pct")
@@ -78,17 +76,17 @@ class SettingsPreferencesRepository(private val context: Context) {
   val agentConfigFlow: Flow<AgentConfig> = context.dataStore.data.map { prefs ->
     val poolStr = prefs[Keys.TARGET_POOL] ?: TargetPool.PUMPSWAP.name
     val pool = runCatching { TargetPool.valueOf(poolStr) }.getOrDefault(TargetPool.PUMPSWAP)
+    val fullAuto = prefs[Keys.FULL_AUTO_MODE_ENABLED] ?: false
     AgentConfig(
-      scoutAutoEnabled = prefs[Keys.SCOUT_AUTO_ENABLED] ?: true,
-      analystAutoEnabled = prefs[Keys.ANALYST_AUTO_ENABLED] ?: true,
-      riskAutoEnabled = prefs[Keys.RISK_AUTO_ENABLED] ?: true,
-      bankAutoEnabled = prefs[Keys.BANK_AUTO_ENABLED] ?: true,
-      sniperAutoEnabled = prefs[Keys.SNIPER_AUTO_ENABLED] ?: true,
+      scoutAutoEnabled = fullAuto || (prefs[Keys.SCOUT_AUTO_ENABLED] ?: true),
+      analystAutoEnabled = fullAuto || (prefs[Keys.ANALYST_AUTO_ENABLED] ?: true),
+      riskAutoEnabled = fullAuto || (prefs[Keys.RISK_AUTO_ENABLED] ?: true),
+      bankAutoEnabled = fullAuto || (prefs[Keys.BANK_AUTO_ENABLED] ?: true),
+      sniperAutoEnabled = fullAuto || (prefs[Keys.SNIPER_AUTO_ENABLED] ?: true),
       isLiveMode = prefs[Keys.IS_LIVE_MODE] ?: false,
       engineEnabled = prefs[Keys.ENGINE_ENABLED] ?: false,
-      fullAutoModeEnabled = prefs[Keys.FULL_AUTO_MODE_ENABLED] ?: false,
+      fullAutoModeEnabled = fullAuto,
       solPriceUsd = prefs[Keys.SOL_PRICE_USD] ?: 144.78,
-      minLiquidityUsd = prefs[Keys.MIN_LIQUIDITY_USD] ?: 10_000.0,
       maxMarketCapUsd = prefs[Keys.MAX_MARKET_CAP_USD] ?: 100_000.0,
       maxTop10HoldersPct = prefs[Keys.MAX_TOP10_HOLDERS_PCT] ?: 25.0,
       maxDevHoldingPct = prefs[Keys.MAX_DEV_HOLDING_PCT] ?: 5.0,
@@ -97,14 +95,13 @@ class SettingsPreferencesRepository(private val context: Context) {
       requireMintDisabled = prefs[Keys.REQUIRE_MINT_DISABLED] ?: true,
       requireFreezeDisabled = prefs[Keys.REQUIRE_FREEZE_DISABLED] ?: true,
       tradeSizeSol = prefs[Keys.TRADE_SIZE_SOL] ?: 0.5,
-      autoSizingEnabled = prefs[Keys.AUTO_SIZING_ENABLED] ?: true,
+      autoSizingEnabled = fullAuto || (prefs[Keys.AUTO_SIZING_ENABLED] ?: true),
       walletReserveSol = prefs[Keys.WALLET_RESERVE_SOL] ?: 0.05,
       maxTradeSizeSol = prefs[Keys.MAX_TRADE_SIZE_SOL] ?: 100.0,
       riskPerTradePct = prefs[Keys.RISK_PER_TRADE_PCT] ?: 1.0,
       kellyMode = runCatching { KellyMode.valueOf(prefs[Keys.KELLY_MODE] ?: KellyMode.QUARTER.name) }.getOrDefault(KellyMode.QUARTER),
-      liquidityUsageCapPct = prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] ?: 1.0,
       maxConcurrentPositions = prefs[Keys.MAX_CONCURRENT_POSITIONS] ?: 3,
-      autoMaxPositionsEnabled = prefs[Keys.AUTO_MAX_POSITIONS_ENABLED] ?: true,
+      autoMaxPositionsEnabled = fullAuto || (prefs[Keys.AUTO_MAX_POSITIONS_ENABLED] ?: true),
       maxPriceImpactPct = prefs[Keys.MAX_PRICE_IMPACT_PCT] ?: 3.0,
       maxEntriesPerMint = prefs[Keys.MAX_ENTRIES_PER_MINT] ?: 3,
       maxExposurePerMintSol = prefs[Keys.MAX_EXPOSURE_PER_MINT_SOL] ?: 1.5,
@@ -115,10 +112,10 @@ class SettingsPreferencesRepository(private val context: Context) {
       stopLossPct = prefs[Keys.STOP_LOSS_PCT] ?: 30.0,
       trailingStopPct = prefs[Keys.TRAILING_STOP_PCT] ?: 15.0,
       maxDrawdownPct = prefs[Keys.MAX_DRAWDOWN_PCT] ?: 50.0,
-      emergencyExitEnabled = prefs[Keys.EMERGENCY_EXIT_ENABLED] ?: true,
-      autoHarvestEnabled = prefs[Keys.AUTO_HARVEST_ENABLED] ?: true,
+      emergencyExitEnabled = fullAuto || (prefs[Keys.EMERGENCY_EXIT_ENABLED] ?: true),
+      autoHarvestEnabled = fullAuto || (prefs[Keys.AUTO_HARVEST_ENABLED] ?: true),
       sellPercentagePerSignal = prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] ?: 100.0,
-      autoCompoundEnabled = prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true,
+      autoCompoundEnabled = fullAuto || (prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true),
       profitReinvestRatePct = prefs[Keys.PROFIT_REINVEST_RATE_PCT] ?: 50.0,
     )
   }
@@ -152,7 +149,6 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.RISK_AUTO_ENABLED] = config.riskAutoEnabled
       prefs[Keys.BANK_AUTO_ENABLED] = config.bankAutoEnabled
       prefs[Keys.SNIPER_AUTO_ENABLED] = config.sniperAutoEnabled
-      prefs[Keys.MIN_LIQUIDITY_USD] = config.minLiquidityUsd
       prefs[Keys.MAX_MARKET_CAP_USD] = config.maxMarketCapUsd
 
       prefs[Keys.MAX_TOP10_HOLDERS_PCT] = config.maxTop10HoldersPct
@@ -168,7 +164,6 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.MAX_TRADE_SIZE_SOL] = config.maxTradeSizeSol
       prefs[Keys.RISK_PER_TRADE_PCT] = config.riskPerTradePct
       prefs[Keys.KELLY_MODE] = config.kellyMode.name
-      prefs[Keys.LIQUIDITY_USAGE_CAP_PCT] = config.liquidityUsageCapPct
       prefs[Keys.MAX_CONCURRENT_POSITIONS] = config.maxConcurrentPositions
       prefs[Keys.AUTO_MAX_POSITIONS_ENABLED] = config.autoMaxPositionsEnabled
       prefs[Keys.MAX_PRICE_IMPACT_PCT] = config.maxPriceImpactPct.coerceIn(0.5, 20.0)

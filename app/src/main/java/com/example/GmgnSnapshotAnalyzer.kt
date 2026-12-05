@@ -81,7 +81,7 @@ interface SnapshotAnalyzer {
  *    Blocks heavy images, fonts, media, and analytics to prevent Chromium renderer OOM crashes (`code -1`).
  * 2. Injects fetch / XHR / WebSocket interceptors on page start & finish for `https://gmgn.ai/sol/token/{mint}`.
  * 3. Collects the 3 required modules in parallel (`tokenInfo & pool`, `security`, `kline1m`)
- *    and exits early as soon as all 5 modules are populated.
+ *    and exits early as soon as all 3 required modules are populated.
  * 4. Enforces a hard timeout of 10,000 ms (`withTimeoutOrNull(10_000L)`), preserving all partial data.
  * 5. Guarantees full WebView cleanup (`stopLoading`, `onPause`, `removeView`, `clearHistory`, `destroy`) in `finally`.
  */

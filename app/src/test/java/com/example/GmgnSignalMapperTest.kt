@@ -196,4 +196,71 @@ class GmgnSignalMapperTest {
     assertFalse(mapped.snapshotComplete)
     assertTrue(mapped.reasons.any { it.contains("incomplete", ignoreCase = true) })
   }
+
+  @Test
+  fun thinLiquidityWithPositiveMomentumStillPassesWithoutFixedDollarFloor() {
+    val base = completeCleanResult()
+    val thin = base.copy(
+      info = base.info.copy(liquidity = 3_300.0),
+      pool = base.pool.copy(liquidityDepthUsd = 3_300.0)
+    )
+    val outcome = SnapshotOutcome(
+      mint = thin.contractAddress,
+      result = thin,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 2_600L,
+      completedModules = 3,
+      totalModules = 3,
+      endpointStatuses = completeStatuses(thin.contractAddress)
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = thin.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig()
+    )
+
+    assertEquals(AnalystDecision.PASS, mapped.decision)
+    assertEquals("BUY", mapped.signalAction)
+    assertFalse(mapped.reasons.any { it.contains("Liquidity", ignoreCase = true) })
+  }
+
+  @Test
+  fun activeKlineDumpIsRejectedOnFirstEntry() {
+    val now = 1_700_000_000_000L
+    val base = completeCleanResult()
+    val dumping = base.copy(
+      info = base.info.copy(buysCount = 20, sellsCount = 85),
+      kline = MarketKline(
+        candles = listOf(
+          Candle(now, 0.000050, 0.000051, 0.000046, 0.000046, 4_000.0),
+          Candle(now + 60_000L, 0.000046, 0.000047, 0.000040, 0.000041, 6_000.0)
+        )
+      )
+    )
+    val outcome = SnapshotOutcome(
+      mint = dumping.contractAddress,
+      result = dumping,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 2_400L,
+      completedModules = 3,
+      totalModules = 3,
+      endpointStatuses = completeStatuses(dumping.contractAddress)
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = dumping.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig()
+    )
+
+    assertEquals(AnalystDecision.REJECTED, mapped.decision)
+    assertEquals("SKIP", mapped.signalAction)
+  }
 }

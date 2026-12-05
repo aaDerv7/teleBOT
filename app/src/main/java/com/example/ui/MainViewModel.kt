@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.mapLatest
@@ -254,10 +255,13 @@ class MainViewModel(
   }
 
   val closedSnapshotInfoState: StateFlow<Map<Long, TradeSnapshotInfo>> = closedPositionsFlow
+    .distinctUntilChangedBy { positions -> positions.map { it.id to it.closedAtMillis } }
     .mapLatest { positions ->
-      val result = linkedMapOf<Long, TradeSnapshotInfo>()
+      if (positions.isEmpty()) return@mapLatest emptyMap()
+      val snapshotsByPosition = repository.getLatestLifecycleSnapshotsForPositions(positions.map { it.id })
+      val result = LinkedHashMap<Long, TradeSnapshotInfo>(snapshotsByPosition.size)
       for (position in positions) {
-        val snapshot = repository.getLatestLifecycleSnapshotForPosition(position.id) ?: continue
+        val snapshot = snapshotsByPosition[position.id] ?: continue
         val parsedJson = runCatching { JSONObject(snapshot.snapshotJson) }.getOrNull()
         val marketTimestamp = parsedJson?.optLong("marketTimestampMillis")?.takeIf { it > 0L }
         val blockId = parsedJson?.optLong("blockId")?.takeIf { it > 0L }

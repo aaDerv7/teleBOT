@@ -254,7 +254,7 @@ fun SettingsScreen(
       item {
         AgentConfigSection(title = "TRADING MODE", accentColor = SniperTint) {
           TerminalSwitchRow(label = if (fullAutoMode) "FULL AUTO • All agents managed" else "MANUAL • Individual controls", checked = fullAutoMode, onCheckedChange = { fullAutoMode = it })
-          Text(if (fullAutoMode) "All five agents, auto sizing, balance-aware positions and auto-compound are enabled. Automation-managed parameters are locked; safety limits and wallet reserve remain editable." else "Manual mode restores individual agent switches and editable sizing/execution parameters. Risk protections and hard limits remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text(if (fullAutoMode) "All five agents, auto sizing, balance-aware positions, auto-harvest, emergency exit and auto-compound are enabled. Automation-managed parameters are locked; safety limits and wallet reserve remain editable." else "Manual mode restores individual agent switches and editable sizing/execution parameters. Risk protections and hard limits remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
       }
 
@@ -319,8 +319,9 @@ fun SettingsScreen(
         AgentConfigSection(title = "3. Sniper • Execution", accentColor = SniperTint) {
           TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = fullAutoMode || sniperAuto, onCheckedChange = { sniperAuto = it }, enabled = !fullAutoMode)
           Text("Sniper Auto is an execution preference; Analyst PASS routing remains active in both PAPER and LIVE modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = fullAutoMode || autoSizing, onCheckedChange = { autoSizing = it }, enabled = !fullAutoMode)
-          Text(if (autoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, price impact and spendable wallet balance. Auto Buy selects MICRO (<$20), SMALL ($20–100) or GROWTH ($100+) from wallet balance and adapts the priority-fee ceiling." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          val effectiveAutoSizing = fullAutoMode || autoSizing
+          TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = effectiveAutoSizing, onCheckedChange = { autoSizing = it }, enabled = !fullAutoMode)
+          Text(if (effectiveAutoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, price impact and spendable wallet balance. Auto Buy selects MICRO (<$20), SMALL ($20–100) or GROWTH ($100+) from wallet balance and adapts the priority-fee ceiling." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("KELLY MODE • Fraction of calculated Full Kelly", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             KellyMode.values().forEach { mode ->
@@ -357,8 +358,9 @@ fun SettingsScreen(
             onValueChange = { riskPerTradePct = it },
             modifier = Modifier.fillMaxWidth()
           )
-          TerminalSwitchRow(label = "AUTO MAX POSITIONS • Balance-aware", checked = fullAutoMode || autoMaxPositions, onCheckedChange = { autoMaxPositions = it }, enabled = !fullAutoMode)
-          Text(if (autoMaxPositions) "Active position capacity is recalculated from available balance, wallet reserve and estimated round-trip fees. Max Positions below is the hard ceiling." else "Uses the fixed global position limit below.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          val effectiveAutoMaxPositions = fullAutoMode || autoMaxPositions
+          TerminalSwitchRow(label = "AUTO MAX POSITIONS • Balance-aware", checked = effectiveAutoMaxPositions, onCheckedChange = { autoMaxPositions = it }, enabled = !fullAutoMode)
+          Text(if (effectiveAutoMaxPositions) "Active position capacity is recalculated from available balance, wallet reserve and estimated round-trip fees. Max Positions below is the hard ceiling." else "Uses the fixed global position limit below.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Max Positions Ceiling",
@@ -450,7 +452,7 @@ fun SettingsScreen(
           }
           TerminalNumberField(label = "Maximum Drawdown Hard Ceiling (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, enabled = true, modifier = Modifier.fillMaxWidth())
           Text("QUANT dynamically selects a tighter or wider peak drawdown trigger using momentum, volatility, liquidity deterioration and confirmed harvested %. This setting is the absolute ceiling; it is never exceeded. Set 50% to allow a runner more room.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalSwitchRow(label = "Emergency Exit", checked = emergencyExit, onCheckedChange = { emergencyExit = it }, enabled = !fullAutoMode && !riskAuto)
+          TerminalSwitchRow(label = "Emergency Exit", checked = fullAutoMode || emergencyExit, onCheckedChange = { emergencyExit = it }, enabled = !fullAutoMode && !riskAuto)
         }
       }
 
@@ -459,8 +461,9 @@ fun SettingsScreen(
         AgentConfigSection(title = "5. Bank • Treasury & Compounding", accentColor = BankTint) {
           TerminalSwitchRow(label = "Auto Mode • Exit & Treasury", checked = fullAutoMode || bankAuto, onCheckedChange = { bankAuto = it }, enabled = !fullAutoMode)
           Text("Bank Auto controls treasury automation; every completed exit is still recorded and handed to Bank regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = autoHarvest, onCheckedChange = { autoHarvest = it })
-          Text(if (autoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          val effectiveAutoHarvest = fullAutoMode || autoHarvest
+          TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = effectiveAutoHarvest, onCheckedChange = { autoHarvest = it }, enabled = !fullAutoMode)
+          Text(if (effectiveAutoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !autoHarvest, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -523,8 +526,8 @@ fun SettingsScreen(
                 stopLossPct = stopLossPct.toDoubleOrNull()?.coerceIn(1.0, 99.0) ?: config.stopLossPct,
                 trailingStopPct = trailingStopPct.toDoubleOrNull()?.coerceIn(1.0, 95.0) ?: config.trailingStopPct,
                 maxDrawdownPct = maxDrawdownPct.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxDrawdownPct,
-                emergencyExitEnabled = emergencyExit,
-                autoHarvestEnabled = autoHarvest,
+                emergencyExitEnabled = fullAutoMode || emergencyExit,
+                autoHarvestEnabled = fullAutoMode || autoHarvest,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
                 autoCompoundEnabled = fullAutoMode || autoCompound,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct
@@ -707,27 +710,6 @@ private fun TerminalNumberField(
     colors = terminalTextFieldColors(),
     shape = RoundedCornerShape(10.dp),
     modifier = modifier
-  )
-}
-
-@Composable
-private fun TerminalTextField(
-  label: String,
-  value: String,
-  onValueChange: (String) -> Unit,
-  placeholder: String,
-  modifier: Modifier = Modifier
-) {
-  OutlinedTextField(
-    value = value,
-    onValueChange = onValueChange,
-    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-    placeholder = { Text(placeholder, style = MaterialTheme.typography.bodySmall, color = TextMuted) },
-    singleLine = true,
-    textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
-    colors = terminalTextFieldColors(),
-    shape = RoundedCornerShape(10.dp),
-    modifier = modifier.fillMaxWidth()
   )
 }
 

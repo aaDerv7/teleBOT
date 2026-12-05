@@ -468,7 +468,6 @@ class AgentOrchestrator(
     var lastProgress = -1
     val capturedSecurityJson = AtomicReference("")
     val capturedInfoJson = AtomicReference("")
-    val capturedHolderJson = AtomicReference("")
     val initial = TokenAnalysisResult(
       contractAddress = candidate.contractAddress,
       migrationSignature = candidate.migrationSignature.orEmpty()
@@ -498,7 +497,6 @@ class AgentOrchestrator(
           val endpointUrl = endpoint.url.lowercase()
           when {
             endpointUrl.contains("security") -> capturedSecurityJson.set(endpoint.payloadJson)
-            endpointUrl.contains("top_holders") || endpointUrl.contains("holders") -> capturedHolderJson.set(endpoint.payloadJson)
             endpointUrl.contains("/tokens/sol/") -> capturedInfoJson.set(endpoint.payloadJson)
           }
         }
@@ -514,9 +512,9 @@ class AgentOrchestrator(
     val klineCandles = outcome.result.kline.candles.takeLast(15)
     val snapshotLiquidity = maxOf(outcome.result.info.liquidity, outcome.result.pool.liquidityDepthUsd)
     val supply = outcome.result.info.totalSupply.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-    for (candle in klineCandles) {
+    val klineTicks = klineCandles.mapNotNull { candle ->
       if (candle.close > 0.0) {
-        repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+        com.example.data.local.MarketTickEntity(
           mint = candidate.contractAddress,
           timestampMillis = candle.timestamp,
           priceUsd = candle.close,
@@ -526,9 +524,10 @@ class AgentOrchestrator(
           sellVolumeUsd = if (candle.close < candle.open) candle.volume else 0.0,
           buyCount = if (candle.close >= candle.open) 1 else 0,
           sellCount = if (candle.close < candle.open) 1 else 0
-        ))
-      }
+        )
+      } else null
     }
+    repository.recordMarketTicks(klineTicks)
 
     val persistedTicks = repository.getMarketTicks(candidate.contractAddress).map {
       MarketTick(
@@ -747,12 +746,6 @@ class AgentOrchestrator(
     }
   }
 
-  private fun formatSignedUsdQuick(amount: Double?): String {
-    if (amount == null || !amount.isFinite()) return "N/A"
-    val sign = if (amount >= 0.0) "+" else "-"
-    return "$sign$${formatCompact(kotlin.math.abs(amount))}"
-  }
-
   private suspend fun recordInitialEntryQuant(
     audit: AnalystAuditRecord,
     mode: String
@@ -900,6 +893,12 @@ class AgentOrchestrator(
           "SEQUENTIAL ENTRY WAIT • ${report.symbol} • previous entry must close in net profit", report.mint)
         return
       }
+    }
+
+    if (!initialReport.isReentryQuant) {
+      val (verifiedReport, proceed) = verifyFirstEntryWithJupiter(report, config)
+      if (!proceed) return
+      report = verifiedReport
     }
 
     val currentMintExposure = active
@@ -1165,7 +1164,7 @@ class AgentOrchestrator(
       val openResult = repository.openPosition(
         report.mint, report.symbol, pool, entryMc, recordedCostSol, false,
         config.solPriceUsd, report.tokenName, report.imageUrl, config.maxEntriesPerMint,
-        config.maxExposurePerMintSol, allocation.entrySizeSol,
+        exposureLimit, allocation.entrySizeSol,
         predictionId = report.predictionId,
         totalSupply = entrySupply
       )
@@ -1225,6 +1224,96 @@ class AgentOrchestrator(
         }
       }
     }
+  }
+
+  private suspend fun verifyFirstEntryWithJupiter(
+    report: AnalystAuditRecord,
+    config: AgentConfig
+  ): Pair<AnalystAuditRecord, Boolean> {
+    val batch = withTimeoutOrNull(2_000L) {
+      jupiterRisk.fetchMarketsBatch(listOf(report.mint, WSOL_MINT))
+    } ?: return report to true
+    if (batch.missingApiKey || batch.rateLimited || batch.errorMessage != null) {
+      return report to true
+    }
+
+    val solPrice = batch.snapshots[WSOL_MINT.lowercase()]?.priceUsd
+    if (solPrice != null && solPrice.isFinite() && solPrice in 5.0..5_000.0) {
+      lastSolPriceSyncAtMs = System.currentTimeMillis()
+      if (kotlin.math.abs(solPrice - config.solPriceUsd) >= 0.05) {
+        preferences.updateSolPriceUsd(solPrice)
+      }
+    }
+
+    val snap = batch.snapshots[report.mint.lowercase()] ?: return report to true
+    val liveLiquidity = snap.liquidityUsd ?: report.liquidityUsd
+    val gmgnLiquidity = report.liquidityUsd?.takeIf { it.isFinite() && it > 0.0 }
+    if (gmgnLiquidity != null && snap.liquidityUsd != null && snap.liquidityUsd.isFinite()) {
+      val lpDropPct = ((gmgnLiquidity - snap.liquidityUsd) / gmgnLiquidity) * 100.0
+      if (lpDropPct >= 35.0) {
+        repository.addLog(
+          AgentType.SNIPER,
+          LogLevel.WARN,
+          "FIRST ENTRY BLOCKED • ${report.symbol} • LP dropped ${formatPct(lpDropPct)}% since GMGN ($${formatCompact(gmgnLiquidity)} → $${formatCompact(snap.liquidityUsd)})",
+          report.mint
+        )
+        return report to false
+      }
+    }
+
+    val gmgnMc = report.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }
+    val supply = resolveTotalSupply(
+      mint = report.mint,
+      explicitSupply = report.totalSupply,
+      knownMarketCapUsd = gmgnMc,
+      knownPriceUsd = null
+    )
+    val liveMc = if (supply != null && supply > 0.0) {
+      (snap.priceUsd * supply).takeIf { it.isFinite() && it > 0.0 }
+    } else null
+
+    if (liveMc != null && gmgnMc != null) {
+      val driftPct = ((liveMc - gmgnMc) / gmgnMc) * 100.0
+      if (driftPct <= -10.0) {
+        repository.addLog(
+          AgentType.SNIPER,
+          LogLevel.WARN,
+          "FIRST ENTRY BLOCKED • ${report.symbol} • dumped ${formatSignedPct(driftPct)} since GMGN snapshot (${formatCompact(gmgnMc)} → ${formatCompact(liveMc)})",
+          report.mint
+        )
+        return report to false
+      }
+      if (liveMc > config.maxMarketCapUsd) {
+        repository.addLog(
+          AgentType.SNIPER,
+          LogLevel.WARN,
+          "FIRST ENTRY BLOCKED • ${report.symbol} • live Jupiter MC $${formatCompact(liveMc)} > max $${formatCompact(config.maxMarketCapUsd)}",
+          report.mint
+        )
+        return report to false
+      }
+    }
+
+    val resolvedMc = liveMc ?: gmgnMc
+    if (resolvedMc != null && resolvedMc > 0.0) {
+      riskMintPool.acceptQuote(snap, resolvedMc)
+      repository.recordMarketTick(
+        com.example.data.local.MarketTickEntity(
+          mint = report.mint,
+          timestampMillis = snap.fetchedAtMillis,
+          priceUsd = snap.priceUsd,
+          marketCapUsd = resolvedMc,
+          liquidityUsd = liveLiquidity ?: 0.0,
+          source = if (snap.liquidityUsd != null) "JUPITER_V3" else "JUPITER_V3_NO_LIQ"
+        )
+      )
+    }
+
+    return report.copy(
+      marketCapUsd = resolvedMc ?: report.marketCapUsd,
+      liquidityUsd = liveLiquidity,
+      checkedAtMillis = snap.fetchedAtMillis
+    ) to true
   }
 
   private fun capitalProfileName(walletBalanceSol: Double, config: AgentConfig): String {
@@ -2129,9 +2218,10 @@ class AgentOrchestrator(
       } ?: continue
       val hasDirectLiquidity = cached.liquidityUsd != null && cached.liquidityUsd > 0.0
       val resolvedLiquidity = cached.liquidityUsd
-        ?: repository.getMarketTicks(mint, 10)
-          .lastOrNull { it.source == "JUPITER_V3" && it.liquidityUsd > 0.0 }?.liquidityUsd
-        ?: repository.getMarketTicks(mint, 1).lastOrNull()?.liquidityUsd
+        ?: repository.getMarketTicks(mint, 10).let { ticks ->
+          ticks.lastOrNull { it.source == "JUPITER_V3" && it.liquidityUsd > 0.0 }?.liquidityUsd
+            ?: ticks.lastOrNull()?.liquidityUsd
+        }
         ?: 0.0
       watch.deferred.complete(JupiterRiskMarketData(
         symbol = watch.symbol,
@@ -2148,6 +2238,7 @@ class AgentOrchestrator(
 
     val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(walletBalance, baseConfig)
+    val activeByMint = activePositions.groupBy { it.contractAddress.lowercase() }
 
     for (position in activePositions) {
       val mintKey = position.contractAddress.lowercase()
@@ -2160,9 +2251,10 @@ class AgentOrchestrator(
       )
       val hasJupiterLiquidity = cachedQuote.liquidityUsd != null && cachedQuote.liquidityUsd > 0.0
       val persistedLiquidity = cachedQuote.liquidityUsd
-        ?: repository.getMarketTicks(position.contractAddress, 10)
-          .lastOrNull { it.source == "JUPITER_V3" && it.liquidityUsd > 0.0 }?.liquidityUsd
-        ?: repository.getMarketTicks(position.contractAddress, 1).lastOrNull()?.liquidityUsd
+        ?: repository.getMarketTicks(position.contractAddress, 10).let { ticks ->
+          ticks.lastOrNull { it.source == "JUPITER_V3" && it.liquidityUsd > 0.0 }?.liquidityUsd
+            ?: ticks.lastOrNull()?.liquidityUsd
+        }
         ?: 0.0
 
       repository.recordMarketTick(com.example.data.local.MarketTickEntity(
@@ -2183,7 +2275,8 @@ class AgentOrchestrator(
         reportedLiquidityForCollapseUsd = reportedLiquidityForCollapse,
         jupiterLiquidityHistory = jupiterLiquidityHistory,
         displayLiquidityUsd = persistedLiquidity,
-        config = config
+        config = config,
+        sameMintActivePositions = activeByMint[mintKey].orEmpty()
       )
     }
   }
@@ -2194,7 +2287,8 @@ class AgentOrchestrator(
     reportedLiquidityForCollapseUsd: Double,
     jupiterLiquidityHistory: List<Double>,
     displayLiquidityUsd: Double,
-    config: AgentConfig
+    config: AgentConfig,
+    sameMintActivePositions: List<PositionEntity> = emptyList()
   ) {
     val updated = repository.updatePositionMarketCap(
       positionId = position.id,
@@ -2202,8 +2296,12 @@ class AgentOrchestrator(
       solPriceUsd = config.solPriceUsd
     ) ?: return
 
-    val mintPositions = repository.getActivePositionsOnce(isPaper = updated.isPaper)
-      .filter { it.contractAddress.equals(updated.contractAddress, ignoreCase = true) }
+    val mintPositions = if (sameMintActivePositions.isNotEmpty()) {
+      sameMintActivePositions.map { if (it.id == updated.id) updated else it }
+    } else {
+      repository.getActivePositionsOnce(isPaper = updated.isPaper)
+        .filter { it.contractAddress.equals(updated.contractAddress, ignoreCase = true) }
+    }
     val aggregateInvestedSol = mintPositions.sumOf { it.principalSol }
     val aggregateValueSol = mintPositions.sumOf { it.currentValueSol }
     val aggregatePnlSol = mintPositions.sumOf { it.pnlSol }

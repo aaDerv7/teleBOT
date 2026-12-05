@@ -128,7 +128,7 @@ object ProfitCaptureAnalytics {
     val peakPotential = originalInvestedSol * peakUpsidePct
     if (peakPotential <= 0.0) return ProfitCaptureMetrics(0.0, 0.0, 0.0)
     return ProfitCaptureMetrics(
-      efficiencyPct = cumulativeRealizedPnlSol / peakPotential * 100.0,
+      efficiencyPct = (cumulativeRealizedPnlSol / peakPotential * 100.0).coerceIn(0.0, 100.0),
       missedUpsideSol = (peakPotential - cumulativeRealizedPnlSol).coerceAtLeast(0.0),
       peakPotentialPnlSol = peakPotential
     )

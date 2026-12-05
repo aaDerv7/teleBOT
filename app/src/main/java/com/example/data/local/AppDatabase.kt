@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     TradePredictionEntity::class,
     TradeLifecycleSnapshotEntity::class,
   ],
-  version = 16,
+  version = 17,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -219,6 +219,17 @@ abstract class AppDatabase : RoomDatabase() {
         db.execSQL("ALTER TABLE market_ticks ADD COLUMN source TEXT NOT NULL DEFAULT 'GMGN'")
       }
     }
+    private val MIGRATION_16_17 = object : Migration(16, 17) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_positions_isPaper_status_openedAtMillis ON positions(isPaper, status, openedAtMillis)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_positions_contractAddress_isPaper_status ON positions(contractAddress, isPaper, status)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_portfolio_snapshots_isPaper_timestampMillis ON portfolio_snapshots(isPaper, timestampMillis)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_trade_executions_contractAddress ON trade_executions(contractAddress)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_trade_executions_positionId_timestampMillis ON trade_executions(positionId, timestampMillis)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_prediction_records_createdAtMillis ON prediction_records(createdAtMillis)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_trade_lifecycle_snapshots_positionId_timestampMillis ON trade_lifecycle_snapshots(positionId, timestampMillis)")
+      }
+    }
     @Volatile private var INSTANCE: AppDatabase? = null
 
     fun getInstance(context: Context): AppDatabase {
@@ -227,7 +238,7 @@ abstract class AppDatabase : RoomDatabase() {
           context.applicationContext,
           AppDatabase::class.java,
           "solbot_terminal.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16).build().also { INSTANCE = it }
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17).build().also { INSTANCE = it }
       }
     }
   }

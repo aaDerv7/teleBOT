@@ -27,6 +27,10 @@ class TradingRepository(private val database: AppDatabase) {
   private val predictionDao = database.tradePredictionDao()
   private val lifecycleSnapshotDao = database.tradeLifecycleSnapshotDao()
 
+  @Volatile private var lastMarketTickPruneAtMs: Long = 0L
+  @Volatile private var lastSnapshotPruneAtMs: Long = 0L
+  private val lastSnapshotAtByMode = java.util.concurrent.ConcurrentHashMap<Boolean, Long>()
+
   fun observeActivePositions(isPaper: Boolean): Flow<List<PositionEntity>> =
     positionDao.observeActivePositions(isPaper)
 
@@ -111,8 +115,24 @@ class TradingRepository(private val database: AppDatabase) {
   suspend fun getLatestLifecycleSnapshot(mint: String, mode: String, eventType: String): TradeLifecycleSnapshotEntity? =
     lifecycleSnapshotDao.latest(mint, mode, eventType)
 
-  suspend fun getLatestLifecycleSnapshotForPosition(positionId: Long): TradeLifecycleSnapshotEntity? =
-    lifecycleSnapshotDao.latestForPosition(positionId)
+  suspend fun getLatestLifecycleSnapshotsForPositions(
+    positionIds: List<Long>
+  ): Map<Long, TradeLifecycleSnapshotEntity> {
+    if (positionIds.isEmpty()) return emptyMap()
+    val rows = if (positionIds.size <= 250) {
+      lifecycleSnapshotDao.latestForPositions(positionIds)
+    } else {
+      positionIds.chunked(250).flatMap { lifecycleSnapshotDao.latestForPositions(it) }
+    }
+    val result = LinkedHashMap<Long, TradeLifecycleSnapshotEntity>(positionIds.size)
+    for (row in rows) {
+      val posId = row.positionId ?: continue
+      if (!result.containsKey(posId)) {
+        result[posId] = row
+      }
+    }
+    return result
+  }
 
   suspend fun getLifecycleHistory(mint: String, mode: String, limit: Int = 100): List<TradeLifecycleSnapshotEntity> =
     lifecycleSnapshotDao.history(mint, mode, limit.coerceIn(1, 1000)).asReversed()
@@ -120,7 +140,21 @@ class TradingRepository(private val database: AppDatabase) {
   suspend fun recordMarketTick(tick: MarketTickEntity) {
     if (tick.marketCapUsd <= 0.0 || tick.liquidityUsd < 0.0) return
     marketTickDao.insert(tick)
-    marketTickDao.pruneBefore(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L)
+    pruneMarketTicksIfNeeded()
+  }
+
+  suspend fun recordMarketTicks(ticks: List<MarketTickEntity>) {
+    val valid = ticks.filter { it.marketCapUsd > 0.0 && it.liquidityUsd >= 0.0 }
+    if (valid.isEmpty()) return
+    marketTickDao.insertAll(valid)
+    pruneMarketTicksIfNeeded()
+  }
+
+  private suspend fun pruneMarketTicksIfNeeded() {
+    val now = System.currentTimeMillis()
+    if (now - lastMarketTickPruneAtMs < PRUNE_INTERVAL_MS) return
+    lastMarketTickPruneAtMs = now
+    marketTickDao.pruneBefore(now - 7L * 24L * 60L * 60L * 1000L)
   }
 
   suspend fun getMarketTicks(mint: String, limit: Int = 120): List<MarketTickEntity> =
@@ -137,9 +171,6 @@ class TradingRepository(private val database: AppDatabase) {
 
   suspend fun getLatestEntryForMint(ca: String, isPaper: Boolean): PositionEntity? =
     positionDao.getLatestByContract(ca, isPaper)
-
-  suspend fun hasStopLossForMint(ca: String, isPaper: Boolean): Boolean =
-    positionDao.countStopLossByContract(ca, isPaper) > 0
 
   /** Durable mint-level re-entry lock derived from the full position history. */
   suspend fun hasTerminalExitForMint(ca: String, isPaper: Boolean): Boolean =
@@ -316,7 +347,11 @@ class TradingRepository(private val database: AppDatabase) {
       next
     }
     if (updated != null) {
-      recordPortfolioSnapshot(isPaper = updated.isPaper, solPriceUsd = solPriceUsd)
+      recordPortfolioSnapshot(
+        isPaper = updated.isPaper,
+        solPriceUsd = solPriceUsd,
+        minIntervalMillis = PORTFOLIO_SNAPSHOT_MIN_INTERVAL_MS
+      )
     }
     return updated
   }
@@ -481,7 +516,18 @@ class TradingRepository(private val database: AppDatabase) {
     return closed
   }
 
-  suspend fun recordPortfolioSnapshot(isPaper: Boolean, solPriceUsd: Double) {
+  suspend fun recordPortfolioSnapshot(
+    isPaper: Boolean,
+    solPriceUsd: Double,
+    minIntervalMillis: Long = 0L
+  ) {
+    val now = System.currentTimeMillis()
+    if (minIntervalMillis > 0L) {
+      val lastAt = lastSnapshotAtByMode[isPaper] ?: 0L
+      if (now - lastAt < minIntervalMillis) return
+    }
+    lastSnapshotAtByMode[isPaper] = now
+
     val wallet = walletDao.getWalletOnce(walletId(isPaper)) ?: defaultWallet(isPaper)
     val openPositions = positionDao.getActivePositionsOnce(isPaper)
     val positionsValueSol = openPositions.sumOf { it.currentValueSol }
@@ -494,7 +540,7 @@ class TradingRepository(private val database: AppDatabase) {
 
     snapshotDao.insert(
       PortfolioSnapshotEntity(
-        timestampMillis = System.currentTimeMillis(),
+        timestampMillis = now,
         totalValueUsd = totalUsd,
         totalValueSol = totalSol,
         pnlUsd = pnlUsd,
@@ -502,12 +548,13 @@ class TradingRepository(private val database: AppDatabase) {
         isPaper = isPaper
       )
     )
+    if (now - lastSnapshotPruneAtMs >= PRUNE_INTERVAL_MS) {
+      lastSnapshotPruneAtMs = now
+      snapshotDao.pruneOldForMode(isPaper = isPaper, keepLimit = 720)
+    }
   }
 
   fun observeExecutions(): Flow<List<TradeExecutionEntity>> = executionDao.observeAll()
-
-  fun observeExecutionsForPosition(positionId: Long): Flow<List<TradeExecutionEntity>> =
-    executionDao.observeByPosition(positionId)
 
   suspend fun recordExecution(execution: TradeExecutionEntity): Long = executionDao.insert(execution)
 
@@ -567,5 +614,10 @@ class TradingRepository(private val database: AppDatabase) {
       initialSolBalance = initialSol,
       realizedPnlSol = 0.0
     )
+  }
+
+  companion object {
+    private const val PRUNE_INTERVAL_MS = 5L * 60L * 1000L
+    private const val PORTFOLIO_SNAPSHOT_MIN_INTERVAL_MS = 10_000L
   }
 }

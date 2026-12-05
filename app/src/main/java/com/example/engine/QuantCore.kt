@@ -65,7 +65,6 @@ object MarketIntelligenceEngine {
     }.sortedBy { it.timestampMillis }
       .groupBy { it.timestampMillis }
       .values.map { it.last() }
-      .sortedBy { it.timestampMillis }
 
     if (valid.isEmpty()) return emptyFeatures(windowMillis)
 
@@ -282,30 +281,49 @@ object ProbabilityEngine {
   }
 
   private fun fitModel(rows: List<LabeledRow>): Array<DoubleArray>? {
-    if (rows.size < MIN_TRAINING_SAMPLES) return null
+    val rowCount = rows.size
+    if (rowCount < MIN_TRAINING_SAMPLES) return null
     val classCounts = IntArray(CLASS_COUNT)
-    rows.forEach { classCounts[it.label]++ }
+    val featureMatrix = Array(rowCount) { index ->
+      val item = rows[index]
+      classCounts[item.label]++
+      featureVector(
+        item.row.momentumPct,
+        item.row.volatilityPct,
+        item.row.liquidityChangePct,
+        parseRegime(item.row.marketRegime)
+      )
+    }
     if (classCounts.any { it < MIN_CLASS_SAMPLES }) return null
 
     val weights = Array(CLASS_COUNT) { DoubleArray(FEATURE_COUNT) }
+    val gradients = Array(CLASS_COUNT) { DoubleArray(FEATURE_COUNT) }
+    val logitsScratch = DoubleArray(CLASS_COUNT)
+    val probScratch = DoubleArray(CLASS_COUNT)
+    val invRowCount = 1.0 / rowCount
+
     repeat(TRAINING_STEPS) {
-      val gradients = Array(CLASS_COUNT) { DoubleArray(FEATURE_COUNT) }
-      rows.forEach { item ->
-        val x = featureVector(item.row.momentumPct, item.row.volatilityPct,
-          item.row.liquidityChangePct, parseRegime(item.row.marketRegime))
-        val probabilities = softmax(weights, x)
+      for (clazz in 0 until CLASS_COUNT) {
+        gradients[clazz].fill(0.0)
+      }
+      for (rowIdx in 0 until rowCount) {
+        val x = featureMatrix[rowIdx]
+        val label = rows[rowIdx].label
+        softmaxInto(weights, x, logitsScratch, probScratch)
         for (clazz in 0 until CLASS_COUNT) {
-          val error = probabilities[clazz] - if (item.label == clazz) 1.0 else 0.0
+          val error = probScratch[clazz] - if (label == clazz) 1.0 else 0.0
+          val gradRow = gradients[clazz]
           for (feature in 0 until FEATURE_COUNT) {
-            gradients[clazz][feature] += error * x[feature]
+            gradRow[feature] += error * x[feature]
           }
         }
       }
       for (clazz in 0 until CLASS_COUNT) {
+        val weightRow = weights[clazz]
+        val gradRow = gradients[clazz]
         for (feature in 0 until FEATURE_COUNT) {
-          val penalty = if (feature == 0) 0.0 else L2 * weights[clazz][feature]
-          weights[clazz][feature] -= LEARNING_RATE *
-            (gradients[clazz][feature] / rows.size + penalty)
+          val penalty = if (feature == 0) 0.0 else L2 * weightRow[feature]
+          weightRow[feature] -= LEARNING_RATE * (gradRow[feature] * invRowCount + penalty)
         }
       }
     }
@@ -365,14 +383,42 @@ object ProbabilityEngine {
   private fun parseRegime(value: String): MarketRegime =
     runCatching { MarketRegime.valueOf(value) }.getOrDefault(MarketRegime.INSUFFICIENT_DATA)
 
-  private fun softmax(weights: Array<DoubleArray>, x: DoubleArray): DoubleArray {
-    val logits = DoubleArray(CLASS_COUNT) { clazz ->
-      weights[clazz].indices.sumOf { weights[clazz][it] * x[it] }.coerceIn(-30.0, 30.0)
+  private fun softmaxInto(
+    weights: Array<DoubleArray>,
+    x: DoubleArray,
+    logits: DoubleArray,
+    outProbs: DoubleArray
+  ) {
+    var maxLogit = Double.NEGATIVE_INFINITY
+    for (clazz in 0 until CLASS_COUNT) {
+      val weightRow = weights[clazz]
+      var dot = 0.0
+      for (feature in 0 until FEATURE_COUNT) {
+        dot += weightRow[feature] * x[feature]
+      }
+      val clamped = dot.coerceIn(-30.0, 30.0)
+      logits[clazz] = clamped
+      if (clamped > maxLogit) maxLogit = clamped
     }
-    val maxLogit = logits.maxOrNull() ?: 0.0
-    val exps = DoubleArray(CLASS_COUNT) { exp((logits[it] - maxLogit).coerceIn(-60.0, 0.0)) }
-    val total = exps.sum().takeIf { it.isFinite() && it > 0.0 } ?: return doubleArrayOf(1.0 / 3, 1.0 / 3, 1.0 / 3)
-    return DoubleArray(CLASS_COUNT) { exps[it] / total }
+    var total = 0.0
+    for (clazz in 0 until CLASS_COUNT) {
+      val e = exp((logits[clazz] - maxLogit).coerceIn(-60.0, 0.0))
+      outProbs[clazz] = e
+      total += e
+    }
+    if (!total.isFinite() || total <= 0.0) {
+      for (clazz in 0 until CLASS_COUNT) outProbs[clazz] = 1.0 / CLASS_COUNT
+    } else {
+      val invTotal = 1.0 / total
+      for (clazz in 0 until CLASS_COUNT) outProbs[clazz] *= invTotal
+    }
+  }
+
+  private fun softmax(weights: Array<DoubleArray>, x: DoubleArray): DoubleArray {
+    val logits = DoubleArray(CLASS_COUNT)
+    val probs = DoubleArray(CLASS_COUNT)
+    softmaxInto(weights, x, logits, probs)
+    return probs
   }
 
   private fun blend(a: DoubleArray, b: DoubleArray, weight: Double): DoubleArray =

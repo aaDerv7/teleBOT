@@ -5,7 +5,13 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Index
 
-@Entity(tableName = "positions")
+@Entity(
+  tableName = "positions",
+  indices = [
+    Index(value = ["isPaper", "status", "openedAtMillis"]),
+    Index(value = ["contractAddress", "isPaper", "status"])
+  ]
+)
 data class PositionEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
   val contractAddress: String,
@@ -44,7 +50,10 @@ data class PositionEntity(
   val totalSupply: Double? = null
 )
 
-@Entity(tableName = "portfolio_snapshots")
+@Entity(
+  tableName = "portfolio_snapshots",
+  indices = [Index(value = ["isPaper", "timestampMillis"])]
+)
 data class PortfolioSnapshotEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
   val timestampMillis: Long,
@@ -74,7 +83,14 @@ data class WalletBalanceEntity(
   val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "trade_executions", indices = [Index(value = ["transactionSignature"], unique = true)])
+@Entity(
+  tableName = "trade_executions",
+  indices = [
+    Index(value = ["transactionSignature"], unique = true),
+    Index(value = ["contractAddress"]),
+    Index(value = ["positionId", "timestampMillis"])
+  ]
+)
 data class TradeExecutionEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
   val positionId: Long? = null,
@@ -119,7 +135,10 @@ data class MarketTickEntity(
 )
 
 
-@Entity(tableName = "prediction_records")
+@Entity(
+  tableName = "prediction_records",
+  indices = [Index(value = ["createdAtMillis"])]
+)
 data class TradePredictionEntity(
   @PrimaryKey val predictionId: String,
   val mint: String,
@@ -142,7 +161,10 @@ data class TradePredictionEntity(
 
 @Entity(
   tableName = "trade_lifecycle_snapshots",
-  indices = [Index(value = ["mint", "mode", "eventType", "timestampMillis"])]
+  indices = [
+    Index(value = ["mint", "mode", "eventType", "timestampMillis"]),
+    Index(value = ["positionId", "timestampMillis"])
+  ]
 )
 data class TradeLifecycleSnapshotEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,

@@ -44,7 +44,6 @@ object BacktestEngine {
       }.sortedBy { it.timestampMillis }
         .groupBy { it.timestampMillis }
         .values.map { it.last() }
-        .sortedBy { it.timestampMillis }
 
       if (ticks.size < 4) return@forEach
 

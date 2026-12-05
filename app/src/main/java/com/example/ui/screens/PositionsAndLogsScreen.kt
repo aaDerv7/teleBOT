@@ -95,6 +95,7 @@ fun PositionsAndLogsScreen(
   var selectedTab by rememberSaveable { mutableIntStateOf(0) }
   val clipboardManager = LocalClipboardManager.current
   val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+  val executionsByPosition = remember(executions) { executions.groupBy { it.positionId } }
 
   Box(
     modifier = modifier
@@ -179,7 +180,7 @@ fun PositionsAndLogsScreen(
                 ClosedPositionRow(
                   position = closed,
                   timeFormatter = timeFormatter,
-                  executions = executions.filter { it.positionId == closed.id },
+                  executions = executionsByPosition[closed.id].orEmpty(),
                   snapshot = snapshots[closed.id],
                   onCopyCa = {
                     clipboardManager.setText(AnnotatedString(closed.contractAddress))

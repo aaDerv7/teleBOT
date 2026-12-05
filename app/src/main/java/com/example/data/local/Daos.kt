@@ -36,9 +36,6 @@ interface PositionDao {
   @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND UPPER(COALESCE(closeReason, '')) IN ('SL', 'STOP_LOSS', 'MAX_DRAWDOWN', 'LIQUIDITY_COLLAPSE')")
   suspend fun countTerminalExitByContract(ca: String, isPaper: Boolean): Int
 
-  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND closeReason = 'SL'")
-  suspend fun countStopLossByContract(ca: String, isPaper: Boolean): Int
-
   @Query("SELECT COALESCE(SUM(principalSol), 0) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")
   suspend fun sumActiveExposureByContract(ca: String, isPaper: Boolean): Double
 
@@ -68,6 +65,9 @@ interface PortfolioSnapshotDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(snapshot: PortfolioSnapshotEntity)
+
+  @Query("DELETE FROM portfolio_snapshots WHERE isPaper = :isPaper AND id NOT IN (SELECT id FROM portfolio_snapshots WHERE isPaper = :isPaper ORDER BY timestampMillis DESC, id DESC LIMIT :keepLimit)")
+  suspend fun pruneOldForMode(isPaper: Boolean, keepLimit: Int = 720)
 
   @Query("DELETE FROM portfolio_snapshots WHERE isPaper = :isPaper")
   suspend fun deleteAllForMode(isPaper: Boolean)
@@ -102,11 +102,8 @@ interface WalletBalanceDao {
 
 @Dao
 interface TradeExecutionDao {
-  @Query("SELECT * FROM trade_executions ORDER BY timestampMillis DESC, id DESC")
+  @Query("SELECT * FROM trade_executions ORDER BY timestampMillis DESC, id DESC LIMIT 250")
   fun observeAll(): Flow<List<TradeExecutionEntity>>
-
-  @Query("SELECT * FROM trade_executions WHERE positionId = :positionId ORDER BY timestampMillis ASC, id ASC")
-  fun observeByPosition(positionId: Long): Flow<List<TradeExecutionEntity>>
 
   @Query("SELECT * FROM trade_executions WHERE positionId = :positionId AND side = 'SELL' AND status = 'SUBMITTED' ORDER BY timestampMillis DESC, id DESC LIMIT 1")
   suspend fun findPendingSell(positionId: Long): TradeExecutionEntity?
@@ -129,6 +126,9 @@ interface MarketTickDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(tick: MarketTickEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertAll(ticks: List<MarketTickEntity>)
 
   @Query("DELETE FROM market_ticks WHERE timestampMillis < :cutoffMillis")
   suspend fun pruneBefore(cutoffMillis: Long)
@@ -162,8 +162,8 @@ interface TradeLifecycleSnapshotDao {
   @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode AND eventType = :eventType ORDER BY timestampMillis DESC, id DESC LIMIT 1")
   suspend fun latest(mint: String, mode: String, eventType: String): TradeLifecycleSnapshotEntity?
 
-  @Query("SELECT * FROM trade_lifecycle_snapshots WHERE positionId = :positionId ORDER BY timestampMillis DESC, id DESC LIMIT 1")
-  suspend fun latestForPosition(positionId: Long): TradeLifecycleSnapshotEntity?
+  @Query("SELECT * FROM trade_lifecycle_snapshots WHERE positionId IN (:positionIds) ORDER BY timestampMillis DESC, id DESC")
+  suspend fun latestForPositions(positionIds: List<Long>): List<TradeLifecycleSnapshotEntity>
 
   @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode ORDER BY timestampMillis DESC, id DESC LIMIT :limit")
   suspend fun history(mint: String, mode: String, limit: Int): List<TradeLifecycleSnapshotEntity>

@@ -39,6 +39,7 @@ data class GmgnMappedEvaluation(
  * consumed by Risk Engine and Sniper.
  */
 object GmgnSignalMapper {
+  const val MAX_FIRST_ENTRY_DUMP_PCT = -12.0
 
   fun mapOutcome(
     mint: String,
@@ -230,18 +231,37 @@ object GmgnSignalMapper {
       if (security.riskLevel.equals("Unknown", true) || security.riskLevel.equals("Partial", true)) {
         reasons += "${security.source} security snapshot is partial • missing fields remain UNKNOWN"
       }
-      if (liquidity <= 0.0) reasons += "Liquidity data unavailable"
+      if (liquidity <= 0.0) {
+        reasons += "Liquidity data unavailable"
+      }
       if (marketCap <= 0.0) reasons += "Market cap / FDV unavailable"
       else if (marketCap > config.maxMarketCapUsd) {
         reasons += "Market cap $${formatCompact(marketCap)} > max $${formatCompact(config.maxMarketCapUsd)}"
+      }
+      if (klineMomentumPct != null && klineMomentumPct <= MAX_FIRST_ENTRY_DUMP_PCT) {
+        reasons += "1m Kline momentum ${formatPct(klineMomentumPct)}% <= ${formatPct(MAX_FIRST_ENTRY_DUMP_PCT)}% (active dump)"
+      }
+      val totalOrderCount = market.buysCount + market.sellsCount
+      if (totalOrderCount >= 20 &&
+        market.buysCount * 2 < market.sellsCount &&
+        (klineMomentumPct ?: 0.0) <= 0.0
+      ) {
+        reasons += "Sell pressure dominates (${market.buysCount} buys vs ${market.sellsCount} sells)"
+      }
+      if (snapshotComplete && expectedEvPct < 0.0) {
+        reasons += "Negative GMGN expected EV (${formatPct(expectedEvPct)}%)"
       }
     }
 
     val hardFailure = reasons.any {
       it.contains("active", true) ||
         it.contains(" > ") ||
+        it.contains(" < ") ||
+        it.contains(" <= ") ||
         it.contains("Danger", true) ||
-        it.contains("High bundler", true)
+        it.contains("High bundler", true) ||
+        it.contains("Sell pressure", true) ||
+        it.contains("Negative GMGN", true)
     }
 
     val decision = when {
@@ -301,6 +321,7 @@ object GmgnSignalMapper {
     if (devPct > 3.0) score += ((devPct - 3.0) * 1.2).coerceAtMost(15.0)
     if (result.security.isLpBurned) score -= 8.0
     if (liquidityUsd in 0.01..2000.0) score += 10.0
+    else if (liquidityUsd in 2000.01..5000.0) score += 5.0
     return score.coerceIn(0.0, 100.0)
   }
 

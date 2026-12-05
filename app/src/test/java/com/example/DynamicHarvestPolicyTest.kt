@@ -91,6 +91,17 @@ class DynamicHarvestPolicyTest {
     assertEquals(0.5, metrics.missedUpsideSol, 0.0001)
   }
 
+  @Test fun losingTradeWithTinyPeakClampsCaptureEfficiencyToZero() {
+    val metrics = ProfitCaptureAnalytics.calculate(
+      originalInvestedSol = 0.001228,
+      cumulativeRealizedPnlSol = -0.000379,
+      entryMarketCapUsd = 22_000.0,
+      peakMarketCapUsd = 22_800.0
+    )!!
+    assertEquals(0.0, metrics.efficiencyPct, 0.0001)
+    assertTrue(metrics.missedUpsideSol > 0.0004)
+  }
+
   @Test fun invalidPeakCaptureInputsAreRejected() {
     assertNull(ProfitCaptureAnalytics.calculate(1.0, 0.5, 0.0, 2.0))
   }

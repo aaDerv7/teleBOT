@@ -66,7 +66,6 @@ data class AgentConfig(
   val sniperAutoEnabled: Boolean = true,
 
   // 1. Scout
-  val minLiquidityUsd: Double = 10_000.0,
   val maxMarketCapUsd: Double = 100_000.0,
 
   // 2. Analyst
@@ -84,7 +83,6 @@ data class AgentConfig(
   val maxTradeSizeSol: Double = 100.0,
   val riskPerTradePct: Double = 1.0,
   val kellyMode: KellyMode = KellyMode.QUARTER,
-  val liquidityUsageCapPct: Double = 1.0,
   val maxConcurrentPositions: Int = 3,
   val autoMaxPositionsEnabled: Boolean = true,
   val maxPriceImpactPct: Double = 3.0,
