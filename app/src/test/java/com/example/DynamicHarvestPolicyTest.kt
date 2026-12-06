@@ -105,4 +105,33 @@ class DynamicHarvestPolicyTest {
   @Test fun invalidPeakCaptureInputsAreRejected() {
     assertNull(ProfitCaptureAnalytics.calculate(1.0, 0.5, 0.0, 2.0))
   }
+
+  @Test fun fastScalpRaisesInitialTargetAtTwelvePercentGain() {
+    val standard = DynamicHarvestPolicy.evaluate(
+      pnlPct = 12.0,
+      momentumPct = 0.0,
+      volatilityPct = 0.0,
+      liquidityDropPct = 0.0,
+      initialTokenAmount = 100.0,
+      confirmedSoldTokenAmount = 0.0,
+      remainingTokenAmount = 100.0,
+      cumulativeSoldPct = 0.0,
+      lastQuantSellTargetPct = 0.0,
+      fastScalp = false
+    )!!
+    val fastScalp = DynamicHarvestPolicy.evaluate(
+      pnlPct = 12.0,
+      momentumPct = 0.0,
+      volatilityPct = 0.0,
+      liquidityDropPct = 0.0,
+      initialTokenAmount = 100.0,
+      confirmedSoldTokenAmount = 0.0,
+      remainingTokenAmount = 100.0,
+      cumulativeSoldPct = 0.0,
+      lastQuantSellTargetPct = 0.0,
+      fastScalp = true
+    )!!
+    assertEquals(46.0, standard.targetCumulativePct, 0.0001)
+    assertEquals(61.0, fastScalp.targetCumulativePct, 0.0001)
+  }
 }

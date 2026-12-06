@@ -44,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.domain.model.ScoutDiscoveryMode
 import com.example.domain.model.Timeframe
 import com.example.ui.DashboardUiState
 import com.example.ui.components.AgentRowCard
@@ -291,9 +292,16 @@ fun DashboardScreen(
         val cfg = state.config
         val orch = state.orchestratorStatus
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          val scoutSummary = if (!cfg.scoutAutoEnabled) {
+            "MANUAL • monitoring paused"
+          } else when (cfg.scoutDiscoveryMode) {
+            ScoutDiscoveryMode.MIGRATION_ONLY -> "AUTO • PumpPortal migration feed"
+            ScoutDiscoveryMode.GMGN_TRENDING -> "AUTO • GMGN Trending & Trenches"
+            ScoutDiscoveryMode.HYBRID -> "AUTO • Hybrid (PumpPortal + GMGN)"
+          }
           AgentRowCard(
             title = stringResource(R.string.agent_scout_title),
-            summary = if (cfg.scoutAutoEnabled) "AUTO • PumpPortal migration feed" else "MANUAL • monitoring paused",
+            summary = scoutSummary,
             status = orch.scoutStatus,
             icon = Icons.Rounded.Radar,
             iconTint = ScoutTint,

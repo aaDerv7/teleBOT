@@ -47,6 +47,7 @@ import java.math.BigDecimal
 import com.example.R
 import com.example.domain.model.AgentConfig
 import com.example.domain.model.KellyMode
+import com.example.domain.model.ScoutDiscoveryMode
 import com.example.domain.model.TargetPool
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.AnalystTint
@@ -78,6 +79,7 @@ fun SettingsScreen(
   // Local form states synchronized when DataStore updates
   var fullAutoMode by remember { mutableStateOf(config.fullAutoModeEnabled) }
   var scoutAuto by remember { mutableStateOf(config.scoutAutoEnabled) }
+  var scoutDiscoveryMode by remember { mutableStateOf(config.scoutDiscoveryMode) }
   var analystAuto by remember { mutableStateOf(config.analystAutoEnabled) }
   var riskAuto by remember { mutableStateOf(config.riskAutoEnabled) }
   var bankAuto by remember { mutableStateOf(config.bankAutoEnabled) }
@@ -112,6 +114,7 @@ fun SettingsScreen(
   var trailingStopPct by remember { mutableStateOf(formatNumberInput(config.trailingStopPct)) }
 
   var autoHarvest by remember { mutableStateOf(config.autoHarvestEnabled) }
+  var fastScalp by remember { mutableStateOf(config.fastScalpEnabled) }
   var sellPct by remember { mutableStateOf(formatNumberInput(config.sellPercentagePerSignal)) }
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
@@ -125,6 +128,9 @@ fun SettingsScreen(
     }
     if (config.scoutAutoEnabled != prev.scoutAutoEnabled && scoutAuto == prev.scoutAutoEnabled) {
       scoutAuto = config.scoutAutoEnabled
+    }
+    if (config.scoutDiscoveryMode != prev.scoutDiscoveryMode && scoutDiscoveryMode == prev.scoutDiscoveryMode) {
+      scoutDiscoveryMode = config.scoutDiscoveryMode
     }
     if (config.analystAutoEnabled != prev.analystAutoEnabled && analystAuto == prev.analystAutoEnabled) {
       analystAuto = config.analystAutoEnabled
@@ -216,6 +222,9 @@ fun SettingsScreen(
     if (config.autoHarvestEnabled != prev.autoHarvestEnabled && autoHarvest == prev.autoHarvestEnabled) {
       autoHarvest = config.autoHarvestEnabled
     }
+    if (config.fastScalpEnabled != prev.fastScalpEnabled && fastScalp == prev.fastScalpEnabled) {
+      fastScalp = config.fastScalpEnabled
+    }
     if (config.sellPercentagePerSignal != prev.sellPercentagePerSignal && sellPct == formatNumberInput(prev.sellPercentagePerSignal)) {
       sellPct = formatNumberInput(config.sellPercentagePerSignal)
     }
@@ -263,8 +272,26 @@ fun SettingsScreen(
         AgentConfigSection(title = "1. Scout • Discovery", accentColor = ScoutTint) {
           TerminalSwitchRow(label = "Auto Mode • Continuous Discovery", checked = fullAutoMode || scoutAuto, onCheckedChange = { scoutAuto = it }, enabled = !fullAutoMode)
           Text("Scout Auto controls discovery behavior; already emitted signals are never blocked from downstream agents.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          Text("Source: PumpPortal WebSocket", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
-          Text("Migration-only discovery • PumpSwap candidates", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Discovery Source", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ScoutDiscoveryMode.entries.forEach { mode ->
+              val selected = mode == scoutDiscoveryMode
+              if (selected) {
+                Button(onClick = { scoutDiscoveryMode = mode }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) { Text(mode.label) }
+              } else {
+                OutlinedButton(onClick = { scoutDiscoveryMode = mode }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) { Text(mode.label) }
+              }
+            }
+          }
+          Text(
+            when (scoutDiscoveryMode) {
+              ScoutDiscoveryMode.MIGRATION_ONLY -> "PumpPortal WebSocket • migration-only PumpSwap/Raydium feed."
+              ScoutDiscoveryMode.GMGN_TRENDING -> "GMGN Frontpage • periodic Trending & Trenches scan across active coins."
+              ScoutDiscoveryMode.HYBRID -> "Hybrid • real-time PumpPortal migrations + periodic GMGN Trending & Trenches scan."
+            },
+            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
           Text("Connection status: managed by Scout runtime", color = ProfitGreen, style = MaterialTheme.typography.bodySmall)
         }
       }
@@ -464,6 +491,9 @@ fun SettingsScreen(
           val effectiveAutoHarvest = fullAutoMode || autoHarvest
           TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = effectiveAutoHarvest, onCheckedChange = { autoHarvest = it }, enabled = !fullAutoMode)
           Text(if (effectiveAutoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          val effectiveFastScalp = fullAutoMode || fastScalp
+          TerminalSwitchRow(label = "Fast Scalp • Quick Lock & 2m Time-Stop", checked = effectiveFastScalp, onCheckedChange = { fastScalp = it }, enabled = !fullAutoMode)
+          Text(if (effectiveFastScalp) "Qualifies clean GMGN Info + Security entries without waiting for slow 1m candles, starts early 60% profit harvest at +12%, locks breakeven after +12% peak, and exits dead coins at 2 minutes." else "Standard swing timing: requires full 3/3 GMGN modules, locks breakeven after +20% peak, and exits dead coins at 4 minutes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !autoHarvest, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -502,6 +532,7 @@ fun SettingsScreen(
                 riskAutoEnabled = fullAutoMode || riskAuto,
                 bankAutoEnabled = fullAutoMode || bankAuto,
                 sniperAutoEnabled = fullAutoMode || sniperAuto,
+                scoutDiscoveryMode = scoutDiscoveryMode,
                 maxMarketCapUsd = maxMc.toDoubleOrNull()?.coerceAtLeast(100.0) ?: config.maxMarketCapUsd,
                 maxTop10HoldersPct = maxTop10.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxTop10HoldersPct,
                 maxDevHoldingPct = maxDev.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.maxDevHoldingPct,
@@ -528,6 +559,7 @@ fun SettingsScreen(
                 maxDrawdownPct = maxDrawdownPct.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxDrawdownPct,
                 emergencyExitEnabled = fullAutoMode || emergencyExit,
                 autoHarvestEnabled = fullAutoMode || autoHarvest,
+                fastScalpEnabled = fullAutoMode || fastScalp,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
                 autoCompoundEnabled = fullAutoMode || autoCompound,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct

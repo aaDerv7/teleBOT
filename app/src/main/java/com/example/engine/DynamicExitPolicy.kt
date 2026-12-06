@@ -22,10 +22,15 @@ data class DynamicExitPlan(
  */
 object DynamicExitPolicy {
   private const val BREAKEVEN_ACTIVATION_MFE_PCT = 20.0
+  private const val FAST_SCALP_BREAKEVEN_MFE_PCT = 12.0
   private const val BREAKEVEN_FLOOR_PNL_PCT = 0.5
+  private const val FAST_SCALP_BREAKEVEN_FLOOR_PNL_PCT = 1.0
   private const val STALE_EXIT_MIN_HOLD_MS = 4L * 60_000L
+  private const val FAST_SCALP_STALE_HOLD_MS = 2L * 60_000L
   private const val STALE_EXIT_MAX_MFE_PCT = 10.0
+  private const val FAST_SCALP_STALE_MAX_MFE_PCT = 8.0
   private const val STALE_EXIT_MAX_PNL_PCT = 2.0
+  private const val FAST_SCALP_STALE_MAX_PNL_PCT = 1.5
   private const val STALE_EXIT_MAX_MOMENTUM_PCT = 1.0
 
   fun evaluate(
@@ -44,7 +49,8 @@ object DynamicExitPolicy {
     liquidityDropPct: Double,
     cumulativeSoldPct: Double = 0.0,
     maxFavorableExcursionPct: Double = 0.0,
-    holdDurationMillis: Long = 0L
+    holdDurationMillis: Long = 0L,
+    fastScalp: Boolean = false
   ): DynamicExitPlan? {
     if (liquidityCollapsed) return DynamicExitPlan(DynamicExitTrigger.LIQUIDITY_COLLAPSE, 100)
 
@@ -62,9 +68,11 @@ object DynamicExitPolicy {
     }
     if (pnlPct <= -stopLossPct) return DynamicExitPlan(DynamicExitTrigger.STOP_LOSS, 100)
 
+    val breakevenActivationMfe = if (fastScalp) FAST_SCALP_BREAKEVEN_MFE_PCT else BREAKEVEN_ACTIVATION_MFE_PCT
+    val breakevenFloorPnl = if (fastScalp) FAST_SCALP_BREAKEVEN_FLOOR_PNL_PCT else BREAKEVEN_FLOOR_PNL_PCT
     if (maxFavorableExcursionPct.isFinite() &&
-      maxFavorableExcursionPct >= BREAKEVEN_ACTIVATION_MFE_PCT &&
-      pnlPct <= BREAKEVEN_FLOOR_PNL_PCT
+      maxFavorableExcursionPct >= breakevenActivationMfe &&
+      pnlPct <= breakevenFloorPnl
     ) {
       return DynamicExitPlan(DynamicExitTrigger.BREAKEVEN_STOP, 100)
     }
@@ -76,10 +84,13 @@ object DynamicExitPolicy {
       return DynamicExitPlan(DynamicExitTrigger.TRAILING_STOP, 100)
     }
 
-    if (holdDurationMillis >= STALE_EXIT_MIN_HOLD_MS &&
+    val staleHoldMs = if (fastScalp) FAST_SCALP_STALE_HOLD_MS else STALE_EXIT_MIN_HOLD_MS
+    val staleMaxMfe = if (fastScalp) FAST_SCALP_STALE_MAX_MFE_PCT else STALE_EXIT_MAX_MFE_PCT
+    val staleMaxPnl = if (fastScalp) FAST_SCALP_STALE_MAX_PNL_PCT else STALE_EXIT_MAX_PNL_PCT
+    if (holdDurationMillis >= staleHoldMs &&
       cumulativeSoldPct <= 0.0 &&
-      maxFavorableExcursionPct < STALE_EXIT_MAX_MFE_PCT &&
-      pnlPct <= STALE_EXIT_MAX_PNL_PCT &&
+      maxFavorableExcursionPct < staleMaxMfe &&
+      pnlPct <= staleMaxPnl &&
       momentumPct.isFinite() &&
       momentumPct <= STALE_EXIT_MAX_MOMENTUM_PCT
     ) {

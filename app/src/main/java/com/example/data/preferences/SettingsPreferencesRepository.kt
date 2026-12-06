@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AgentConfig
 import com.example.domain.model.KellyMode
+import com.example.domain.model.ScoutDiscoveryMode
 import com.example.domain.model.TargetPool
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -33,6 +34,7 @@ class SettingsPreferencesRepository(private val context: Context) {
     val SNIPER_AUTO_ENABLED = booleanPreferencesKey("sniper_auto_enabled")
 
     // Scout
+    val SCOUT_DISCOVERY_MODE = stringPreferencesKey("scout_discovery_mode")
     val MAX_MARKET_CAP_USD = doublePreferencesKey("scout_max_market_cap_usd")
 
     // Analyst
@@ -68,6 +70,7 @@ class SettingsPreferencesRepository(private val context: Context) {
 
     // Bank
     val AUTO_HARVEST_ENABLED = booleanPreferencesKey("bank_auto_harvest_enabled")
+    val FAST_SCALP_ENABLED = booleanPreferencesKey("bank_fast_scalp_enabled")
     val SELL_PERCENTAGE_PER_SIGNAL = doublePreferencesKey("bank_sell_pct_per_signal")
     val AUTO_COMPOUND_ENABLED = booleanPreferencesKey("bank_auto_compound_enabled")
     val PROFIT_REINVEST_RATE_PCT = doublePreferencesKey("bank_profit_reinvest_rate_pct")
@@ -77,6 +80,9 @@ class SettingsPreferencesRepository(private val context: Context) {
     val poolStr = prefs[Keys.TARGET_POOL] ?: TargetPool.PUMPSWAP.name
     val pool = runCatching { TargetPool.valueOf(poolStr) }.getOrDefault(TargetPool.PUMPSWAP)
     val fullAuto = prefs[Keys.FULL_AUTO_MODE_ENABLED] ?: false
+    val scoutMode = runCatching {
+      ScoutDiscoveryMode.valueOf(prefs[Keys.SCOUT_DISCOVERY_MODE] ?: ScoutDiscoveryMode.HYBRID.name)
+    }.getOrDefault(ScoutDiscoveryMode.HYBRID)
     AgentConfig(
       scoutAutoEnabled = fullAuto || (prefs[Keys.SCOUT_AUTO_ENABLED] ?: true),
       analystAutoEnabled = fullAuto || (prefs[Keys.ANALYST_AUTO_ENABLED] ?: true),
@@ -87,6 +93,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       engineEnabled = prefs[Keys.ENGINE_ENABLED] ?: false,
       fullAutoModeEnabled = fullAuto,
       solPriceUsd = prefs[Keys.SOL_PRICE_USD] ?: 144.78,
+      scoutDiscoveryMode = scoutMode,
       maxMarketCapUsd = prefs[Keys.MAX_MARKET_CAP_USD] ?: 100_000.0,
       maxTop10HoldersPct = prefs[Keys.MAX_TOP10_HOLDERS_PCT] ?: 25.0,
       maxDevHoldingPct = prefs[Keys.MAX_DEV_HOLDING_PCT] ?: 5.0,
@@ -114,6 +121,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       maxDrawdownPct = prefs[Keys.MAX_DRAWDOWN_PCT] ?: 50.0,
       emergencyExitEnabled = fullAuto || (prefs[Keys.EMERGENCY_EXIT_ENABLED] ?: true),
       autoHarvestEnabled = fullAuto || (prefs[Keys.AUTO_HARVEST_ENABLED] ?: true),
+      fastScalpEnabled = fullAuto || (prefs[Keys.FAST_SCALP_ENABLED] ?: true),
       sellPercentagePerSignal = prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] ?: 100.0,
       autoCompoundEnabled = fullAuto || (prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true),
       profitReinvestRatePct = prefs[Keys.PROFIT_REINVEST_RATE_PCT] ?: 50.0,
@@ -149,6 +157,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.RISK_AUTO_ENABLED] = config.riskAutoEnabled
       prefs[Keys.BANK_AUTO_ENABLED] = config.bankAutoEnabled
       prefs[Keys.SNIPER_AUTO_ENABLED] = config.sniperAutoEnabled
+      prefs[Keys.SCOUT_DISCOVERY_MODE] = config.scoutDiscoveryMode.name
       prefs[Keys.MAX_MARKET_CAP_USD] = config.maxMarketCapUsd
 
       prefs[Keys.MAX_TOP10_HOLDERS_PCT] = config.maxTop10HoldersPct
@@ -180,6 +189,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.EMERGENCY_EXIT_ENABLED] = config.emergencyExitEnabled
 
       prefs[Keys.AUTO_HARVEST_ENABLED] = config.autoHarvestEnabled
+      prefs[Keys.FAST_SCALP_ENABLED] = config.fastScalpEnabled
       prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] = config.sellPercentagePerSignal
       prefs[Keys.AUTO_COMPOUND_ENABLED] = config.autoCompoundEnabled
       prefs[Keys.PROFIT_REINVEST_RATE_PCT] = config.profitReinvestRatePct

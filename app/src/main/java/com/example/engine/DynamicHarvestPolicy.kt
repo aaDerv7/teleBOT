@@ -30,7 +30,8 @@ object DynamicHarvestPolicy {
     remainingTokenAmount: Double,
     cumulativeSoldPct: Double,
     lastQuantSellTargetPct: Double,
-    learnedHarvestBiasPct: Double = 0.0
+    learnedHarvestBiasPct: Double = 0.0,
+    fastScalp: Boolean = false
   ): DynamicHarvestDecision? {
     if (!pnlPct.isFinite() || pnlPct <= 0.0) return null
     if (!initialTokenAmount.isFinite() || initialTokenAmount <= 0.0) return null
@@ -54,7 +55,8 @@ object DynamicHarvestPolicy {
     val momentumRisk = (-momentumPct * 0.9).coerceIn(-25.0, 35.0)
     val volatilityRisk = (volatilityPct * 0.45).coerceIn(0.0, 25.0)
     val liquidityRisk = (liquidityDropPct * 0.5).coerceIn(0.0, 30.0)
-    val marketTarget = (45.0 + momentumRisk + volatilityRisk + liquidityRisk + profitProgress +
+    val baseTarget = if (fastScalp && pnlPct >= 12.0) 60.0 else 45.0
+    val marketTarget = (baseTarget + momentumRisk + volatilityRisk + liquidityRisk + profitProgress +
       learnedHarvestBiasPct.coerceIn(0.0, 15.0))
       .roundToInt().toDouble().coerceIn(10.0, 100.0)
     val target = maxOf(

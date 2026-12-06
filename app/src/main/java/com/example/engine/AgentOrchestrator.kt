@@ -15,6 +15,7 @@ import com.example.domain.model.AgentConfig
 import com.example.domain.model.AgentStatus
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
+import com.example.domain.model.ScoutDiscoveryMode
 import com.example.domain.model.TargetPool
 import com.example.engine.DynamicExitPolicy
 import com.example.engine.DynamicHarvestPolicy
@@ -118,6 +119,8 @@ class AgentOrchestrator(
     private const val RISK_POLL_INTERVAL_MS = 1_050L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
     private const val SOL_PRICE_REFRESH_INTERVAL_MS = 30_000L
+    private const val GMGN_SCOUT_POLL_INTERVAL_MS = 30_000L
+    private const val GMGN_SCOUT_COOLDOWN_MS = 10L * 60_000L
     private const val WSOL_MINT = "So11111111111111111111111111111111111111112"
     const val MAX_CONCURRENT_GMGN_SNAPSHOTS = 2
   }
@@ -130,7 +133,9 @@ class AgentOrchestrator(
   private val activeSnapshotLabels = ConcurrentHashMap<String, String>()
   @Volatile private var latestGmgnSummaryText: String? = null
   @Volatile private var gmgnSnapshotAnalyzer: GmgnSnapshotAnalyzer? = null
+  @Volatile private var gmgnScoutScanner: GmgnScoutScanner? = null
   @Volatile private var gmgnHostContainer: ViewGroup? = null
+  private val gmgnScoutCooldowns = ConcurrentHashMap<String, Long>()
 
   private val _status = MutableStateFlow(OrchestratorStatus())
   val status: StateFlow<OrchestratorStatus> = _status.asStateFlow()
@@ -202,10 +207,15 @@ class AgentOrchestrator(
     )
 
     val configListenerJob = scope.launch {
+      val scoutLabel = when (cfg.scoutDiscoveryMode) {
+        ScoutDiscoveryMode.MIGRATION_ONLY -> "PumpPortal New Migrated Coin"
+        ScoutDiscoveryMode.GMGN_TRENDING -> "GMGN Trending & Trenches"
+        ScoutDiscoveryMode.HYBRID -> "Hybrid (PumpPortal + GMGN Feed)"
+      }
       repository.addLog(
         AgentType.SCOUT,
         LogLevel.INFO,
-        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: PumpPortal New Migrated Coin"
+        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: $scoutLabel${if (cfg.fastScalpEnabled) " • FAST SCALP ON" else ""}"
       )
       refreshBacktestTournamentSummary(cfg, force = false)
     }
@@ -309,7 +319,69 @@ class AgentOrchestrator(
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, riskPollJob, analystDispatcherJob)
+    val gmgnScoutJob = scope.launch {
+      var cycle = 0
+      while (isActive) {
+        val cfg = _currentConfig.value
+        if (!cfg.scoutAutoEnabled || cfg.scoutDiscoveryMode == ScoutDiscoveryMode.MIGRATION_ONLY) {
+          delay(5_000L)
+          continue
+        }
+        val scanner = gmgnScoutScanner
+        if (scanner == null || queuedSnapshotCounter.get() > 0 || activeSnapshotCounter.get() > 0) {
+          delay(3_000L)
+          continue
+        }
+        val targetUrl = if (cycle % 2 == 0) GmgnScoutScanner.URL_TRENDING else GmgnScoutScanner.URL_TRENCHES
+        cycle++
+        try {
+          val discovered = gmgnSnapshotSemaphore.withPermit {
+            scanner.scanFrontpage(
+              url = targetUrl,
+              targetPool = cfg.targetPool,
+              maxMarketCapUsd = cfg.maxMarketCapUsd,
+              maxCandidates = 5
+            )
+          }
+          val nowMs = System.currentTimeMillis()
+          // Prune expired cooldown entries to keep map bounded.
+          gmgnScoutCooldowns.entries.removeIf { nowMs - it.value > GMGN_SCOUT_COOLDOWN_MS }
+          val isPaper = !cfg.isLiveMode
+          val activeMints = repository.getActivePositionsOnce(isPaper = isPaper)
+            .mapTo(HashSet()) { it.contractAddress.lowercase(Locale.US) }
+          val recentAudits = synchronized(analystAuditsLock) {
+            _analystAudits.value.take(20).mapTo(HashSet()) { it.mint.lowercase(Locale.US) }
+          }
+
+          var submitted = 0
+          for (item in discovered) {
+            if (submitted >= 3) break
+            val mint = item.signal.contractAddress
+            val mintLower = mint.lowercase(Locale.US)
+            if (mintLower in activeMints || mintLower in recentAudits) continue
+            val lastSeen = gmgnScoutCooldowns[mintLower]
+            if (lastSeen != null && nowMs - lastSeen < GMGN_SCOUT_COOLDOWN_MS) continue
+            if (repository.hasTerminalExitForMint(mint, isPaper = isPaper)) continue
+
+            gmgnScoutCooldowns[mintLower] = nowMs
+            submitted++
+            processScoutSignal(item.signal, cfg)
+            repository.addLog(
+              AgentType.SCOUT,
+              LogLevel.INFO,
+              "SCOUT GMGN FEED • ${item.signal.symbol} • ${item.signal.pool} • MC $${formatCompact(item.signal.marketCapUsd)} • LP $${formatCompact(item.signal.liquidityUsd)} • 1m ${formatSignedPct(item.change1mPct)}",
+              mint
+            )
+          }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+        }
+        delay(GMGN_SCOUT_POLL_INTERVAL_MS)
+      }
+    }
+
+    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, riskPollJob, analystDispatcherJob, gmgnScoutJob)
   }
 
   fun stop() {
@@ -364,6 +436,7 @@ class AgentOrchestrator(
     migration: PumpPortalNewPair,
     config: AgentConfig
   ) {
+    if (config.scoutDiscoveryMode == ScoutDiscoveryMode.GMGN_TRENDING) return
     val pool = when {
       migration.pool.contains("raydium", true) -> "Raydium"
       migration.pool.contains("pump", true) -> "PumpSwap"
@@ -428,9 +501,10 @@ class AgentOrchestrator(
 
 
   fun attachGmgnSnapshotHost(context: Context, hostContainer: ViewGroup) {
-    if (gmgnHostContainer === hostContainer && gmgnSnapshotAnalyzer != null) return
+    if (gmgnHostContainer === hostContainer && gmgnSnapshotAnalyzer != null && gmgnScoutScanner != null) return
     gmgnHostContainer = hostContainer
     gmgnSnapshotAnalyzer = GmgnSnapshotAnalyzer(context, hostContainer)
+    gmgnScoutScanner = GmgnScoutScanner(context, hostContainer)
   }
 
   private fun refreshSnapshotStatusBanner(
@@ -452,7 +526,8 @@ class AgentOrchestrator(
 
   private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
     reentryCandidateMints.remove(candidate.contractAddress)
-    if (System.currentTimeMillis() - candidate.firstSeenAtMs > 15_000L) {
+    val maxQueueAgeMs = if (candidate.migrationSignature != null) 15_000L else 25_000L
+    if (System.currentTimeMillis() - candidate.firstSeenAtMs > maxQueueAgeMs) {
       recordGmgnSkipped(candidate, "Candidate expired in queue before GMGN snapshot started")
       return
     }
@@ -2345,7 +2420,8 @@ class AgentOrchestrator(
       liquidityDropPct = liquidityAssessment.dropPct,
       cumulativeSoldPct = updated.cumulativeSoldPct,
       maxFavorableExcursionPct = updated.maxFavorableExcursionPct,
-      holdDurationMillis = holdDurationMillis
+      holdDurationMillis = holdDurationMillis,
+      fastScalp = config.fastScalpEnabled
     )
 
     when (val confirmation = exitConfirmationTracker.recordEvaluation(updated.id, rawExitPlan)) {
@@ -2421,7 +2497,8 @@ class AgentOrchestrator(
 
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
     val peakLearning = peakCaptureProfile(updated.isPaper)
-    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= 4 && remainingGrossPnlPct != null) {
+    val minHarvestSamples = if (config.fastScalpEnabled) 2 else 4
+    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= minHarvestSamples && remainingGrossPnlPct != null) {
       DynamicHarvestPolicy.evaluate(
         pnlPct = remainingGrossPnlPct,
         momentumPct = exitFeatures.momentumPct,
@@ -2432,7 +2509,8 @@ class AgentOrchestrator(
         remainingTokenAmount = updated.remainingTokenAmount ?: 0.0,
         cumulativeSoldPct = updated.cumulativeSoldPct,
         lastQuantSellTargetPct = updated.lastQuantSellTargetPct,
-        learnedHarvestBiasPct = peakLearning.harvestBiasPct
+        learnedHarvestBiasPct = peakLearning.harvestBiasPct,
+        fastScalp = config.fastScalpEnabled
       )
     } else null
     if (harvest != null) {

@@ -12,6 +12,12 @@ enum class TargetPool(val label: String) {
   ALL("All Pools")
 }
 
+enum class ScoutDiscoveryMode(val label: String) {
+  MIGRATION_ONLY("Migrated"),
+  GMGN_TRENDING("GMGN Feed"),
+  HYBRID("Hybrid")
+}
+
 enum class Timeframe(val label: String, val durationMillis: Long) {
   LIVE("• LIVE", 15L * 60L * 1000L),
   ONE_HOUR("1H", 60L * 60L * 1000L),
@@ -66,6 +72,7 @@ data class AgentConfig(
   val sniperAutoEnabled: Boolean = true,
 
   // 1. Scout
+  val scoutDiscoveryMode: ScoutDiscoveryMode = ScoutDiscoveryMode.HYBRID,
   val maxMarketCapUsd: Double = 100_000.0,
 
   // 2. Analyst
@@ -101,6 +108,7 @@ data class AgentConfig(
 
   // 5. Bank
   val autoHarvestEnabled: Boolean = true,
+  val fastScalpEnabled: Boolean = true,
   val sellPercentagePerSignal: Double = 100.0,
   val autoCompoundEnabled: Boolean = true,
   val profitReinvestRatePct: Double = 50.0,

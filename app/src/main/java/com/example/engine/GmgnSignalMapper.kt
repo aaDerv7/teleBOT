@@ -65,6 +65,9 @@ object GmgnSignalMapper {
 
     val snapshotComplete = outcome.totalModules == 3 && outcome.completedModules >= outcome.totalModules &&
       !outcome.isTimeout && !outcome.didError
+    val fastInfoSecurityReady = config.fastScalpEnabled &&
+      infoReady && securityReady && !outcome.didError &&
+      (result.info.buysCount > result.info.sellsCount || result.info.buysCount == 0)
 
     val secJsonLower = securityJson.lowercase(Locale.US)
     val infoJsonLower = infoJson.lowercase(Locale.US)
@@ -189,7 +192,8 @@ object GmgnSignalMapper {
       klineMomentumPct = klineMomentumPct ?: features.momentumPct,
       klineVolatilityPct = klineVolatilityPct ?: features.volatilityPct,
       compositeRiskScore = compositeRiskScore,
-      snapshotComplete = snapshotComplete
+      snapshotComplete = snapshotComplete,
+      hasKlineMomentum = klineMomentumPct != null
     )
 
     // Evaluate all configured Analyst & GMGN gates
@@ -248,7 +252,7 @@ object GmgnSignalMapper {
       ) {
         reasons += "Sell pressure dominates (${market.buysCount} buys vs ${market.sellsCount} sells)"
       }
-      if (snapshotComplete && expectedEvPct < 0.0) {
+      if ((snapshotComplete || fastInfoSecurityReady) && expectedEvPct < 0.0) {
         reasons += "Negative GMGN expected EV (${formatPct(expectedEvPct)}%)"
       }
     }
@@ -267,13 +271,18 @@ object GmgnSignalMapper {
     val decision = when {
       security == null -> if (outcome.didError) AnalystDecision.SKIPPED else AnalystDecision.PENDING
       hardFailure -> AnalystDecision.REJECTED
-      !snapshotComplete -> AnalystDecision.PENDING
+      !snapshotComplete && !fastInfoSecurityReady -> AnalystDecision.PENDING
       reasons.isEmpty() -> AnalystDecision.PASS
       else -> AnalystDecision.PENDING
     }
 
     val diagnostics = buildList {
-      if (!snapshotComplete) add("GMGN snapshot incomplete • ${outcome.completedModules}/${outcome.totalModules} modules • entry blocked")
+      if (!snapshotComplete) {
+        add(
+          if (fastInfoSecurityReady && reasons.isEmpty()) "Fast Scalp entry qualified on Info + Security (${outcome.completedModules}/${outcome.totalModules} modules)"
+          else "GMGN snapshot incomplete • ${outcome.completedModules}/${outcome.totalModules} modules • entry blocked"
+        )
+      }
       outcome.endpointStatuses.filterNot { it.ok && it.hasData }.forEach { add(it.statusText) }
       if (outcome.isTimeout) add("GMGN hard deadline reached at ${outcome.elapsedMs}ms")
       if (outcome.didError) add("GMGN snapshot reported an error")
@@ -330,7 +339,8 @@ object GmgnSignalMapper {
     klineMomentumPct: Double,
     klineVolatilityPct: Double,
     compositeRiskScore: Double,
-    snapshotComplete: Boolean
+    snapshotComplete: Boolean,
+    hasKlineMomentum: Boolean
   ): Double {
     // Base fee/slippage round-trip cost on PumpPortal Lightning + DEX (~2.5%)
     var ev = -2.5
@@ -352,7 +362,8 @@ object GmgnSignalMapper {
     if (klineVolatilityPct.isFinite() && klineVolatilityPct > 35.0) {
       ev -= ((klineVolatilityPct - 35.0) * 0.08).coerceAtMost(6.0)
     }
-    if (!snapshotComplete) ev -= 5.0
+    if (!snapshotComplete && !hasKlineMomentum) ev -= 1.0
+    else if (!snapshotComplete) ev -= 5.0
     return ev.coerceIn(-50.0, 50.0)
   }
 

@@ -267,4 +267,50 @@ class DynamicExitPolicyTest {
     )
     assertNull(activeMoonbag)
   }
+
+  @Test fun fastScalpLocksBreakevenAtTwelvePercentAndTimeStopsAtTwoMinutes() {
+    val locked = DynamicExitPolicy.evaluate(
+      pnlPct = 0.9,
+      drawdownFromPeakPct = 10.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = -2.0,
+      volatilityPct = 8.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 0.0,
+      maxFavorableExcursionPct = 12.5,
+      holdDurationMillis = 30_000L,
+      fastScalp = true
+    )
+    assertEquals(DynamicExitTrigger.BREAKEVEN_STOP, locked?.trigger)
+    assertEquals(100, locked?.sellPercent)
+
+    val staleTwoMin = DynamicExitPolicy.evaluate(
+      pnlPct = 0.8,
+      drawdownFromPeakPct = 2.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.5,
+      volatilityPct = 2.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 0.0,
+      maxFavorableExcursionPct = 4.0,
+      holdDurationMillis = 2L * 60_000L + 1_000L,
+      fastScalp = true
+    )
+    assertEquals(DynamicExitTrigger.TIME_STOP, staleTwoMin?.trigger)
+    assertEquals(100, staleTwoMin?.sellPercent)
+  }
 }
