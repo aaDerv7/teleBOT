@@ -110,6 +110,9 @@ class MainViewModel(
   private val _jupiterApiKeySaved = MutableStateFlow(lightningWalletStore.hasJupiterApiKey())
   val jupiterApiKeySaved: StateFlow<Boolean> = _jupiterApiKeySaved.asStateFlow()
 
+  private val _rugCheckApiKeySaved = MutableStateFlow(lightningWalletStore.hasRugCheckApiKey())
+  val rugCheckApiKeySaved: StateFlow<Boolean> = _rugCheckApiKeySaved.asStateFlow()
+
   private val _walletUiState = MutableStateFlow(WalletUiState(
     publicAddress = lightningWalletStore.publicAddress().orEmpty(),
     apiKeySaved = lightningWalletStore.apiKey() != null,
@@ -146,6 +149,12 @@ class MainViewModel(
   fun saveJupiterApiKey(apiKey: String) {
     runCatching { lightningWalletStore.saveJupiterApiKey(apiKey) }.onSuccess {
       _jupiterApiKeySaved.value = true
+    }
+  }
+
+  fun saveRugCheckApiKey(apiKey: String) {
+    runCatching { lightningWalletStore.saveRugCheckApiKey(apiKey) }.onSuccess {
+      _rugCheckApiKeySaved.value = true
     }
   }
 

@@ -296,8 +296,8 @@ fun DashboardScreen(
             "MANUAL • monitoring paused"
           } else when (cfg.scoutDiscoveryMode) {
             ScoutDiscoveryMode.MIGRATION_ONLY -> "AUTO • PumpPortal migration feed"
-            ScoutDiscoveryMode.GMGN_TRENDING -> "AUTO • GMGN Trending & Trenches"
-            ScoutDiscoveryMode.HYBRID -> "AUTO • Hybrid (PumpPortal + GMGN)"
+            ScoutDiscoveryMode.GMGN_TRENDING -> "AUTO • Fast Trending Feed"
+            ScoutDiscoveryMode.HYBRID -> "AUTO • Hybrid (PumpPortal + Trending)"
           }
           AgentRowCard(
             title = stringResource(R.string.agent_scout_title),
@@ -311,11 +311,11 @@ fun DashboardScreen(
           )
           val analystSummary = when {
             orch.activeSnapshotCount > 0 ->
-              "GMGN ${orch.activeSnapshotSymbol ?: ""} • ${orch.activeSnapshotProgressText ?: "Snapshot..."} (${orch.activeSnapshotCount}/2)"
+              "AUDITING ${orch.activeSnapshotSymbol ?: ""} • ${orch.activeSnapshotProgressText ?: "Checking..."} (${orch.activeSnapshotCount}/4)"
             !orch.latestGmgnSummary.isNullOrBlank() ->
               orch.latestGmgnSummary
             cfg.analystAutoEnabled ->
-              "AUTO • GMGN snapshot (Semaphore 2)"
+              "AUTO • Fast REST (Dex + RugCheck) + PumpPortal GMGN"
             else ->
               "MANUAL • " + buildAnalystSummary(cfg.maxTop10HoldersPct, cfg.requireMintDisabled, cfg.requireFreezeDisabled)
           }

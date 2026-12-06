@@ -74,6 +74,8 @@ fun SettingsScreen(
   onShowFeedback: (String) -> Unit,
   jupiterApiKeySaved: Boolean,
   onSaveJupiterApiKey: (String) -> Unit,
+  rugCheckApiKeySaved: Boolean = false,
+  onSaveRugCheckApiKey: (String) -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   // Local form states synchronized when DataStore updates
@@ -119,6 +121,7 @@ fun SettingsScreen(
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
   var jupiterApiKeyInput by remember { mutableStateOf("") }
+  var rugCheckApiKeyInput by remember { mutableStateOf("") }
   var lastSyncedConfig by remember { mutableStateOf(config) }
 
   LaunchedEffect(config) {
@@ -286,8 +289,8 @@ fun SettingsScreen(
           Text(
             when (scoutDiscoveryMode) {
               ScoutDiscoveryMode.MIGRATION_ONLY -> "PumpPortal WebSocket • migration-only PumpSwap/Raydium feed."
-              ScoutDiscoveryMode.GMGN_TRENDING -> "GMGN Frontpage • periodic Trending & Trenches scan across active coins."
-              ScoutDiscoveryMode.HYBRID -> "Hybrid • real-time PumpPortal migrations + periodic GMGN Trending & Trenches scan."
+              ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed • 2s DexScreener Boosts & 2.3s GeckoTerminal Solana pool scan."
+              ScoutDiscoveryMode.HYBRID -> "Hybrid • real-time PumpPortal migrations + 2s Trending Solana feed."
             },
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
@@ -493,7 +496,7 @@ fun SettingsScreen(
           Text(if (effectiveAutoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           val effectiveFastScalp = fullAutoMode || fastScalp
           TerminalSwitchRow(label = "Fast Scalp • Quick Lock & 2m Time-Stop", checked = effectiveFastScalp, onCheckedChange = { fastScalp = it }, enabled = !fullAutoMode)
-          Text(if (effectiveFastScalp) "Qualifies clean GMGN Info + Security entries without waiting for slow 1m candles, starts early 60% profit harvest at +12%, locks breakeven after +12% peak, and exits dead coins at 2 minutes." else "Standard swing timing: requires full 3/3 GMGN modules, locks breakeven after +20% peak, and exits dead coins at 4 minutes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text(if (effectiveFastScalp) "Qualifies clean Info + Security entries immediately, starts early 60% profit harvest at +12%, locks breakeven after +12% peak, and exits dead coins at 2 minutes." else "Standard swing timing: full Analyst verification, locks breakeven after +20% peak, and exits dead coins at 4 minutes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !autoHarvest, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -605,15 +608,65 @@ fun SettingsScreen(
       }
 
       item {
-        AgentConfigSection(title = "GMGN ANALYST • ON-DEMAND", accentColor = AnalystTint) {
+        AgentConfigSection(title = "FAST REST ANALYST • PUMPPORTAL GMGN", accentColor = AnalystTint) {
           Text(
-            text = "GMGN is started only after SCOUT receives a PumpPortal migration event. A temporary WebView captures token-page REST and WebSocket responses for token info, security, holders, traders and 1m candles.",
+            text = "All Scout coins and indexed tokens are audited in <0.5s using DexScreener (price, liquidity, MC, m5 flow & momentum) + RugCheck (mint/freeze, top-10, dev holding, LP lock) without opening WebView.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
           Text(
-            text = "Semaphore(2) concurrent workers • bounded queue (8) • 10-second hard deadline • incomplete snapshots cannot trigger entry. No GMGN or QuickNode API key is required.",
+            text = "4 concurrent REST workers • no Kline GeckoTerminal bottleneck • GMGN WebView focuses exclusively on ultra-fresh unindexed PumpPortal migrations.",
             color = ProfitGreen,
+            style = MaterialTheme.typography.bodySmall
+          )
+        }
+      }
+
+      item {
+        AgentConfigSection(title = "RUGCHECK API KEY • OPTIONAL 3 RPS", accentColor = AnalystTint) {
+          Text(
+            text = if (rugCheckApiKeySaved) {
+              "RugCheck X-API-KEY saved securely • Fast REST security paced at ~2.77 RPS"
+            } else {
+              "Using public RugCheck rate (~1.1 req/s) • Save your RugCheck API key to unlock 3 RPS speed"
+            },
+            color = if (rugCheckApiKeySaved) ProfitGreen else WarningAmber,
+            style = MaterialTheme.typography.bodySmall
+          )
+          OutlinedTextField(
+            value = rugCheckApiKeyInput,
+            onValueChange = { rugCheckApiKeyInput = it },
+            label = { Text("RugCheck API Key") },
+            placeholder = { Text(if (rugCheckApiKeySaved) "Enter a new key to replace saved key" else "Paste RugCheck API key") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
+            colors = terminalTextFieldColors(),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("rugcheck_api_key_input")
+          )
+          Button(
+            onClick = {
+              val key = rugCheckApiKeyInput.trim()
+              if (key.isNotBlank()) {
+                onSaveRugCheckApiKey(key)
+                rugCheckApiKeyInput = ""
+                onShowFeedback("RugCheck API key saved securely")
+              }
+            },
+            enabled = rugCheckApiKeyInput.isNotBlank(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .minimumInteractiveComponentSize()
+              .testTag("save_rugcheck_api_key_button"),
+            colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
+          ) { Text("Save RugCheck API Key") }
+          Text(
+            text = "Sent via X-API-KEY header on /v1/tokens/{mint}/report. Encrypted locally with Android Keystore.",
+            color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
         }

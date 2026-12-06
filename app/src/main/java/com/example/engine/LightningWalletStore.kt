@@ -15,6 +15,7 @@ class LightningWalletStore(context: Context) {
   companion object {
     private const val ALIAS = "telebot_lightning_api_key"
     private const val JUPITER_ALIAS = "telebot_jupiter_api_key"
+    private const val RUGCHECK_ALIAS = "telebot_rugcheck_api_key"
     private const val WITHDRAWAL_ALIAS = "telebot_withdrawal_secret"
     private const val IV_SIZE = 12
   }
@@ -42,6 +43,28 @@ class LightningWalletStore(context: Context) {
     }.getOrNull()
   }
   fun hasJupiterApiKey(): Boolean = !prefs.getString("jupiter_api_key", null).isNullOrBlank()
+
+  @Synchronized fun saveRugCheckApiKey(apiKey: String) {
+    require(apiKey.isNotBlank())
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, secretKey(RUGCHECK_ALIAS))
+    val encrypted = cipher.iv + cipher.doFinal(apiKey.trim().toByteArray(Charsets.UTF_8))
+    prefs.edit().putString("rugcheck_api_key", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
+  }
+  @Synchronized fun rugCheckApiKey(): String? {
+    val stored = prefs.getString("rugcheck_api_key", null) ?: return null
+    return runCatching {
+      val bytes = Base64.decode(stored, Base64.NO_WRAP)
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, secretKey(RUGCHECK_ALIAS), GCMParameterSpec(128, bytes.copyOfRange(0, IV_SIZE)))
+      String(cipher.doFinal(bytes.copyOfRange(IV_SIZE, bytes.size)), Charsets.UTF_8)
+    }.getOrNull()
+  }
+  fun hasRugCheckApiKey(): Boolean = !prefs.getString("rugcheck_api_key", null).isNullOrBlank()
+  @Synchronized fun clearRugCheckApiKey() {
+    prefs.edit().remove("rugcheck_api_key").apply()
+    runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(RUGCHECK_ALIAS) } }
+  }
 
   @Synchronized fun saveWithdrawalPrivateKey(privateKey: String) {
     require(privateKey.isNotBlank())

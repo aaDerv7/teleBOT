@@ -34,8 +34,14 @@ object GmgnDiscoveryParser {
       lower.contains("new_pair") ||
       lower.contains("new_creation") ||
       lower.contains("hot_token") ||
+      lower.contains("trending") ||
+      lower.contains("bluechip") ||
+      lower.contains("swaps") ||
+      lower.contains("/vas/") ||
+      lower.contains("/sol/tokens") ||
       lower.contains("featured") ||
-      lower.contains("/pairs")
+      lower.contains("/pairs") ||
+      lower.contains("__next_data__")
   }
 
   fun parseCandidates(

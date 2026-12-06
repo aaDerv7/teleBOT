@@ -78,8 +78,8 @@ fun AnalystScreen(
       horizontalArrangement = Arrangement.SpaceBetween
     ) {
       Column {
-        Text("GMGN SNAPSHOT ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-        Text("WebView Snapshot • Semaphore(2) • 10s Timeout • 3 Modules", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("HYBRID ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+        Text("Fast REST (DexScreener + RugCheck) • GMGN PumpPortal", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
       }
       Surface(
         color = TerminalSurface,
@@ -111,16 +111,16 @@ fun AnalystScreen(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Text(
             text = if (orchestratorStatus.activeSnapshotCount > 0) {
-              "RUNNING ${orchestratorStatus.activeSnapshotSymbol ?: "Token"} • ${orchestratorStatus.activeSnapshotProgressText ?: "Snapshot..."}"
+              "AUDITING ${orchestratorStatus.activeSnapshotSymbol ?: "Token"} • ${orchestratorStatus.activeSnapshotProgressText ?: "Checking..."}"
             } else {
-              orchestratorStatus.latestGmgnSummary ?: "Standby • Waiting for PumpPortal Scout migration"
+              orchestratorStatus.latestGmgnSummary ?: "Standby • Waiting for Scout or PumpPortal signal"
             },
             color = if (orchestratorStatus.activeSnapshotCount > 0) AnalystTint else TextPrimary,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold
           )
           Text(
-            text = "Slots: ${orchestratorStatus.activeSnapshotCount}/2 active • ${orchestratorStatus.queuedSnapshotCount} queued",
+            text = "Workers: ${orchestratorStatus.activeSnapshotCount}/4 active • ${orchestratorStatus.queuedSnapshotCount} queued",
             color = TextSecondary,
             style = MaterialTheme.typography.labelSmall
           )
@@ -166,7 +166,7 @@ fun AnalystScreen(
       ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text("Belum ada hasil audit", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-          Text("Saat PumpPortal mendeteksi migrasi ke PumpSwap, hasil Security Engine dan data market akan muncul di sini.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Saat Scout atau PumpPortal mendeteksi kandidat baru, hasil Security Engine dan data market akan muncul di sini.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
       }
     } else {
@@ -254,10 +254,17 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Liquidity", audit.liquidityUsd?.let { "$${compact(it)}" } ?: "—")
         Metric("Market Cap", audit.marketCapUsd?.let { "$${compact(it)}" } ?: "—")
-        Metric("1m Kline", if (audit.klineCandleCount > 0) "${audit.klineCandleCount} bars (${audit.klineMomentumPct?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"})" else "—")
+        Metric(
+          if (audit.klineCandleCount > 0) "1m Kline" else "5m Change",
+          when {
+            audit.klineCandleCount > 0 -> "${audit.klineCandleCount} bars (${audit.klineMomentumPct?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"})"
+            audit.momentumPct != null -> String.format(Locale.US, "%+.1f%%", audit.momentumPct)
+            else -> "—"
+          }
+        )
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Metric("GMGN EV", audit.expectedNetReturnPct?.let { "${String.format(Locale.US, "%+.2f", it)}%" } ?: "—")
+        Metric("Est EV", audit.expectedNetReturnPct?.let { "${String.format(Locale.US, "%+.2f", it)}%" } ?: "—")
         Metric("P(profit)", audit.probabilityProfit?.let { "${String.format(Locale.US, "%.1f", it * 100)}%" } ?: "—")
         Metric("Confidence", audit.quantConfidence?.let { "${String.format(Locale.US, "%.0f", it * 100)}%" } ?: "—")
       }

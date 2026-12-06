@@ -11,7 +11,8 @@ data class TokenInfo(
     val sellsCount: Int = 0,
     val holderCount: Int = 0,
     val devAddress: String = "",
-    val devHoldingPercent: Double = 0.0
+    val devHoldingPercent: Double = 0.0,
+    val priceChange5mPct: Double? = null
 )
 
 data class TokenPool(

@@ -14,7 +14,7 @@ enum class TargetPool(val label: String) {
 
 enum class ScoutDiscoveryMode(val label: String) {
   MIGRATION_ONLY("Migrated"),
-  GMGN_TRENDING("GMGN Feed"),
+  GMGN_TRENDING("Trending"),
   HYBRID("Hybrid")
 }
 
