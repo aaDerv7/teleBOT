@@ -64,7 +64,23 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { test ->
+        val localDepsDir = System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")
+          ?: System.getProperty("robolectric.dependency.dir")
+        val offlineFlag = System.getenv("ROBOLECTRIC_OFFLINE")
+          ?: System.getProperty("robolectric.offline")
+        if (!localDepsDir.isNullOrBlank() && file(localDepsDir).isDirectory) {
+          test.systemProperty("robolectric.offline", "true")
+          test.systemProperty("robolectric.dependency.dir", localDepsDir)
+        } else if (!offlineFlag.isNullOrBlank()) {
+          test.systemProperty("robolectric.offline", offlineFlag)
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

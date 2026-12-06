@@ -49,7 +49,58 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Cache Robolectric SDK 34 artifact
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository/org/robolectric
+            .robolectric-deps
+          key: robolectric-14-10818077-i7-v1
+
+      - name: Pre-fetch Robolectric SDK 34 artifact
+        run: |
+          SDK_VER="14-robolectric-10818077-i7"
+          JAR_NAME="android-all-instrumented-${SDK_VER}.jar"
+          POM_NAME="android-all-instrumented-${SDK_VER}.pom"
+          M2_DIR="${HOME}/.m2/repository/org/robolectric/android-all-instrumented/${SDK_VER}"
+          FLAT_DIR="${GITHUB_WORKSPACE}/.robolectric-deps"
+          mkdir -p "${M2_DIR}" "${FLAT_DIR}"
+
+          download_with_mirrors() {
+            local file="$1"
+            local dest="$2"
+            if [ -s "${dest}" ]; then
+              return 0
+            fi
+            for base in \
+              "https://maven-central.storage-download.googleapis.com/maven2" \
+              "https://repo.maven.apache.org/maven2" \
+              "https://repo1.maven.org/maven2"; do
+              local url="${base}/org/robolectric/android-all-instrumented/${SDK_VER}/${file}"
+              if curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -A "Mozilla/5.0 SolBot-CI" "${url}" -o "${dest}.tmp"; then
+                mv "${dest}.tmp" "${dest}"
+                return 0
+              fi
+              rm -f "${dest}.tmp"
+            done
+            return 1
+          }
+
+          download_with_mirrors "${JAR_NAME}" "${M2_DIR}/${JAR_NAME}"
+          download_with_mirrors "${POM_NAME}" "${M2_DIR}/${POM_NAME}"
+          cp -f "${M2_DIR}/${JAR_NAME}" "${FLAT_DIR}/${JAR_NAME}"
+          cp -f "${M2_DIR}/${POM_NAME}" "${FLAT_DIR}/${POM_NAME}"
+          if ! download_with_mirrors "${JAR_NAME}.sha512" "${M2_DIR}/${JAR_NAME}.sha512"; then
+            sha512sum "${M2_DIR}/${JAR_NAME}" | awk '{print $1}' > "${M2_DIR}/${JAR_NAME}.sha512"
+          fi
+          if ! download_with_mirrors "${POM_NAME}.sha512" "${M2_DIR}/${POM_NAME}.sha512"; then
+            sha512sum "${M2_DIR}/${POM_NAME}" | awk '{print $1}' > "${M2_DIR}/${POM_NAME}.sha512"
+          fi
+
       - name: Run Unit Tests
+        env:
+          ROBOLECTRIC_OFFLINE: "true"
+          ROBOLECTRIC_DEPENDENCY_DIR: "${{ github.workspace }}/.robolectric-deps"
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
