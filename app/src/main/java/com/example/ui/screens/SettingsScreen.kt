@@ -60,7 +60,6 @@ import com.example.ui.theme.ScoutTint
 import com.example.ui.theme.SniperTint
 import com.example.ui.theme.TerminalBackground
 import com.example.ui.theme.TerminalBorder
-import com.example.ui.theme.TerminalSurface
 import com.example.ui.theme.TerminalSurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -294,8 +293,8 @@ fun SettingsScreen(
           Text(
             when (scoutDiscoveryMode) {
               ScoutDiscoveryMode.MIGRATION_ONLY -> "PumpPortal WebSocket • migration-only PumpSwap/Raydium feed."
-              ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed • 2s DexScreener Boosts & 2.5s Jupiter V2 keyless scan (yields during open positions)."
-              ScoutDiscoveryMode.HYBRID -> "Hybrid • real-time PumpPortal migrations + 2s Trending Solana feed."
+              ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed • 2.2s DexScreener Boosts + 12s GeckoTerminal trending pools."
+              ScoutDiscoveryMode.HYBRID -> "Hybrid • real-time PumpPortal migrations (GMGN WebView) + DexScreener/GeckoTerminal feed."
             },
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall

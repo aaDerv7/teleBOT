@@ -380,15 +380,6 @@ class TradingRepository(private val database: AppDatabase) {
     database.withTransaction { positionDao.releaseSellClaim(positionId) }
   }
 
-  suspend fun markPositionPendingSell(positionId: Long) {
-    database.withTransaction {
-      val pos = positionDao.getById(positionId) ?: return@withTransaction
-      if (pos.status == PositionStatus.OPEN.name) {
-        positionDao.update(pos.copy(status = PositionStatus.PENDING_SELL.name))
-      }
-    }
-  }
-
   suspend fun closePosition(
     positionId: Long,
     exitPnlPct: Double? = null,
@@ -463,8 +454,8 @@ class TradingRepository(private val database: AppDatabase) {
           currentValueSol = returnedSol,
           closedAtMillis = System.currentTimeMillis(),
           closeReason = when {
-            pos.closeReason?.uppercase()?.let { it in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") } == true -> pos.closeReason
-            reason.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> reason
+            pos.closeReason?.uppercase()?.let { it in TERMINAL_EXIT_REASONS } == true -> pos.closeReason
+            reason.uppercase() in TERMINAL_EXIT_REASONS -> reason
             else -> reason
           },
           confirmedSoldTokenAmount = harvestState?.get(0) ?: initialTokensForFullClose ?: pos.confirmedSoldTokenAmount,
@@ -495,8 +486,8 @@ class TradingRepository(private val database: AppDatabase) {
             )
           } else 0.0,
           closeReason = when {
-            pos.closeReason?.uppercase()?.let { it in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") } == true -> pos.closeReason
-            reason.uppercase() in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE") -> reason
+            pos.closeReason?.uppercase()?.let { it in TERMINAL_EXIT_REASONS } == true -> pos.closeReason
+            reason.uppercase() in TERMINAL_EXIT_REASONS -> reason
             else -> pos.closeReason ?: reason
           },
           confirmedSoldTokenAmount = harvestState?.get(0) ?: pos.confirmedSoldTokenAmount,
@@ -619,5 +610,8 @@ class TradingRepository(private val database: AppDatabase) {
   companion object {
     private const val PRUNE_INTERVAL_MS = 5L * 60L * 1000L
     private const val PORTFOLIO_SNAPSHOT_MIN_INTERVAL_MS = 10_000L
+    private val TERMINAL_EXIT_REASONS = setOf(
+      "SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE", "PANIC_SELL"
+    )
   }
 }

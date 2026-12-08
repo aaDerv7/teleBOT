@@ -116,9 +116,6 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
       }
     }
 
-  suspend fun fetchMarkets(mints: List<String>): Map<String, JupiterRiskSnapshot> =
-    fetchMarketsBatch(mints).snapshots
-
   internal fun parsePriceV3Response(
     rawJson: String,
     requestedByLowercase: Map<String, String>,

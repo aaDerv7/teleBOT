@@ -10,6 +10,14 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+data class GmgnDiscoveredCandidate(
+  val signal: NewPairSignal,
+  val score: Double,
+  val change1mPct: Double,
+  val volumeUsd: Double,
+  val swapsCount: Int
+)
+
 data class TrendingFeedFetchResult(
   val candidates: List<GmgnDiscoveredCandidate> = emptyList(),
   val rateLimitedSources: List<String> = emptyList()

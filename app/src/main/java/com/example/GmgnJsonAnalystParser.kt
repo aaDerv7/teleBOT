@@ -11,88 +11,6 @@ import kotlin.math.abs
  */
 object GmgnJsonAnalystParser {
 
-    /**
-     * Parses the combined JSON payload produced by `window.analyzeTokenInstant(ca)`
-     * containing parallel responses for { info, security, kline, holders, traders }.
-     */
-    fun parseInstantCombinedResult(
-        current: TokenAnalysisResult,
-        combinedJson: String
-    ): TokenAnalysisResult {
-        val trimmed = combinedJson.trim()
-        if (!trimmed.startsWith("{")) return current
-
-        return try {
-            val root = JSONObject(trimmed)
-            var updated = current
-            val ca = root.optString("ca", current.contractAddress).ifBlank { current.contractAddress }
-            if (ca.isNotBlank() && updated.contractAddress.isBlank()) {
-                updated = updated.copy(contractAddress = ca)
-            }
-
-            val sectionHints = listOf(
-                "info" to "https://gmgn.ai/defi/quotation/v1/tokens/sol/$ca",
-                "security" to "https://gmgn.ai/defi/quotation/v1/tokens/security/sol/$ca",
-                "kline" to "https://gmgn.ai/defi/quotation/v1/tokens/kline/sol/$ca?resolution=1m&limit=30",
-            )
-
-            for ((key, urlHint) in sectionHints) {
-                if (!root.has(key) || root.isNull(key)) continue
-                val sectionValue = root.opt(key) ?: continue
-                val sectionJson = when (sectionValue) {
-                    is JSONObject -> sectionValue.toString()
-                    is JSONArray -> sectionValue.toString()
-                    else -> continue
-                }
-                val prevPrice = updated.info.price
-                updated = parseAndMerge(
-                    current = updated,
-                    url = urlHint,
-                    rawJson = sectionJson,
-                    previousPrice = prevPrice
-                )
-            }
-
-            val parsedStatuses = parseEndpointStatuses(root, ca)
-            updated.copy(
-                isAnalyzing = false,
-                lastUpdatedAt = System.currentTimeMillis(),
-                endpointStatuses = if (parsedStatuses.isNotEmpty()) parsedStatuses else updated.endpointStatuses
-            )
-        } catch (_: Exception) {
-            current.copy(isAnalyzing = false)
-        }
-    }
-
-    fun parseEndpointStatuses(root: JSONObject, ca: String): List<EndpointFetchStatus> {
-        val arr = root.optJSONArray("endpointStatuses") ?: return emptyList()
-        val list = mutableListOf<EndpointFetchStatus>()
-        for (i in 0 until arr.length()) {
-            val st = arr.optJSONObject(i) ?: continue
-            val key = st.optString("key", "api")
-            val label = st.optString("label", key.replaceFirstChar { it.uppercase() })
-            val url = st.optString("url", "")
-            val status = st.optInt("status", -1)
-            val ok = st.optBoolean("ok", status in 200..299)
-            val hasData = st.optBoolean("hasData", ok && root.opt(key) != null)
-            val preview = root.opt(key)?.toString()
-                ?: st.optString("rawText", "").ifBlank { st.optString("error", "") }
-            list.add(
-                EndpointFetchStatus(
-                    key = key,
-                    label = label,
-                    url = url,
-                    httpStatus = status,
-                    ok = ok,
-                    hasData = hasData,
-                    responsePreview = preview,
-                    contractAddress = ca
-                )
-            )
-        }
-        return list
-    }
-
     fun parseAndMerge(
         current: TokenAnalysisResult,
         url: String,
@@ -200,28 +118,6 @@ object GmgnJsonAnalystParser {
             lower.contains("hot_token") ||
             lower.contains("featured") ||
             lower.contains("/pairs")
-    }
-
-    fun isTokenDetailEndpoint(url: String): Boolean {
-        if (isFrontpageListEndpoint(url)) return false
-        val lower = url.lowercase(Locale.US)
-        return lower.contains("/tokens/") ||
-            lower.contains("token_info") ||
-            lower.contains("token_stat") ||
-            lower.contains("mutil_window") ||
-            lower.contains("security") ||
-            lower.contains("kline") ||
-            lower.contains("candle") ||
-            lower.contains("token_activity") ||
-            lower.contains("pool")
-    }
-
-    fun classifySourceType(url: String): String {
-        val lower = url.lowercase(Locale.US)
-        return when {
-            lower.startsWith("ws://") || lower.startsWith("wss://") -> "WS"
-            else -> "API"
-        }
     }
 
     fun summarizeEndpoint(url: String): String {
@@ -620,107 +516,6 @@ object GmgnJsonAnalystParser {
         return candles
     }
 
-    private fun extractHolders(
-        objects: List<Pair<String, JSONObject>>,
-        lowerUrl: String
-    ): List<TokenHolder> {
-        val holders = mutableListOf<TokenHolder>()
-        for ((path, obj) in objects) {
-            val p = path.lowercase(Locale.US)
-            val isHolderContext = p.contains("holder") || lowerUrl.contains("holder")
-            val addr = optText(obj, listOf("address", "wallet_address", "owner", "holder_address"))
-            val hasHolderFields = obj.has("amount_percentage") || obj.has("holding_percent") ||
-                obj.has("is_sniper") || obj.has("is_bundler") || obj.has("is_insider") ||
-                (isHolderContext && (obj.has("amount") || obj.has("amount_cur") || obj.has("balance") || obj.has("usd_value") || obj.has("ratio")))
-
-            if (addr.length >= 20 && hasHolderFields && !obj.has("realized_profit") && !obj.has("realized_pnl")) {
-                val tags = extractTagList(obj)
-                val lowerTags = tags.map { it.lowercase(Locale.US) }
-
-                val rawPct = optNum(obj, listOf("holding_percent", "amount_percentage", "percent", "ratio", "share"))
-                val pct = if (rawPct > 0.0) normalizePercent(rawPct) else 0.0
-
-                val isSniper = optBool(obj, "is_sniper", false) ||
-                    optBool(obj, "sniper", false) ||
-                    lowerTags.any { it.contains("sniper") }
-                val isBundler = optBool(obj, "is_bundler", false) ||
-                    optBool(obj, "bundler", false) ||
-                    lowerTags.any { it.contains("bundler") || it.contains("bundle") }
-                val isInsider = optBool(obj, "is_insider", false) ||
-                    optBool(obj, "insider", false) ||
-                    lowerTags.any { it.contains("insider") || it.contains("rat") }
-                val isSmartMoney = optBool(obj, "is_smart_money", false) ||
-                    optBool(obj, "smart_money", false) ||
-                    lowerTags.any { it.contains("smart") }
-
-                holders.add(
-                    TokenHolder(
-                        address = addr,
-                        holdingPercent = pct,
-                        amountTokens = optNum(obj, listOf("amount", "amount_cur", "balance", "token_amount")).coerceAtLeast(0.0),
-                        amountUsd = optNum(obj, listOf("usd_value", "amount_usd", "value_usd")).coerceAtLeast(0.0),
-                        isSniper = isSniper,
-                        isBundler = isBundler,
-                        isInsider = isInsider,
-                        isSmartMoney = isSmartMoney,
-                        tags = tags
-                    )
-                )
-            }
-        }
-        return holders
-    }
-
-    private fun mergeHolders(existing: List<TokenHolder>, incoming: List<TokenHolder>): List<TokenHolder> {
-        val map = LinkedHashMap<String, TokenHolder>()
-        for (h in existing) map[h.address] = h
-        for (h in incoming) map[h.address] = h
-        return map.values.sortedByDescending { it.holdingPercent }.take(100)
-    }
-
-    private fun extractTraders(
-        objects: List<Pair<String, JSONObject>>,
-        lowerUrl: String
-    ): List<TokenTrader> {
-        val traders = mutableListOf<TokenTrader>()
-        for ((path, obj) in objects) {
-            val p = path.lowercase(Locale.US)
-            val isTraderContext = p.contains("trader") || p.contains("profit") ||
-                lowerUrl.contains("trader") || lowerUrl.contains("profit")
-            val addr = optText(obj, listOf("address", "wallet_address", "maker", "trader_address"))
-            val hasPnlFields = obj.has("realized_profit") || obj.has("realized_pnl") ||
-                obj.has("unrealized_profit") || obj.has("unrealized_pnl") ||
-                (isTraderContext && (obj.has("buy_volume_cur") || obj.has("buy_volume") || obj.has("total_buy_usd")))
-
-            if (addr.length >= 20 && hasPnlFields) {
-                val tags = extractTagList(obj).map { it.lowercase(Locale.US) }
-                val isSmartMoney = optBool(obj, "is_smart_money", false) ||
-                    optBool(obj, "smart_money", false) ||
-                    tags.any { it.contains("smart") }
-
-                traders.add(
-                    TokenTrader(
-                        address = addr,
-                        realizedPnl = optSignedNum(obj, listOf("realized_pnl", "realized_profit", "pnl")),
-                        unrealizedPnl = optSignedNum(obj, listOf("unrealized_pnl", "unrealized_profit")),
-                        buyVolume = optNum(obj, listOf("buy_volume", "buy_volume_cur", "total_buy_usd", "buy_usd")).coerceAtLeast(0.0),
-                        sellVolume = optNum(obj, listOf("sell_volume", "sell_volume_cur", "total_sell_usd", "sell_usd")).coerceAtLeast(0.0),
-                        isSmartMoney = isSmartMoney,
-                        txCount = optWhole(obj, listOf("tx_count", "total_trades", "total_trade", "trades")).coerceAtLeast(0)
-                    )
-                )
-            }
-        }
-        return traders
-    }
-
-    private fun mergeTraders(existing: List<TokenTrader>, incoming: List<TokenTrader>): List<TokenTrader> {
-        val map = LinkedHashMap<String, TokenTrader>()
-        for (t in existing) map[t.address] = t
-        for (t in incoming) map[t.address] = t
-        return map.values.sortedByDescending { it.realizedPnl + it.unrealizedPnl }.take(100)
-    }
-
     private fun extractSignals(
         allObjects: List<Pair<String, JSONObject>>,
         lowerUrl: String,
@@ -857,17 +652,6 @@ object GmgnJsonAnalystParser {
             if (!d.isNaN() && d.isFinite() && d >= 0.0) return d
             val s = obj.optString(k, "").trim().toDoubleOrNull()
             if (s != null && s.isFinite() && s >= 0.0) return s
-        }
-        return 0.0
-    }
-
-    private fun optSignedNum(obj: JSONObject, keys: List<String>): Double {
-        for (k in keys) {
-            if (!obj.has(k) || obj.isNull(k)) continue
-            val d = obj.optDouble(k, Double.NaN)
-            if (!d.isNaN() && d.isFinite()) return d
-            val s = obj.optString(k, "").trim().toDoubleOrNull()
-            if (s != null && s.isFinite()) return s
         }
         return 0.0
     }

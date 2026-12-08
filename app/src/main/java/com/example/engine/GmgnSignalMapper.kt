@@ -1,10 +1,8 @@
 package com.example.engine
 
 import com.example.SnapshotOutcome
-import com.example.SnapshotStatus
 import com.example.TokenAnalysisResult
 import com.example.domain.model.AgentConfig
-import com.example.domain.model.TargetPool
 import java.util.Locale
 
 data class GmgnMappedEvaluation(

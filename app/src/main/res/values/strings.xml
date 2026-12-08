@@ -10,8 +10,6 @@
 
     <!-- Dashboard -->
     <string name="dashboard_network_cash_fmt">solana • %.4f SOL free cash</string>
-    <string name="mode_paper">PAPER MODE</string>
-    <string name="mode_live">LIVE MODE</string>
     <string name="agents_header">Agents</string>
     <string name="agents_running_fmt">%d running</string>
     <string name="agent_scout_title">Scout</string>
@@ -19,10 +17,6 @@
     <string name="agent_sniper_title">Sniper</string>
     <string name="agent_risk_title">Risk</string>
     <string name="agent_bank_title">Bank</string>
-    <string name="status_watching">watching</string>
-    <string name="status_ready">ready</string>
-    <string name="status_armed">armed</string>
-    <string name="status_idle">idle</string>
 
     <!-- Settings -->
     <string name="settings_title">5-Agent Configuration</string>
@@ -40,5 +34,4 @@
 
     <string name="fgs_channel_name">SolBot Trading Engine</string>
     <string name="fgs_channel_desc">Keeps the 5-agent trading orchestrator active</string>
-    <string name="fgs_notification_title">SolBot Engine Active</string>
 </resources>

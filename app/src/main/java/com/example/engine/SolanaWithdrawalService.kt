@@ -31,9 +31,6 @@ class SolanaWithdrawalService(
 ) {
   private val connection by lazy { Connection(RpcUrl.MAINNET) }
 
-  suspend fun verifyAndStorePrivateKey(privateKey: String): Boolean =
-    verifyAndStorePrivateKeyDetailed(privateKey).first
-
   suspend fun verifyAndStorePrivateKeyDetailed(privateKey: String): Pair<Boolean, String?> = withContext(Dispatchers.IO) {
     val result = runCatching {
       val connected = walletStore.publicAddress()?.takeIf { it.isNotBlank() }

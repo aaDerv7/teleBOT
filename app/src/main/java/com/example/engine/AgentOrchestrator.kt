@@ -16,7 +16,6 @@ import com.example.domain.model.AgentStatus
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.ScoutDiscoveryMode
-import com.example.domain.model.TargetPool
 import com.example.engine.DynamicExitPolicy
 import com.example.engine.DynamicHarvestPolicy
 import com.example.engine.DynamicExitTrigger
@@ -27,9 +26,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -152,7 +149,7 @@ class AgentOrchestrator(
   private val riskMintPool = RiskMintPool(maxPoolSize = JupiterRiskClient.MAX_MINTS_PER_BATCH)
   private val exitConfirmationTracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
-  private val reentryCandidateMints = ConcurrentHashMap.newKeySet<String>()
+  private val panicSoldMintKeys = ConcurrentHashMap.newKeySet<String>()
   private val reentryRiskWatchlist = ConcurrentHashMap<String, ReentryRiskWatch>()
   private val _analystAudits = MutableStateFlow<List<AnalystAuditRecord>>(emptyList())
   private val analystAuditsLock = Any()
@@ -215,7 +212,7 @@ class AgentOrchestrator(
     val configListenerJob = scope.launch {
       val scoutLabel = when (cfg.scoutDiscoveryMode) {
         ScoutDiscoveryMode.MIGRATION_ONLY -> "PumpPortal New Migrated Coin"
-        ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed (DexScreener + Jupiter V2)"
+        ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed (DexScreener + GeckoTerminal)"
         ScoutDiscoveryMode.HYBRID -> "Hybrid (PumpPortal + Trending Feed)"
       }
       repository.addLog(
@@ -382,7 +379,7 @@ class AgentOrchestrator(
             if (mintLower in activeMints || mintLower in recentAudits || mintLower in activeSnapshots) continue
             val lastSeen = gmgnScoutCooldowns[mintLower]
             if (lastSeen != null && nowMs - lastSeen < GMGN_SCOUT_COOLDOWN_MS) continue
-            if (repository.hasTerminalExitForMint(mint, isPaper = isPaper)) continue
+            if (isMintBlockedFromEntry(mint, isPaper = isPaper)) continue
 
             gmgnScoutCooldowns[mintLower] = nowMs
             submitted++
@@ -437,11 +434,22 @@ class AgentOrchestrator(
     }
   }
 
+  private fun mintModeKey(mint: String, isPaper: Boolean): String =
+    "${if (isPaper) "P" else "L"}:${mint.lowercase(Locale.US)}"
+
+  private suspend fun isMintBlockedFromEntry(mint: String, isPaper: Boolean): Boolean =
+    mintModeKey(mint, isPaper) in panicSoldMintKeys ||
+      repository.hasTerminalExitForMint(mint, isPaper)
+
   suspend fun panicSell(position: PositionEntity) {
+    panicSoldMintKeys.add(mintModeKey(position.contractAddress, position.isPaper))
+    val mintLower = position.contractAddress.lowercase(Locale.US)
+    gmgnScoutCooldowns[mintLower] = System.currentTimeMillis()
+    reentryRiskWatchlist.remove(mintLower)?.deferred?.cancel()
     val baseConfig = _currentConfig.value
     val walletBalance = repository.getWalletOnce(isPaper = position.isPaper).solBalance.coerceAtLeast(0.0)
     val config = applyCapitalProfile(walletBalance, baseConfig)
-    repository.addLog(AgentType.RISK, LogLevel.WARN, "PANIC SELL triggered for ${position.symbol}", position.contractAddress)
+    repository.addLog(AgentType.RISK, LogLevel.WARN, "PANIC SELL triggered for ${position.symbol} • re-entry permanently locked", position.contractAddress)
     if (!position.isPaper) {
       executeLiveSell(
         position = position,
@@ -477,6 +485,7 @@ class AgentOrchestrator(
   ) {
     if (config.scoutDiscoveryMode == ScoutDiscoveryMode.GMGN_TRENDING) return
     val mintLower = migration.mint.lowercase(Locale.US)
+    if (isMintBlockedFromEntry(migration.mint, isPaper = !config.isLiveMode)) return
     gmgnScoutCooldowns[mintLower] = System.currentTimeMillis()
     if (activeSnapshotLabels.keys.any { it.equals(migration.mint, ignoreCase = true) }) return
     val pool = when {
@@ -570,7 +579,10 @@ class AgentOrchestrator(
   }
 
   private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
-    reentryCandidateMints.remove(candidate.contractAddress)
+    if (isMintBlockedFromEntry(candidate.contractAddress, isPaper = !config.isLiveMode)) {
+      recordGmgnSkipped(candidate, "Mint locked after terminal exit or Panic Sell")
+      return
+    }
     val isPumpPortalMigration = candidate.isPumpPortalMigration || candidate.migrationSignature != null
     val maxQueueAgeMs = if (isPumpPortalMigration) 20_000L else 45_000L
     if (System.currentTimeMillis() - candidate.firstSeenAtMs > maxQueueAgeMs) {
@@ -1037,9 +1049,9 @@ class AgentOrchestrator(
   ) {
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     val isPaper = !inputConfig.isLiveMode
-    if (repository.hasTerminalExitForMint(initialReport.mint, isPaper)) {
+    if (isMintBlockedFromEntry(initialReport.mint, isPaper)) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "BUY BLOCKED • ${initialReport.symbol} • mint permanently locked after STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE",
+        "BUY BLOCKED • ${initialReport.symbol} • mint permanently locked after STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE / PANIC_SELL",
         initialReport.mint)
       return
     }
@@ -1080,9 +1092,9 @@ class AgentOrchestrator(
         "SEQUENCE COMPLETE • ${report.symbol} • max entries reached ($completedEntries/$mintLimit)", report.mint)
       return
     }
-    if (repository.hasTerminalExitForMint(report.mint, isPaper)) {
+    if (isMintBlockedFromEntry(report.mint, isPaper)) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "SEQUENCE HALTED • ${report.symbol} • previous terminal exit (STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE)", report.mint)
+        "SEQUENCE HALTED • ${report.symbol} • previous terminal exit (STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE / PANIC_SELL)", report.mint)
       return
     }
     if (completedEntries > 0) {
@@ -1148,7 +1160,7 @@ class AgentOrchestrator(
           calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
         }
       }
-      if (repository.hasTerminalExitForMint(report.mint, isPaper)) {
+      if (isMintBlockedFromEntry(report.mint, isPaper)) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "PAPER BUY CANCELLED • mint terminal lock became active before execution", report.mint)
         return
@@ -1326,7 +1338,7 @@ class AgentOrchestrator(
     var releaseReservation = true
     try {
       val submissionStartedAt = System.currentTimeMillis()
-      if (repository.hasTerminalExitForMint(report.mint, isPaper = false)) {
+      if (isMintBlockedFromEntry(report.mint, isPaper = false)) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "LIVE BUY CANCELLED • mint terminal lock became active before execution", report.mint)
         return
@@ -2951,7 +2963,7 @@ class AgentOrchestrator(
     // Re-entry stays inside Sniper: use the last confirmed SELL snapshot as the
     // historical anchor, then refresh only current market conditions. No Analyst rerun.
     if (closed.status == "CLOSED" && closed.realizedPnlSol > 0.0 &&
-      !isTerminalReentryExit(reason) && !repository.hasTerminalExitForMint(closed.contractAddress, closed.isPaper)) {
+      !isTerminalReentryExit(reason) && !isMintBlockedFromEntry(closed.contractAddress, closed.isPaper)) {
       val latestConfig = _currentConfig.value
       if (latestConfig.engineEnabled) {
         // Let this RISK cycle finish; the next shared batch supplies the re-entry quote.
@@ -2961,11 +2973,14 @@ class AgentOrchestrator(
   }
 
   private fun isTerminalReentryExit(reason: String?): Boolean =
-    reason?.uppercase(Locale.US) in setOf("SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE", "TIME_STOP", "BREAKEVEN_STOP")
+    reason?.uppercase(Locale.US) in setOf(
+      "SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE",
+      "TIME_STOP", "BREAKEVEN_STOP", "PANIC_SELL"
+    )
 
   private suspend fun dispatchReentryToSniper(position: PositionEntity, config: AgentConfig) {
     if (isTerminalReentryExit(position.closeReason) ||
-      repository.hasTerminalExitForMint(position.contractAddress, position.isPaper)) {
+      isMintBlockedFromEntry(position.contractAddress, position.isPaper)) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "RE-ENTRY PERMANENTLY BLOCKED • ${position.symbol} • terminal exit ${position.closeReason}",
         position.contractAddress)
@@ -3044,7 +3059,6 @@ class AgentOrchestrator(
     val wins = returns.filter { it > 0.05 }
     val losses = returns.filter { it < -0.05 }
     val breakeven = returns.size - wins.size - losses.size
-    val tradeSize = config.tradeSizeSol.coerceAtLeast(0.001)
     // Closed-position returns are already net of recorded/estimated execution costs.
     // Do not subtract round-trip fees a second time when deriving expected return.
     val baseProbability = ProbabilityEngine.estimate(
