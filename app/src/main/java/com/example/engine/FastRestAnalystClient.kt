@@ -54,7 +54,9 @@ class FastRestAnalystClient(
       val totalSupply: Double,
       val devAddress: String,
       val devHoldingPercent: Double,
-      val hasSecurityFields: Boolean
+      val hasSecurityFields: Boolean,
+      val priceUsd: Double = 0.0,
+      val totalMarketLiquidityUsd: Double = 0.0
     )
 
     fun parseDexScreenerTokenSnapshot(rawJson: String, mint: String): DexMarketParsed? {
@@ -228,6 +230,9 @@ class FastRestAnalystClient(
           else -> "UNKNOWN"
         }
 
+        val rugPriceUsd = root.optDouble("price", Double.NaN).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val rugTotalLiqUsd = root.optDouble("totalMarketLiquidity", Double.NaN).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+
         RugCheckParsed(
           security = TokenSecurity(
             rugRatio = rugRatio,
@@ -240,7 +245,9 @@ class FastRestAnalystClient(
           totalSupply = uiSupply,
           devAddress = creator,
           devHoldingPercent = devHoldingPct,
-          hasSecurityFields = hasMintField && hasFreezeField && topHoldersArr != null
+          hasSecurityFields = hasMintField && hasFreezeField && topHoldersArr != null,
+          priceUsd = rugPriceUsd,
+          totalMarketLiquidityUsd = rugTotalLiqUsd
         )
       } catch (_: Exception) {
         null
@@ -290,7 +297,13 @@ class FastRestAnalystClient(
     mint: String,
     fallbackSymbol: String = "",
     fallbackPool: String = "PumpSwap",
-    poolAddressHint: String? = null
+    poolAddressHint: String? = null,
+    fallbackLiquidityUsd: Double = 0.0,
+    fallbackMarketCapUsd: Double = 0.0,
+    fallbackBuysCount: Int = 0,
+    fallbackSellsCount: Int = 0,
+    fallbackPriceChange5mPct: Double = 0.0,
+    fallbackVolumeUsd: Double = 0.0
   ): SnapshotOutcome = withContext(Dispatchers.IO) {
     val cleanMint = mint.trim()
     val startMs = System.currentTimeMillis()
@@ -328,7 +341,25 @@ class FastRestAnalystClient(
     val resolvedSupply = rugParsed?.totalSupply?.takeIf { it > 0.0 }
       ?: dexParsed?.info?.totalSupply?.takeIf { it > 0.0 }
       ?: 0.0
-    val baseInfo = dexParsed?.info ?: TokenInfo(symbol = fallbackSymbol, totalSupply = resolvedSupply)
+    val resolvedFallbackLiq = fallbackLiquidityUsd.takeIf { it.isFinite() && it > 0.0 }
+      ?: rugParsed?.totalMarketLiquidityUsd?.takeIf { it > 0.0 }
+      ?: 0.0
+    val resolvedFallbackPrice = when {
+      rugParsed != null && rugParsed.priceUsd > 0.0 -> rugParsed.priceUsd
+      resolvedSupply > 0.0 && fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0 ->
+        fallbackMarketCapUsd / resolvedSupply
+      else -> 0.0
+    }
+    val baseInfo = dexParsed?.info ?: TokenInfo(
+      symbol = fallbackSymbol,
+      price = resolvedFallbackPrice,
+      liquidity = resolvedFallbackLiq,
+      totalSupply = resolvedSupply,
+      volume24h = fallbackVolumeUsd.coerceAtLeast(0.0),
+      buysCount = fallbackBuysCount.coerceAtLeast(0),
+      sellsCount = fallbackSellsCount.coerceAtLeast(0),
+      priceChange5mPct = fallbackPriceChange5mPct.takeIf { it.isFinite() } ?: 0.0
+    )
     val mergedInfo = baseInfo.copy(
       symbol = baseInfo.symbol.ifBlank { fallbackSymbol },
       totalSupply = resolvedSupply,
@@ -337,7 +368,8 @@ class FastRestAnalystClient(
     )
     val mergedPool = dexParsed?.pool ?: TokenPool(
       poolAddress = resolvedPoolAddress.orEmpty(),
-      dexName = fallbackPool
+      dexName = fallbackPool,
+      liquidityDepthUsd = resolvedFallbackLiq
     )
     val mergedSecurity = rugParsed?.security ?: TokenSecurity()
 

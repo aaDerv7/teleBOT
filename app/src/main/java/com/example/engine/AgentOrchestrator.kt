@@ -582,7 +582,13 @@ class AgentOrchestrator(
       mint = candidate.contractAddress,
       fallbackSymbol = candidate.symbol,
       fallbackPool = candidate.pool,
-      poolAddressHint = candidate.poolAddressHint
+      poolAddressHint = candidate.poolAddressHint,
+      fallbackLiquidityUsd = candidate.liquidityUsd,
+      fallbackMarketCapUsd = candidate.marketCapUsd,
+      fallbackBuysCount = candidate.buysCount,
+      fallbackSellsCount = candidate.sellsCount,
+      fallbackPriceChange5mPct = candidate.priceChange5mPct,
+      fallbackVolumeUsd = candidate.volumeUsd
     )
     val restInfoReady = restOutcome.endpointStatuses.any { it.key == "info" && it.hasData }
     val restSecurityReady = restOutcome.endpointStatuses.any { it.key == "security" && it.hasData }

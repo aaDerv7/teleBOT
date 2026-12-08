@@ -8,5 +8,9 @@ data class NewPairSignal(
   val pool: String,
   val migrationSignature: String? = null,
   val firstSeenAtMs: Long = System.currentTimeMillis(),
-  val poolAddressHint: String? = null
+  val poolAddressHint: String? = null,
+  val buysCount: Int = 0,
+  val sellsCount: Int = 0,
+  val priceChange5mPct: Double = 0.0,
+  val volumeUsd: Double = 0.0
 )

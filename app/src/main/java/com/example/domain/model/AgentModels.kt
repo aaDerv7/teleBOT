@@ -118,22 +118,19 @@ data class AgentConfig(
   fun effectiveAllowedPools(): Set<TargetPool> {
     val active = allowedPools.ifEmpty { setOf(targetPool) }
     return if (TargetPool.ALL in active) {
-      setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
+      setOf(TargetPool.ALL)
     } else {
       active
     }
   }
 
-  fun allowsAllPools(): Boolean {
-    val active = allowedPools.ifEmpty { setOf(targetPool) }
-    return TargetPool.ALL in active ||
-      (TargetPool.PUMPSWAP in active && TargetPool.PUMPFUN in active && TargetPool.RAYDIUM in active)
-  }
+  fun allowsAllPools(): Boolean =
+    TargetPool.ALL in effectiveAllowedPools()
 
   fun matchesAllowedPool(rawOrNormalizedPool: String): Boolean {
     if (allowsAllPools()) return true
     val lower = rawOrNormalizedPool.trim().lowercase()
-    if (lower.isBlank() || lower == "unknown") return true
+    if (lower.isBlank() || lower == "unknown") return false
     val active = effectiveAllowedPools()
     val isPumpSwap = lower.contains("pumpswap") || lower.contains("pump_swap") || lower.contains("pump-amm")
     val isPumpFun = !isPumpSwap && (lower.contains("pump.fun") || lower.contains("pumpfun") || lower == "pump")

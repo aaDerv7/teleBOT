@@ -86,7 +86,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       ?.toSet()
       ?.takeIf { it.isNotEmpty() }
       ?: if (pool == TargetPool.ALL) {
-        setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
+        setOf(TargetPool.ALL)
       } else {
         setOf(pool)
       }

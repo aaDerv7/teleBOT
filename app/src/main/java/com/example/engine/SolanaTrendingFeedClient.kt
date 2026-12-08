@@ -144,7 +144,11 @@ class SolanaTrendingFeedClient {
             pool = normalizedPool,
             migrationSignature = null,
             firstSeenAtMs = nowMillis,
-            poolAddressHint = poolAddress
+            poolAddressHint = poolAddress,
+            buysCount = buys,
+            sellsCount = sells,
+            priceChange5mPct = change5m,
+            volumeUsd = volume5m
           ),
           score = score,
           change1mPct = change5m,
@@ -245,7 +249,11 @@ class SolanaTrendingFeedClient {
               pool = normalizedPool,
               migrationSignature = null,
               firstSeenAtMs = nowMillis,
-              poolAddressHint = poolAddress
+              poolAddressHint = poolAddress,
+              buysCount = buys,
+              sellsCount = sells,
+              priceChange5mPct = change5m,
+              volumeUsd = volume5m
             ),
             score = score,
             change1mPct = change5m,
@@ -266,7 +274,7 @@ class SolanaTrendingFeedClient {
     private fun resolveEffectivePools(targetPool: TargetPool, allowedPools: Set<TargetPool>): Set<TargetPool> {
       val base = allowedPools.ifEmpty { setOf(targetPool) }
       return if (TargetPool.ALL in base) {
-        setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
+        setOf(TargetPool.ALL)
       } else {
         base
       }
@@ -298,7 +306,7 @@ class SolanaTrendingFeedClient {
       allowedPools: Set<TargetPool>
     ): Boolean {
       if (TargetPool.ALL in allowedPools || allowedPools.isEmpty()) return true
-      if (rawDex.isBlank()) return true
+      if (rawDex.isBlank()) return false
       val isPumpSwap = normalizedPool.equals("PumpSwap", ignoreCase = true) ||
         rawDex.contains("pumpswap", true) || rawDex.contains("pump_swap", true) || rawDex.contains("pump-amm", true)
       val isPumpFun = !isPumpSwap && (normalizedPool.equals("Pump.fun", ignoreCase = true) || rawDex.contains("pump", true))

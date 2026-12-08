@@ -208,4 +208,87 @@ class SolanaTrendingFeedClientTest {
     assertEquals("Pump.fun", candidates[1].signal.pool)
     assertTrue(candidates[0].score > candidates[1].score)
   }
+
+  @Test
+  fun blocksMeteoraAndOrcaWhenThreeSpecificPoolsSelected() {
+    val pumpMint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val meteoraMint = "9xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsV"
+    val orcaMint = "6xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsY"
+
+    val raw = """
+      {
+        "data": [
+          {
+            "id": "solana_p1",
+            "attributes": {
+              "name": "PUMPY / SOL",
+              "address": "7GeckoPair222222222222222222222222222222222",
+              "reserve_in_usd": "20000.0",
+              "market_cap_usd": "45000.0",
+              "price_change_percentage": {"m5": "10.0"},
+              "transactions": {"m5": {"buys": 30, "sells": 8}},
+              "volume_usd": {"m5": "6000.0"}
+            },
+            "relationships": {
+              "base_token": {"data": {"id": "solana_$pumpMint"}},
+              "dex": {"data": {"id": "pumpswap"}}
+            }
+          },
+          {
+            "id": "solana_p2",
+            "attributes": {
+              "name": "DOLLY / SOL",
+              "address": "8MetPair33333333333333333333333333333333333",
+              "reserve_in_usd": "22000.0",
+              "market_cap_usd": "48000.0",
+              "price_change_percentage": {"m5": "14.0"},
+              "transactions": {"m5": {"buys": 40, "sells": 10}},
+              "volume_usd": {"m5": "7000.0"}
+            },
+            "relationships": {
+              "base_token": {"data": {"id": "solana_$meteoraMint"}},
+              "dex": {"data": {"id": "meteora-dbc"}}
+            }
+          },
+          {
+            "id": "solana_p3",
+            "attributes": {
+              "name": "ORCACAT / SOL",
+              "address": "9OrcaPair4444444444444444444444444444444444",
+              "reserve_in_usd": "25000.0",
+              "market_cap_usd": "50000.0",
+              "price_change_percentage": {"m5": "16.0"},
+              "transactions": {"m5": {"buys": 45, "sells": 9}},
+              "volume_usd": {"m5": "8000.0"}
+            },
+            "relationships": {
+              "base_token": {"data": {"id": "solana_$orcaMint"}},
+              "dex": {"data": {"id": "orca"}}
+            }
+          }
+        ]
+      }
+    """.trimIndent()
+
+    val specificThree = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM)
+    val filtered = SolanaTrendingFeedClient.parseGeckoTrendingPools(
+      rawJson = raw,
+      targetPool = TargetPool.PUMPSWAP,
+      maxMarketCapUsd = 100_000.0,
+      maxResults = 6,
+      nowMillis = 77_000L,
+      allowedPools = specificThree
+    )
+    assertEquals(listOf(pumpMint), filtered.map { it.signal.contractAddress })
+
+    val allAllowed = SolanaTrendingFeedClient.parseGeckoTrendingPools(
+      rawJson = raw,
+      targetPool = TargetPool.ALL,
+      maxMarketCapUsd = 100_000.0,
+      maxResults = 6,
+      nowMillis = 77_000L,
+      allowedPools = setOf(TargetPool.ALL)
+    )
+    assertEquals(3, allAllowed.size)
+  }
 }

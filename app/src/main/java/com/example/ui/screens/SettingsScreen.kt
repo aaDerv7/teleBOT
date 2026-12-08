@@ -441,8 +441,7 @@ fun SettingsScreen(
             style = MaterialTheme.typography.labelMedium,
             color = TextSecondary
           )
-          val specificPools = listOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM)
-          val allSelected = TargetPool.ALL in allowedPools || specificPools.all { it in allowedPools }
+          val allSelected = TargetPool.ALL in allowedPools
           Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TargetPool.entries.chunked(2).forEach { rowPools ->
               Row(
@@ -453,7 +452,7 @@ fun SettingsScreen(
                   val selected = if (pool == TargetPool.ALL) {
                     allSelected
                   } else {
-                    (!allSelected && pool in allowedPools) || (allSelected && pool != TargetPool.ALL)
+                    !allSelected && pool in allowedPools
                   }
                   Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -469,7 +468,7 @@ fun SettingsScreen(
                       .testTag("pool_filter_${pool.name.lowercase()}")
                       .clickable {
                         if (pool == TargetPool.ALL) {
-                          allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
+                          allowedPools = setOf(TargetPool.ALL)
                           targetPool = TargetPool.ALL
                         } else {
                           val nextSpecific = if (allSelected) {
@@ -483,13 +482,8 @@ fun SettingsScreen(
                             }
                             currentSpecific
                           }
-                          if (specificPools.all { it in nextSpecific }) {
-                            allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
-                            targetPool = TargetPool.ALL
-                          } else {
-                            allowedPools = nextSpecific
-                            targetPool = nextSpecific.first()
-                          }
+                          allowedPools = nextSpecific
+                          targetPool = nextSpecific.first()
                         }
                       }
                   ) {
@@ -508,8 +502,13 @@ fun SettingsScreen(
               }
             }
           }
+          val activeFilterLabel = if (allSelected) {
+            "All Pools (includes Meteora, Orca, etc.)"
+          } else {
+            allowedPools.filter { it != TargetPool.ALL }.joinToString(" + ") { it.label } + " only (blocks Meteora & Orca)"
+          }
           Text(
-            text = "Only selected DEX/launchpads pass Analyst into Sniper & Risk • RugCheck Warn with Net EV > 0% passes automatically.",
+            text = "Active: $activeFilterLabel • Only selected DEX/launchpads pass Analyst into Sniper & Risk; RugCheck Warn with Net EV > 0% passes automatically.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
