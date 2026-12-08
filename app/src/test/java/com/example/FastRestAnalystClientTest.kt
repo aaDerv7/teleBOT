@@ -68,6 +68,8 @@ class FastRestAnalystClientTest {
         "freezeAuthority": null,
         "creatorBalance": 0,
         "score_normalised": 4,
+        "price": 0.000048,
+        "totalMarketLiquidity": 24500.0,
         "token": {"supply": 1000000000000000, "decimals": 6},
         "topHolders": [
           {"address": "PoolPump111", "pct": 35.0},
@@ -90,6 +92,8 @@ class FastRestAnalystClientTest {
     assertEquals(10.0, safe.security.top10HolderPercent, 0.01)
     assertEquals(0.0, safe.devHoldingPercent, 0.01)
     assertEquals(1_000_000_000.0, safe.totalSupply, 1.0)
+    assertEquals(0.000048, safe.priceUsd, 0.000001)
+    assertEquals(24500.0, safe.totalMarketLiquidityUsd, 0.1)
 
     val dangerJson = """
       {

@@ -497,7 +497,8 @@ class AgentOrchestrator(
       pool = pool,
       migrationSignature = migration.signature.takeIf { it.isNotBlank() },
       firstSeenAtMs = System.currentTimeMillis(),
-      poolAddressHint = migration.pool.takeIf { it.isNotBlank() && !it.equals("PumpSwap", true) && !it.equals("Raydium", true) }
+      poolAddressHint = migration.pool.takeIf { it.isNotBlank() && !it.equals("PumpSwap", true) && !it.equals("Raydium", true) },
+      isPumpPortalMigration = true
     )
     // Publish the pair to the UI/Analyst queue before writing non-critical log rows.
     processScoutSignal(signal, config)
@@ -570,69 +571,70 @@ class AgentOrchestrator(
 
   private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
     reentryCandidateMints.remove(candidate.contractAddress)
-    val isPumpPortalMigration = candidate.migrationSignature != null
+    val isPumpPortalMigration = candidate.isPumpPortalMigration || candidate.migrationSignature != null
     val maxQueueAgeMs = if (isPumpPortalMigration) 20_000L else 45_000L
     if (System.currentTimeMillis() - candidate.firstSeenAtMs > maxQueueAgeMs) {
       recordGmgnSkipped(candidate, "Candidate expired in queue before Analyst started")
       return
     }
 
-    // 1) Try sub-second Fast REST Analyst (DexScreener + RugCheck) first without touching WebView.
-    val restOutcome = fastRestAnalyst.analyzeToken(
-      mint = candidate.contractAddress,
-      fallbackSymbol = candidate.symbol,
-      fallbackPool = candidate.pool,
-      poolAddressHint = candidate.poolAddressHint,
-      fallbackLiquidityUsd = candidate.liquidityUsd,
-      fallbackMarketCapUsd = candidate.marketCapUsd,
-      fallbackBuysCount = candidate.buysCount,
-      fallbackSellsCount = candidate.sellsCount,
-      fallbackPriceChange5mPct = candidate.priceChange5mPct,
-      fallbackVolumeUsd = candidate.volumeUsd
-    )
-    val restInfoReady = restOutcome.endpointStatuses.any { it.key == "info" && it.hasData }
-    val restSecurityReady = restOutcome.endpointStatuses.any { it.key == "security" && it.hasData }
-    if (restInfoReady && restSecurityReady) {
-      val persistedTicks = repository.getMarketTicks(candidate.contractAddress).map {
-        MarketTick(
-          timestampMillis = it.timestampMillis,
-          price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
-          liquidityUsd = it.liquidityUsd,
-          buyVolumeUsd = it.buyVolumeUsd,
-          sellVolumeUsd = it.sellVolumeUsd,
-          buyCount = it.buyCount,
-          sellCount = it.sellCount,
-          source = it.source
-        )
-      }
-      val mappedRest = GmgnSignalMapper.mapOutcome(
+    if (!isPumpPortalMigration) {
+      // 1) Scout trending candidates use zero-WebView Fast REST (Scout telemetry + RugCheck, DexScreener fallback).
+      val restOutcome = fastRestAnalyst.analyzeToken(
         mint = candidate.contractAddress,
         fallbackSymbol = candidate.symbol,
         fallbackPool = candidate.pool,
-        outcome = restOutcome,
-        config = config,
-        persistedTicks = persistedTicks
+        poolAddressHint = candidate.poolAddressHint,
+        fallbackPriceUsd = candidate.priceUsd,
+        fallbackLiquidityUsd = candidate.liquidityUsd,
+        fallbackMarketCapUsd = candidate.marketCapUsd,
+        fallbackBuysCount = candidate.buysCount,
+        fallbackSellsCount = candidate.sellsCount,
+        fallbackPriceChange5mPct = candidate.priceChange5mPct,
+        fallbackVolumeUsd = candidate.volumeUsd
       )
-      evaluateMappedCandidate(candidate, config, mappedRest)
-      repository.addLog(
-        AgentType.ANALYST,
-        LogLevel.INFO,
-        "FAST REST ANALYST • ${mappedRest.market.symbol} • ${mappedRest.elapsedMs}ms • ${mappedRest.signalAction} • EV ${formatSignedPct(mappedRest.expectedEvPct)} • Risk ${mappedRest.compositeRiskScore.toInt()}",
-        candidate.contractAddress
-      )
-      return
-    }
+      val restInfoReady = restOutcome.endpointStatuses.any { it.key == "info" && it.hasData }
+      val restSecurityReady = restOutcome.endpointStatuses.any { it.key == "security" && it.hasData }
+      if (restInfoReady && restSecurityReady) {
+        val persistedTicks = repository.getMarketTicks(candidate.contractAddress).map {
+          MarketTick(
+            timestampMillis = it.timestampMillis,
+            price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
+            liquidityUsd = it.liquidityUsd,
+            buyVolumeUsd = it.buyVolumeUsd,
+            sellVolumeUsd = it.sellVolumeUsd,
+            buyCount = it.buyCount,
+            sellCount = it.sellCount,
+            source = it.source
+          )
+        }
+        val mappedRest = GmgnSignalMapper.mapOutcome(
+          mint = candidate.contractAddress,
+          fallbackSymbol = candidate.symbol,
+          fallbackPool = candidate.pool,
+          outcome = restOutcome,
+          config = config,
+          persistedTicks = persistedTicks
+        )
+        evaluateMappedCandidate(candidate, config, mappedRest)
+        repository.addLog(
+          AgentType.ANALYST,
+          LogLevel.INFO,
+          "FAST REST ANALYST • ${mappedRest.market.symbol} • ${mappedRest.elapsedMs}ms • ${mappedRest.signalAction} • EV ${formatSignedPct(mappedRest.expectedEvPct)} • Risk ${mappedRest.compositeRiskScore.toInt()}",
+          candidate.contractAddress
+        )
+        return
+      }
 
-    // 2) Dedicate GMGN WebView fallback exclusively to fresh PumpPortal migrations not yet indexed on REST APIs.
-    if (!isPumpPortalMigration) {
       val statusSummary = restOutcome.endpointStatuses.joinToString(" • ") { it.statusText }
       recordGmgnSkipped(candidate, "Fast REST incomplete ($statusSummary)")
       return
     }
 
+    // 2) Fresh PumpPortal migrations go directly to GMGN WebView without waiting on REST indexing delay.
     val analyzer = gmgnSnapshotAnalyzer
     if (analyzer == null) {
-      recordGmgnSkipped(candidate, "GMGN WebView host is not attached; PumpPortal fallback skipped")
+      recordGmgnSkipped(candidate, "GMGN WebView host is not attached; PumpPortal snapshot skipped")
       return
     }
 
@@ -645,7 +647,7 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.ANALYST,
         LogLevel.INFO,
-        "GMGN PUMPPORTAL FALLBACK • ${candidate.symbol} • REST unindexed (${restOutcome.elapsedMs}ms) • 10s deadline",
+        "GMGN PUMPPORTAL DIRECT • ${candidate.symbol} • WebView snapshot started • 10s deadline",
         candidate.contractAddress
       )
 

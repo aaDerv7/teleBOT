@@ -104,6 +104,10 @@ class SolanaTrendingFeedClient {
           ?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         if (liquidityUsd < 500.0) continue
 
+        val priceUsd = pair.optString("priceUsd").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+          ?: pair.optDouble("priceUsd", 0.0).takeIf { it.isFinite() && it > 0.0 }
+          ?: 0.0
+
         val marketCapUsd = pair.optDouble("marketCap", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
           ?: pair.optDouble("fdv", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
           ?: 0.0
@@ -145,6 +149,7 @@ class SolanaTrendingFeedClient {
             migrationSignature = null,
             firstSeenAtMs = nowMillis,
             poolAddressHint = poolAddress,
+            priceUsd = priceUsd,
             buysCount = buys,
             sellsCount = sells,
             priceChange5mPct = change5m,
@@ -195,6 +200,11 @@ class SolanaTrendingFeedClient {
             ?: attrs.optDouble("reserve_in_usd", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
             ?: 0.0
           if (liquidityUsd < 500.0) continue
+
+          val priceUsd = attrs.optString("base_token_price_usd", "").toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?: attrs.optDouble("base_token_price_usd", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+            ?: 0.0
 
           val marketCapUsd = attrs.optString("market_cap_usd", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
             ?: attrs.optDouble("market_cap_usd", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
@@ -250,6 +260,7 @@ class SolanaTrendingFeedClient {
               migrationSignature = null,
               firstSeenAtMs = nowMillis,
               poolAddressHint = poolAddress,
+              priceUsd = priceUsd,
               buysCount = buys,
               sellsCount = sells,
               priceChange5mPct = change5m,

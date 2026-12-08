@@ -293,11 +293,27 @@ class FastRestAnalystClient(
     true
   }
 
+  private suspend fun fetchDexScreenerWithPacing(cleanMint: String): HttpOutcome {
+    if (!paceDexScreener()) return HttpOutcome(httpCode = 429)
+    val resp = fetchGet("$DEXSCREENER_TOKEN_URL$cleanMint")
+    if (resp.httpCode == 429) dexCooldownUntilMs = System.currentTimeMillis() + resp.cooldownMs
+    return resp
+  }
+
+  private suspend fun fetchRugCheckWithPacing(cleanMint: String, rugApiKey: String?): HttpOutcome {
+    if (!paceRugCheck(hasApiKey = rugApiKey != null)) return HttpOutcome(httpCode = 429)
+    val headers = if (rugApiKey != null) mapOf("X-API-KEY" to rugApiKey) else emptyMap()
+    val resp = fetchGet("$RUGCHECK_REPORT_URL$cleanMint/report", headers)
+    if (resp.httpCode == 429) rugCooldownUntilMs = System.currentTimeMillis() + resp.cooldownMs
+    return resp
+  }
+
   suspend fun analyzeToken(
     mint: String,
     fallbackSymbol: String = "",
     fallbackPool: String = "PumpSwap",
     poolAddressHint: String? = null,
+    fallbackPriceUsd: Double = 0.0,
     fallbackLiquidityUsd: Double = 0.0,
     fallbackMarketCapUsd: Double = 0.0,
     fallbackBuysCount: Int = 0,
@@ -308,43 +324,70 @@ class FastRestAnalystClient(
     val cleanMint = mint.trim()
     val startMs = System.currentTimeMillis()
     val rugApiKey = rugCheckApiKeyProvider()?.trim()?.takeIf { it.isNotBlank() }
+    val cleanPoolHint = poolAddressHint?.trim()?.takeIf { it.isNotBlank() }
 
-    val (dexOutcome, rugOutcome) = coroutineScope {
-      val dexDef = async {
-        if (!paceDexScreener()) {
-          HttpOutcome(httpCode = 429)
-        } else {
-          val resp = fetchGet("$DEXSCREENER_TOKEN_URL$cleanMint")
-          if (resp.httpCode == 429) dexCooldownUntilMs = System.currentTimeMillis() + resp.cooldownMs
-          resp
-        }
+    val hasScoutMarketBaseline = fallbackLiquidityUsd.isFinite() && fallbackLiquidityUsd > 0.0 &&
+      fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0
+
+    // Primary lane: RugCheck security + supply report.
+    // DexScreener is skipped when Scout (GeckoTerminal/DexScreener feed) already supplied
+    // liquidity + MC (and price or RugCheck supply), acting strictly as fallback otherwise.
+    var dexOutcome = HttpOutcome()
+    val rugOutcome: HttpOutcome
+
+    if (hasScoutMarketBaseline) {
+      rugOutcome = fetchRugCheckWithPacing(cleanMint, rugApiKey)
+    } else {
+      val pair = coroutineScope {
+        val rugDef = async { fetchRugCheckWithPacing(cleanMint, rugApiKey) }
+        val dexDef = async { fetchDexScreenerWithPacing(cleanMint) }
+        rugDef.await() to dexDef.await()
       }
-      val rugDef = async {
-        if (!paceRugCheck(hasApiKey = rugApiKey != null)) {
-          HttpOutcome(httpCode = 429)
-        } else {
-          val headers = if (rugApiKey != null) mapOf("X-API-KEY" to rugApiKey) else emptyMap()
-          val resp = fetchGet("$RUGCHECK_REPORT_URL$cleanMint/report", headers)
-          if (resp.httpCode == 429) rugCooldownUntilMs = System.currentTimeMillis() + resp.cooldownMs
-          resp
-        }
-      }
-      dexDef.await() to rugDef.await()
+      rugOutcome = pair.first
+      dexOutcome = pair.second
     }
 
-    val dexParsed = dexOutcome.body?.let { parseDexScreenerTokenSnapshot(it, cleanMint) }
-    val resolvedPoolAddress = dexParsed?.pool?.poolAddress?.takeIf { it.isNotBlank() }
-      ?: poolAddressHint?.trim()?.takeIf { it.isNotBlank() }
-
+    var dexParsed = dexOutcome.body?.let { parseDexScreenerTokenSnapshot(it, cleanMint) }
+    val resolvedPoolAddress = dexParsed?.pool?.poolAddress?.takeIf { it.isNotBlank() } ?: cleanPoolHint
     val rugParsed = rugOutcome.body?.let { parseRugCheckReport(it, resolvedPoolAddress) }
+
+    val preliminarySupply = rugParsed?.totalSupply?.takeIf { it > 0.0 }
+      ?: dexParsed?.info?.totalSupply?.takeIf { it > 0.0 }
+      ?: if (fallbackPriceUsd.isFinite() && fallbackPriceUsd > 0.0 && fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0) {
+        fallbackMarketCapUsd / fallbackPriceUsd
+      } else {
+        0.0
+      }
+    val preliminaryPrice = when {
+      dexParsed != null && dexParsed.info.price > 0.0 -> dexParsed.info.price
+      fallbackPriceUsd.isFinite() && fallbackPriceUsd > 0.0 -> fallbackPriceUsd
+      rugParsed != null && rugParsed.priceUsd > 0.0 -> rugParsed.priceUsd
+      preliminarySupply > 0.0 && fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0 ->
+        fallbackMarketCapUsd / preliminarySupply
+      else -> 0.0
+    }
+    val preliminaryLiq = dexParsed?.info?.liquidity?.takeIf { it > 0.0 }
+      ?: fallbackLiquidityUsd.takeIf { it.isFinite() && it > 0.0 }
+      ?: rugParsed?.totalMarketLiquidityUsd?.takeIf { it > 0.0 }
+      ?: 0.0
+
+    if (hasScoutMarketBaseline && (preliminarySupply <= 0.0 || preliminaryPrice <= 0.0 || preliminaryLiq <= 0.0)) {
+      dexOutcome = fetchDexScreenerWithPacing(cleanMint)
+      dexParsed = dexOutcome.body?.let { parseDexScreenerTokenSnapshot(it, cleanMint) }
+    }
 
     val resolvedSupply = rugParsed?.totalSupply?.takeIf { it > 0.0 }
       ?: dexParsed?.info?.totalSupply?.takeIf { it > 0.0 }
-      ?: 0.0
+      ?: if (fallbackPriceUsd.isFinite() && fallbackPriceUsd > 0.0 && fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0) {
+        fallbackMarketCapUsd / fallbackPriceUsd
+      } else {
+        0.0
+      }
     val resolvedFallbackLiq = fallbackLiquidityUsd.takeIf { it.isFinite() && it > 0.0 }
       ?: rugParsed?.totalMarketLiquidityUsd?.takeIf { it > 0.0 }
       ?: 0.0
     val resolvedFallbackPrice = when {
+      fallbackPriceUsd.isFinite() && fallbackPriceUsd > 0.0 -> fallbackPriceUsd
       rugParsed != null && rugParsed.priceUsd > 0.0 -> rugParsed.priceUsd
       resolvedSupply > 0.0 && fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0 ->
         fallbackMarketCapUsd / resolvedSupply
@@ -375,6 +418,7 @@ class FastRestAnalystClient(
 
     val infoReady = mergedInfo.price > 0.0 && mergedInfo.liquidity > 0.0 && resolvedSupply > 0.0
     val securityReady = rugParsed?.hasSecurityFields == true
+    val usedScoutMarket = dexParsed == null && infoReady
 
     val completedNames = linkedSetOf<String>().apply {
       if (infoReady) add("TokenInfo & Pool")
@@ -384,9 +428,9 @@ class FastRestAnalystClient(
       EndpointFetchStatus(
         key = "info",
         label = "TokenInfo & Pool",
-        url = "$DEXSCREENER_TOKEN_URL$cleanMint",
-        httpStatus = dexOutcome.httpCode,
-        ok = dexOutcome.httpCode in 200..299 && infoReady,
+        url = if (usedScoutMarket) "scout://market-cache/$cleanMint" else "$DEXSCREENER_TOKEN_URL$cleanMint",
+        httpStatus = if (usedScoutMarket) 200 else dexOutcome.httpCode,
+        ok = (usedScoutMarket || dexOutcome.httpCode in 200..299) && infoReady,
         hasData = infoReady,
         contractAddress = cleanMint
       ),
