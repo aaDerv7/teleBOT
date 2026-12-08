@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.domain.model.AgentConfig
+import com.example.domain.model.TargetPool
 import com.example.engine.AnalystDecision
 import com.example.engine.FastRestAnalystClient
 import com.example.engine.GmgnSignalMapper
@@ -187,5 +188,99 @@ class FastRestAnalystClientTest {
     assertEquals(AnalystDecision.REJECTED, dumpEval.decision)
     assertEquals("SKIP", dumpEval.signalAction)
     assertTrue(dumpEval.reasons.any { it.contains("5m momentum", ignoreCase = true) })
+  }
+
+  @Test
+  fun warnSecurityPassesWhenNetEvIsPositiveAndRejectsExcludedPools() {
+    val mint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val statuses = listOf(
+      EndpointFetchStatus("info", "TokenInfo & Pool", "https://api.dexscreener.com", 200, ok = true, hasData = true, contractAddress = mint),
+      EndpointFetchStatus("security", "Security", "https://api.rugcheck.xyz", 200, ok = true, hasData = true, contractAddress = mint)
+    )
+    val baseResult = TokenAnalysisResult(
+      contractAddress = mint,
+      info = TokenInfo(
+        symbol = "WARNOK",
+        name = "Warn Good",
+        price = 0.00005,
+        liquidity = 28_000.0,
+        totalSupply = 1_000_000_000.0,
+        volume24h = 95_000.0,
+        buysCount = 75,
+        sellsCount = 15,
+        priceChange5mPct = 14.0
+      ),
+      pool = TokenPool(poolAddress = "7PumpFun111111111111111111111111111111111111", dexName = "Pump.fun", liquidityDepthUsd = 28_000.0),
+      security = TokenSecurity(
+        rugRatio = 25.0,
+        top10HolderPercent = 18.0,
+        devRiskStatus = "WARN",
+        isMintable = false,
+        isFreezable = false,
+        isLpBurned = false
+      ),
+      analysisSource = "FAST_REST",
+      snapshotStatus = SnapshotStatus.DONE,
+      snapshotCompletedModules = 2,
+      snapshotTotalModules = 2,
+      snapshotElapsedMs = 210L,
+      completedModuleNames = setOf("TokenInfo & Pool", "Security"),
+      endpointStatuses = statuses
+    )
+    val outcome = SnapshotOutcome(
+      mint = mint,
+      result = baseResult,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 210L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = statuses
+    )
+
+    // Warn + positive EV + Pump.fun in allowedPools -> PASS (straight to Sniper)
+    val warnPass = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "WARNOK",
+      fallbackPool = "Pump.fun",
+      outcome = outcome,
+      config = AgentConfig(
+        targetPool = TargetPool.PUMPFUN,
+        allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN)
+      )
+    )
+    assertEquals(AnalystDecision.PASS, warnPass.decision)
+    assertEquals("BUY", warnPass.signalAction)
+    assertTrue(warnPass.expectedEvPct > 0.0)
+
+    // Pump.fun excluded when only Raydium + PumpSwap selected -> REJECTED before Sniper/Risk
+    val excludedPoolEval = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "WARNOK",
+      fallbackPool = "Pump.fun",
+      outcome = outcome,
+      config = AgentConfig(
+        targetPool = TargetPool.PUMPSWAP,
+        allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.RAYDIUM)
+      )
+    )
+    assertEquals(AnalystDecision.REJECTED, excludedPoolEval.decision)
+    assertEquals("SKIP", excludedPoolEval.signalAction)
+    assertTrue(excludedPoolEval.reasons.any { it.contains("excluded by filter", ignoreCase = true) })
+
+    // Warn with negative EV stays blocked
+    val negEvOutcome = outcome.copy(
+      result = baseResult.copy(
+        info = baseResult.info.copy(priceChange5mPct = -9.0, buysCount = 12, sellsCount = 18)
+      )
+    )
+    val warnBlocked = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "WARNOK",
+      fallbackPool = "Pump.fun",
+      outcome = negEvOutcome,
+      config = AgentConfig(targetPool = TargetPool.PUMPFUN, allowedPools = setOf(TargetPool.PUMPFUN))
+    )
+    assertFalse(warnBlocked.decision == AnalystDecision.PASS)
   }
 }

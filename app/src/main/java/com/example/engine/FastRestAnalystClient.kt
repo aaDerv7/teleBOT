@@ -113,9 +113,11 @@ class FastRestAnalystClient(
       val change5m = pair.optJSONObject("priceChange")?.optDouble("m5", 0.0)?.takeIf { it.isFinite() } ?: 0.0
 
       val rawDex = pair.optString("dexId").trim()
+      val rawLower = rawDex.lowercase(Locale.US)
       val normalizedDex = when {
-        rawDex.contains("pump", ignoreCase = true) -> "PumpSwap"
-        rawDex.contains("raydium", ignoreCase = true) -> "Raydium"
+        rawLower.contains("raydium") -> "Raydium"
+        rawLower.contains("pumpswap") || rawLower.contains("pump_swap") || rawLower.contains("pump-amm") -> "PumpSwap"
+        rawLower.contains("pump") -> "Pump.fun"
         rawDex.isNotBlank() -> rawDex
         else -> "PumpSwap"
       }

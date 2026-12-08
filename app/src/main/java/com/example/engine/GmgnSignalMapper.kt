@@ -237,11 +237,16 @@ object GmgnSignalMapper {
       if (security.riskLevel.equals("Danger", true) || (security.riskScore ?: 0.0) >= 50.0) {
         reasons += "${security.source} security level: Danger (risk ${String.format(Locale.US, "%.0f", compositeRiskScore)})"
       }
-      if (security.riskLevel.equals("Warn", true)) {
-        reasons += "${security.source} security warning — manual review required"
+      val warnWithNonPositiveEv = security.riskLevel.equals("Warn", true) &&
+        (expectedEvPct <= 0.0 || (security.riskScore ?: 0.0) >= 50.0)
+      if (warnWithNonPositiveEv) {
+        reasons += "${security.source} security warning with EV ${formatPct(expectedEvPct)}% — manual review required"
       }
       if (security.riskLevel.equals("Unknown", true) || security.riskLevel.equals("Partial", true)) {
         reasons += "${security.source} security snapshot is partial • missing fields remain UNKNOWN"
+      }
+      if (!config.matchesAllowedPool(resolvedPool)) {
+        reasons += "Pool $resolvedPool excluded by filter (${config.allowedPoolsSummary()})"
       }
       if (liquidity <= 0.0) {
         reasons += "Liquidity data unavailable"
@@ -268,6 +273,7 @@ object GmgnSignalMapper {
 
     val hardFailure = reasons.any {
       it.contains("active", true) ||
+        it.contains("excluded by", true) ||
         it.contains(" > ") ||
         it.contains(" < ") ||
         it.contains(" <= ") ||

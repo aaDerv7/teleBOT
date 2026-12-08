@@ -169,7 +169,8 @@ object GmgnDiscoveryParser {
     val lower = rawPool.lowercase(Locale.US)
     return when {
       lower.contains("raydium") -> "Raydium"
-      lower.contains("pump") -> "PumpSwap"
+      lower.contains("pumpswap") || lower.contains("pump_swap") || lower.contains("pump-amm") -> "PumpSwap"
+      lower.contains("pump") -> "Pump.fun"
       rawPool.isBlank() -> "PumpSwap"
       else -> rawPool
     }
@@ -179,7 +180,8 @@ object GmgnDiscoveryParser {
     if (targetPool == TargetPool.ALL) return true
     if (rawPool.isBlank()) return true
     return when (targetPool) {
-      TargetPool.PUMPSWAP -> normalizedPool.contains("pump", ignoreCase = true)
+      TargetPool.PUMPSWAP -> normalizedPool.equals("PumpSwap", ignoreCase = true)
+      TargetPool.PUMPFUN -> normalizedPool.equals("Pump.fun", ignoreCase = true)
       TargetPool.RAYDIUM -> normalizedPool.contains("raydium", ignoreCase = true)
       TargetPool.ALL -> true
     }

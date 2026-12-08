@@ -54,7 +54,8 @@ data class AnalystAuditRecord(
   val profitableTradersCount: Int = 0,
   val smartMoneyTradersCount: Int = 0,
   val gmgnSignalCount: Int = 0,
-  val totalSupply: Double? = null
+  val totalSupply: Double? = null,
+  val analysisSource: String = "GMGN"
 )
 
 /** Normalized security fields mapped from the on-demand GMGN token snapshot. */

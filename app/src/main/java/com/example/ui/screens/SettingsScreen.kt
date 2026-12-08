@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -108,6 +109,7 @@ fun SettingsScreen(
   var slippagePct by remember { mutableStateOf(formatNumberInput(config.slippagePct)) }
   var priorityFeeSol by remember { mutableStateOf(formatNumberInput(config.priorityFeeSol)) }
   var targetPool by remember { mutableStateOf(config.targetPool) }
+  var allowedPools by remember { mutableStateOf(config.effectiveAllowedPools()) }
 
   var takeProfitPct by remember { mutableStateOf(formatNumberInput(config.takeProfitPct)) }
   var maxDrawdownPct by remember { mutableStateOf(formatNumberInput(config.maxDrawdownPct)) }
@@ -206,6 +208,9 @@ fun SettingsScreen(
     }
     if (config.targetPool != prev.targetPool && targetPool == prev.targetPool) {
       targetPool = config.targetPool
+    }
+    if (config.allowedPools != prev.allowedPools && allowedPools == prev.effectiveAllowedPools()) {
+      allowedPools = config.effectiveAllowedPools()
     }
     if (config.takeProfitPct != prev.takeProfitPct && takeProfitPct == formatNumberInput(prev.takeProfitPct)) {
       takeProfitPct = formatNumberInput(config.takeProfitPct)
@@ -432,41 +437,82 @@ fun SettingsScreen(
             )
           }
           Text(
-            text = "Target Pool",
+            text = "Coin Source Filter (DEX / Launchpad)",
             style = MaterialTheme.typography.labelMedium,
             color = TextSecondary
           )
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            TargetPool.entries.forEach { pool ->
-              val selected = pool == targetPool
-              Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (selected) TerminalSurfaceElevated else TerminalBackground,
-                border = BorderStroke(
-                  1.dp,
-                  if (selected) SniperTint.copy(alpha = 0.6f) else TerminalBorder
-                ),
-                modifier = Modifier
-                  .weight(1f)
-                  .clip(RoundedCornerShape(10.dp))
-                  .clickable { targetPool = pool }
+          val specificPools = listOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM)
+          val allSelected = TargetPool.ALL in allowedPools || specificPools.all { it in allowedPools }
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TargetPool.entries.chunked(2).forEach { rowPools ->
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
               ) {
-                Box(
-                  modifier = Modifier.padding(vertical = 10.dp),
-                  contentAlignment = Alignment.Center
-                ) {
-                  Text(
-                    text = pool.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) TextPrimary else TextMuted
-                  )
+                rowPools.forEach { pool ->
+                  val selected = if (pool == TargetPool.ALL) {
+                    allSelected
+                  } else {
+                    (!allSelected && pool in allowedPools) || (allSelected && pool != TargetPool.ALL)
+                  }
+                  Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) TerminalSurfaceElevated else TerminalBackground,
+                    border = BorderStroke(
+                      1.dp,
+                      if (selected) SniperTint.copy(alpha = 0.65f) else TerminalBorder
+                    ),
+                    modifier = Modifier
+                      .weight(1f)
+                      .heightIn(min = 48.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .testTag("pool_filter_${pool.name.lowercase()}")
+                      .clickable {
+                        if (pool == TargetPool.ALL) {
+                          allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
+                          targetPool = TargetPool.ALL
+                        } else {
+                          val nextSpecific = if (allSelected) {
+                            setOf(pool)
+                          } else {
+                            val currentSpecific = allowedPools.filter { it != TargetPool.ALL }.toMutableSet()
+                            if (pool in currentSpecific) {
+                              if (currentSpecific.size > 1) currentSpecific.remove(pool)
+                            } else {
+                              currentSpecific.add(pool)
+                            }
+                            currentSpecific
+                          }
+                          if (specificPools.all { it in nextSpecific }) {
+                            allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
+                            targetPool = TargetPool.ALL
+                          } else {
+                            allowedPools = nextSpecific
+                            targetPool = nextSpecific.first()
+                          }
+                        }
+                      }
+                  ) {
+                    Box(
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                      contentAlignment = Alignment.Center
+                    ) {
+                      Text(
+                        text = pool.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) TextPrimary else TextMuted
+                      )
+                    }
+                  }
                 }
               }
             }
           }
+          Text(
+            text = "Only selected DEX/launchpads pass Analyst into Sniper & Risk • RugCheck Warn with Net EV > 0% passes automatically.",
+            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
           Text("PumpPortal Lightning API • connection managed in Wallet", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
       }
@@ -556,6 +602,7 @@ fun SettingsScreen(
                 slippagePct = slippagePct.toDoubleOrNull()?.coerceIn(0.5, 99.0) ?: config.slippagePct,
                 priorityFeeSol = priorityFeeSol.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.priorityFeeSol,
                 targetPool = targetPool,
+                allowedPools = allowedPools,
                 takeProfitPct = takeProfitPct.toDoubleOrNull()?.coerceAtLeast(1.0) ?: config.takeProfitPct,
                 stopLossPct = stopLossPct.toDoubleOrNull()?.coerceIn(1.0, 99.0) ?: config.stopLossPct,
                 trailingStopPct = trailingStopPct.toDoubleOrNull()?.coerceIn(1.0, 95.0) ?: config.trailingStopPct,

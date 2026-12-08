@@ -70,7 +70,8 @@ class SolanaTrendingFeedClient {
       targetPool: TargetPool,
       maxMarketCapUsd: Double,
       maxResults: Int = 6,
-      nowMillis: Long = System.currentTimeMillis()
+      nowMillis: Long = System.currentTimeMillis(),
+      allowedPools: Set<TargetPool> = emptySet()
     ): List<GmgnDiscoveredCandidate> {
       val trimmed = rawJson.trim()
       if (trimmed.isEmpty()) return emptyList()
@@ -84,6 +85,7 @@ class SolanaTrendingFeedClient {
         return emptyList()
       }
 
+      val effectivePools = resolveEffectivePools(targetPool, allowedPools)
       val byMint = LinkedHashMap<String, GmgnDiscoveredCandidate>()
       for (i in 0 until pairsArray.length()) {
         val pair = pairsArray.optJSONObject(i) ?: continue
@@ -94,8 +96,8 @@ class SolanaTrendingFeedClient {
         if (!BASE58_MINT_REGEX.matches(mint) || mint in IGNORED_MINTS) continue
 
         val dexId = pair.optString("dexId").trim()
-        val normalizedPool = normalizePool(dexId, targetPool)
-        if (!matchesTargetPool(normalizedPool, dexId, targetPool)) continue
+        val normalizedPool = normalizePool(dexId, targetPool, effectivePools)
+        if (!matchesAllowedPools(normalizedPool, dexId, effectivePools)) continue
 
         val liquidityUsd = pair.optJSONObject("liquidity")?.optDouble("usd", 0.0)
           ?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
@@ -161,10 +163,12 @@ class SolanaTrendingFeedClient {
       targetPool: TargetPool,
       maxMarketCapUsd: Double,
       maxResults: Int = 6,
-      nowMillis: Long = System.currentTimeMillis()
+      nowMillis: Long = System.currentTimeMillis(),
+      allowedPools: Set<TargetPool> = emptySet()
     ): List<GmgnDiscoveredCandidate> {
       val trimmed = rawJson.trim()
       if (!trimmed.startsWith("[")) return emptyList()
+      val effectivePools = resolveEffectivePools(targetPool, allowedPools)
       return try {
         val arr = JSONArray(trimmed)
         val byMint = LinkedHashMap<String, GmgnDiscoveredCandidate>()
@@ -218,22 +222,26 @@ class SolanaTrendingFeedClient {
 
           val symbol = obj.optString("symbol").trim().ifBlank { mint.take(4) }.uppercase(Locale.US)
           val launchpad = obj.optString("launchpad").trim()
-          val rawDexHint = when {
-            launchpad.contains("raydium", ignoreCase = true) -> "raydium"
-            launchpad.contains("pumpswap", ignoreCase = true) -> "pumpswap"
-            else -> ""
-          }
-          val normalizedPool = normalizePool(
-            rawDex = if (rawDexHint.isNotBlank()) rawDexHint else launchpad,
-            fallbackTargetPool = targetPool
-          )
-          if (!matchesTargetPool(normalizedPool, rawDexHint, targetPool)) continue
-
           val graduatedPoolAddr = obj.optString("graduatedPool").trim()
             .takeIf { BASE58_MINT_REGEX.matches(it) }
           val firstPoolAddr = obj.optJSONObject("firstPool")?.optString("id")?.trim()
             ?.takeIf { BASE58_MINT_REGEX.matches(it) }
           val poolAddr = graduatedPoolAddr ?: firstPoolAddr
+
+          val rawDexHint = when {
+            launchpad.contains("raydium", ignoreCase = true) -> "raydium"
+            launchpad.contains("pumpswap", ignoreCase = true) -> "pumpswap"
+            launchpad.contains("pump", ignoreCase = true) && graduatedPoolAddr != null -> "pumpswap"
+            launchpad.contains("pump", ignoreCase = true) -> "pumpfun"
+            else -> ""
+          }
+          val normalizedPool = normalizePool(
+            rawDex = if (rawDexHint.isNotBlank()) rawDexHint else launchpad,
+            fallbackTargetPool = targetPool,
+            effectivePools = effectivePools
+          )
+          // Note: pump.fun tokens can later migrate to PumpSwap/Raydium, so only hard-filter if explicit dex matches.
+          if (rawDexHint.isNotBlank() && !matchesAllowedPools(normalizedPool, rawDexHint, effectivePools)) continue
 
           val candidate = GmgnDiscoveredCandidate(
             signal = NewPairSignal(
@@ -262,23 +270,50 @@ class SolanaTrendingFeedClient {
       }
     }
 
-    private fun normalizePool(rawDex: String, fallbackTargetPool: TargetPool = TargetPool.ALL): String {
+    private fun resolveEffectivePools(targetPool: TargetPool, allowedPools: Set<TargetPool>): Set<TargetPool> {
+      val base = allowedPools.ifEmpty { setOf(targetPool) }
+      return if (TargetPool.ALL in base) {
+        setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
+      } else {
+        base
+      }
+    }
+
+    private fun normalizePool(
+      rawDex: String,
+      fallbackTargetPool: TargetPool = TargetPool.ALL,
+      effectivePools: Set<TargetPool> = setOf(fallbackTargetPool)
+    ): String {
       val lower = rawDex.lowercase(Locale.US)
       return when {
         lower.contains("raydium") -> "Raydium"
-        lower.contains("pump") -> "PumpSwap"
-        rawDex.isBlank() -> if (fallbackTargetPool == TargetPool.RAYDIUM) "Raydium" else "PumpSwap"
+        lower.contains("pumpswap") || lower.contains("pump_swap") || lower.contains("pump-amm") -> "PumpSwap"
+        lower.contains("pump") -> "Pump.fun"
+        rawDex.isBlank() -> when {
+          TargetPool.PUMPSWAP in effectivePools -> "PumpSwap"
+          TargetPool.PUMPFUN in effectivePools -> "Pump.fun"
+          TargetPool.RAYDIUM in effectivePools -> "Raydium"
+          else -> if (fallbackTargetPool == TargetPool.RAYDIUM) "Raydium" else "PumpSwap"
+        }
         else -> rawDex
       }
     }
 
-    private fun matchesTargetPool(normalizedPool: String, rawDex: String, targetPool: TargetPool): Boolean {
-      if (targetPool == TargetPool.ALL) return true
+    private fun matchesAllowedPools(
+      normalizedPool: String,
+      rawDex: String,
+      allowedPools: Set<TargetPool>
+    ): Boolean {
+      if (TargetPool.ALL in allowedPools || allowedPools.isEmpty()) return true
       if (rawDex.isBlank()) return true
-      return when (targetPool) {
-        TargetPool.PUMPSWAP -> normalizedPool.contains("pump", ignoreCase = true)
-        TargetPool.RAYDIUM -> normalizedPool.contains("raydium", ignoreCase = true)
-        TargetPool.ALL -> true
+      val isPumpSwap = normalizedPool.equals("PumpSwap", ignoreCase = true) || rawDex.contains("pumpswap", true)
+      val isPumpFun = !isPumpSwap && (normalizedPool.equals("Pump.fun", ignoreCase = true) || rawDex.contains("pump", true))
+      val isRaydium = normalizedPool.contains("raydium", ignoreCase = true) || rawDex.contains("raydium", true)
+      return when {
+        isPumpSwap -> TargetPool.PUMPSWAP in allowedPools
+        isPumpFun -> TargetPool.PUMPFUN in allowedPools
+        isRaydium -> TargetPool.RAYDIUM in allowedPools
+        else -> false
       }
     }
   }
@@ -310,7 +345,8 @@ class SolanaTrendingFeedClient {
     maxMarketCapUsd: Double,
     maxResults: Int = 6,
     cycle: Int = 0,
-    yieldToRisk: Boolean = false
+    yieldToRisk: Boolean = false,
+    allowedPools: Set<TargetPool> = emptySet()
   ): TrendingFeedFetchResult = withContext(Dispatchers.IO) {
     val merged = LinkedHashMap<String, GmgnDiscoveredCandidate>()
     val rateLimited = mutableListOf<String>()
@@ -342,7 +378,7 @@ class SolanaTrendingFeedClient {
           jupiterCooldownUntilMs = maxOf(jupiterCooldownUntilMs, finishedAt + 60_000L)
         }
         if (!jupResp.body.isNullOrBlank()) {
-          for (c in parseJupiterTrendingTokens(jupResp.body, targetPool, maxMarketCapUsd, maxResults * 2)) {
+          for (c in parseJupiterTrendingTokens(jupResp.body, targetPool, maxMarketCapUsd, maxResults * 2, allowedPools = allowedPools)) {
             val prev = merged[c.signal.contractAddress]
             if (prev == null || c.score > prev.score) merged[c.signal.contractAddress] = c
           }
@@ -366,7 +402,7 @@ class SolanaTrendingFeedClient {
             dexCooldownUntilMs = System.currentTimeMillis() + pairsResp.cooldownMs
             rateLimited += "DexScreener"
           } else if (!pairsResp.body.isNullOrBlank()) {
-            for (c in parseDexScreenerPairs(pairsResp.body, targetPool, maxMarketCapUsd, maxResults * 2)) {
+            for (c in parseDexScreenerPairs(pairsResp.body, targetPool, maxMarketCapUsd, maxResults * 2, allowedPools = allowedPools)) {
               val prev = merged[c.signal.contractAddress]
               if (prev == null || c.score > prev.score) merged[c.signal.contractAddress] = c
             }

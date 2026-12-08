@@ -7,8 +7,9 @@ enum class KellyMode(val label: String, val fraction: Double) {
 }
 
 enum class TargetPool(val label: String) {
-  RAYDIUM("Raydium"),
   PUMPSWAP("PumpSwap"),
+  PUMPFUN("Pump.fun"),
+  RAYDIUM("Raydium"),
   ALL("All Pools")
 }
 
@@ -98,6 +99,7 @@ data class AgentConfig(
   val slippagePct: Double = 15.0,
   val priorityFeeSol: Double = 0.005,
   val targetPool: TargetPool = TargetPool.PUMPSWAP,
+  val allowedPools: Set<TargetPool> = emptySet(),
 
   // 4. Risk
   val takeProfitPct: Double = 100.0,
@@ -112,5 +114,44 @@ data class AgentConfig(
   val sellPercentagePerSignal: Double = 100.0,
   val autoCompoundEnabled: Boolean = true,
   val profitReinvestRatePct: Double = 50.0,
-)
+) {
+  fun effectiveAllowedPools(): Set<TargetPool> {
+    val active = allowedPools.ifEmpty { setOf(targetPool) }
+    return if (TargetPool.ALL in active) {
+      setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
+    } else {
+      active
+    }
+  }
+
+  fun allowsAllPools(): Boolean {
+    val active = allowedPools.ifEmpty { setOf(targetPool) }
+    return TargetPool.ALL in active ||
+      (TargetPool.PUMPSWAP in active && TargetPool.PUMPFUN in active && TargetPool.RAYDIUM in active)
+  }
+
+  fun matchesAllowedPool(rawOrNormalizedPool: String): Boolean {
+    if (allowsAllPools()) return true
+    val lower = rawOrNormalizedPool.trim().lowercase()
+    if (lower.isBlank() || lower == "unknown") return true
+    val active = effectiveAllowedPools()
+    val isPumpSwap = lower.contains("pumpswap") || lower.contains("pump_swap") || lower.contains("pump-amm")
+    val isPumpFun = !isPumpSwap && (lower.contains("pump.fun") || lower.contains("pumpfun") || lower == "pump")
+    val isRaydium = lower.contains("raydium")
+    return when {
+      isPumpSwap -> TargetPool.PUMPSWAP in active
+      isPumpFun -> TargetPool.PUMPFUN in active
+      isRaydium -> TargetPool.RAYDIUM in active
+      else -> false
+    }
+  }
+
+  fun allowedPoolsSummary(): String {
+    if (allowsAllPools()) return TargetPool.ALL.label
+    return effectiveAllowedPools()
+      .filter { it != TargetPool.ALL }
+      .joinToString(" + ") { it.label }
+      .ifBlank { targetPool.label }
+  }
+}
 

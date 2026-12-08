@@ -60,6 +60,7 @@ class SettingsPreferencesRepository(private val context: Context) {
     val SLIPPAGE_PCT = doublePreferencesKey("sniper_slippage_pct")
     val PRIORITY_FEE_SOL = doublePreferencesKey("sniper_priority_fee_sol")
     val TARGET_POOL = stringPreferencesKey("sniper_target_pool")
+    val ALLOWED_POOLS = stringPreferencesKey("sniper_allowed_pools")
 
     // Risk
     val TAKE_PROFIT_PCT = doublePreferencesKey("risk_take_profit_pct")
@@ -79,6 +80,16 @@ class SettingsPreferencesRepository(private val context: Context) {
   val agentConfigFlow: Flow<AgentConfig> = context.dataStore.data.map { prefs ->
     val poolStr = prefs[Keys.TARGET_POOL] ?: TargetPool.PUMPSWAP.name
     val pool = runCatching { TargetPool.valueOf(poolStr) }.getOrDefault(TargetPool.PUMPSWAP)
+    val parsedAllowedPools = prefs[Keys.ALLOWED_POOLS]
+      ?.split(',')
+      ?.mapNotNull { token -> runCatching { TargetPool.valueOf(token.trim()) }.getOrNull() }
+      ?.toSet()
+      ?.takeIf { it.isNotEmpty() }
+      ?: if (pool == TargetPool.ALL) {
+        setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN, TargetPool.RAYDIUM, TargetPool.ALL)
+      } else {
+        setOf(pool)
+      }
     val fullAuto = prefs[Keys.FULL_AUTO_MODE_ENABLED] ?: false
     val scoutMode = runCatching {
       ScoutDiscoveryMode.valueOf(prefs[Keys.SCOUT_DISCOVERY_MODE] ?: ScoutDiscoveryMode.HYBRID.name)
@@ -115,6 +126,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       slippagePct = prefs[Keys.SLIPPAGE_PCT] ?: 15.0,
       priorityFeeSol = prefs[Keys.PRIORITY_FEE_SOL] ?: 0.005,
       targetPool = pool,
+      allowedPools = parsedAllowedPools,
       takeProfitPct = prefs[Keys.TAKE_PROFIT_PCT] ?: 100.0,
       stopLossPct = prefs[Keys.STOP_LOSS_PCT] ?: 30.0,
       trailingStopPct = prefs[Keys.TRAILING_STOP_PCT] ?: 15.0,
@@ -181,6 +193,8 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.SLIPPAGE_PCT] = config.slippagePct
       prefs[Keys.PRIORITY_FEE_SOL] = config.priorityFeeSol
       prefs[Keys.TARGET_POOL] = config.targetPool.name
+      val normalizedAllowed = config.effectiveAllowedPools()
+      prefs[Keys.ALLOWED_POOLS] = normalizedAllowed.joinToString(",") { it.name }
 
       prefs[Keys.TAKE_PROFIT_PCT] = config.takeProfitPct
       prefs[Keys.STOP_LOSS_PCT] = config.stopLossPct

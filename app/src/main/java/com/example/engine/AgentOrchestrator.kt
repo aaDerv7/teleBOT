@@ -349,7 +349,8 @@ class AgentOrchestrator(
             maxMarketCapUsd = cfg.maxMarketCapUsd,
             maxResults = 6,
             cycle = cycle++,
-            yieldToRisk = yieldToRisk
+            yieldToRisk = yieldToRisk,
+            allowedPools = cfg.effectiveAllowedPools()
           )
           val discovered = fetchResult.candidates
           val nowMs = System.currentTimeMillis()
@@ -481,9 +482,11 @@ class AgentOrchestrator(
     if (activeSnapshotLabels.keys.any { it.equals(migration.mint, ignoreCase = true) }) return
     val pool = when {
       migration.pool.contains("raydium", true) -> "Raydium"
-      migration.pool.contains("pump", true) -> "PumpSwap"
+      migration.pool.contains("pumpswap", true) || migration.pool.contains("pump_swap", true) || migration.pool.contains("pump-amm", true) -> "PumpSwap"
+      migration.pool.contains("pump", true) -> "Pump.fun"
       else -> "PumpSwap"
     }
+    if (!config.matchesAllowedPool(pool)) return
     val symbol = migration.cachedSymbol?.takeIf { it.isNotBlank() }
       ?: migration.cachedName?.takeIf { it.isNotBlank() }
       ?: migration.mint.take(4)
@@ -843,6 +846,15 @@ class AgentOrchestrator(
       } else null
     riskMintPool.cacheTotalSupply(candidate.contractAddress, resolvedTotalSupply)
 
+    val auditSource = rug?.source ?: "Analyst"
+    val analysisSourceLabel = if (auditSource.equals("RugCheck", ignoreCase = true) ||
+      (mapped.klineCandleCount == 0 && mapped.completedModuleNames.size <= 2)
+    ) {
+      "Fast REST"
+    } else {
+      "GMGN"
+    }
+
     val audit = AnalystAuditRecord(
       mint = candidate.contractAddress,
       symbol = market.symbol,
@@ -889,12 +901,12 @@ class AgentOrchestrator(
       profitableTradersCount = mapped.profitableTradersCount,
       smartMoneyTradersCount = mapped.smartMoneyTradersCount,
       gmgnSignalCount = mapped.gmgnSignalCount,
-      totalSupply = resolvedTotalSupply
+      totalSupply = resolvedTotalSupply,
+      analysisSource = analysisSourceLabel
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(audit) + _analystAudits.value.filterNot { it.mint == audit.mint }).take(50)
     }
-    val auditSource = rug?.source ?: "Analyst"
     latestGmgnSummaryText = "${audit.symbol} • ${mapped.signalAction} • EV ${formatSignedPct(mapped.expectedEvPct)} • Risk ${mapped.compositeRiskScore.toInt()} ($auditSource)"
     refreshSnapshotStatusBanner()
 
@@ -973,7 +985,7 @@ class AgentOrchestrator(
       expectedNetReturnPct = audit.expectedNetReturnPct ?: 0.0
     ))
     repository.addLog(AgentType.ANALYST, LogLevel.INFO,
-      "INITIAL QUANT • ${audit.symbol} • P(win) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • GMGN EV ${audit.expectedNetReturnPct?.let { formatSignedPct(it) } ?: "N/A"} • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • holdout Brier ${probability.calibrationBrierScore?.let { String.format(Locale.US, "%.3f", it) } ?: "N/A"} • sample support ${String.format(Locale.US, "%.1f", probability.confidence * 100)}% • resolved samples ${returns.size}",
+      "INITIAL QUANT • ${audit.symbol} • P(win) ${String.format(Locale.US, "%.1f", probability.probabilityProfit * 100)}% • ${audit.analysisSource} EV ${audit.expectedNetReturnPct?.let { formatSignedPct(it) } ?: "N/A"} • ${if (probability.modelApplied) "3-CLASS MODEL" else "BAYESIAN BASELINE"} • evidence ${if (probability.evidenceSufficient) "VALIDATED" else "INSUFFICIENT"} • holdout Brier ${probability.calibrationBrierScore?.let { String.format(Locale.US, "%.3f", it) } ?: "N/A"} • sample support ${String.format(Locale.US, "%.1f", probability.confidence * 100)}% • resolved samples ${returns.size}",
       audit.mint)
     _marketIntelligence.value = _marketIntelligence.value.copy(
       resolvedSampleCount = returns.size,
@@ -1205,7 +1217,7 @@ class AgentOrchestrator(
           predictionId = report.predictionId, transactionSignature = null,
           marketTimestampMillis = buyMarket?.timestampMillis ?: report.checkedAtMillis,
           blockId = poolSnapshot?.blockId,
-          marketContextSource = if (report.isReentryQuant) "Jupiter Price V3 / SELL anchor" else "GMGN initial snapshot"
+          marketContextSource = if (report.isReentryQuant) "Jupiter Price V3 / SELL anchor" else "${report.analysisSource} initial snapshot"
         )
         repository.addLog(
         AgentType.SNIPER, LogLevel.EXEC,
@@ -1393,7 +1405,7 @@ class AgentOrchestrator(
           predictionId = report.predictionId, transactionSignature = signature,
           marketTimestampMillis = buyMarket?.timestampMillis ?: report.checkedAtMillis,
           blockId = poolSnapshot?.blockId,
-          marketContextSource = if (report.isReentryQuant) "Jupiter Price V3 / SELL anchor" else "GMGN initial snapshot"
+          marketContextSource = if (report.isReentryQuant) "Jupiter Price V3 / SELL anchor" else "${report.analysisSource} initial snapshot"
         )
         // openPosition already deducts the confirmed entry from the shared Wallet balance.
         repository.addLog(AgentType.SNIPER, LogLevel.PASS,
@@ -1435,39 +1447,48 @@ class AgentOrchestrator(
     }
 
     val snap = batch.snapshots[report.mint.lowercase()] ?: return report to true
-    val liveLiquidity = snap.liquidityUsd ?: report.liquidityUsd
-    val gmgnLiquidity = report.liquidityUsd?.takeIf { it.isFinite() && it > 0.0 }
-    if (gmgnLiquidity != null && snap.liquidityUsd != null && snap.liquidityUsd.isFinite()) {
-      val lpDropPct = ((gmgnLiquidity - snap.liquidityUsd) / gmgnLiquidity) * 100.0
-      if (lpDropPct >= 35.0) {
+    val baselineLiquidity = report.liquidityUsd?.takeIf { it.isFinite() && it > 0.0 }
+    val sourceLabel = report.analysisSource.ifBlank { "Analyst" }
+    val isFastRest = sourceLabel.equals("Fast REST", ignoreCase = true)
+    // DexScreener reports two-sided pool liquidity while Jupiter Price V3 often reports single-sided routed depth (~50%).
+    // Only flag Fast REST LP collapse on severe deterioration (>=75% or <$1K); keep full baseline LP when within normal routing variance.
+    val lpDropThresholdPct = if (isFastRest) 75.0 else 35.0
+    if (baselineLiquidity != null && snap.liquidityUsd != null && snap.liquidityUsd.isFinite()) {
+      val lpDropPct = ((baselineLiquidity - snap.liquidityUsd) / baselineLiquidity) * 100.0
+      if (lpDropPct >= lpDropThresholdPct || (isFastRest && snap.liquidityUsd < 1_000.0)) {
         repository.addLog(
           AgentType.SNIPER,
           LogLevel.WARN,
-          "FIRST ENTRY BLOCKED • ${report.symbol} • LP dropped ${formatPct(lpDropPct)}% since GMGN ($${formatCompact(gmgnLiquidity)} → $${formatCompact(snap.liquidityUsd)})",
+          "FIRST ENTRY BLOCKED • ${report.symbol} • LP dropped ${formatPct(lpDropPct)}% since $sourceLabel ($${formatCompact(baselineLiquidity)} → $${formatCompact(snap.liquidityUsd)})",
           report.mint
         )
         return report to false
       }
     }
+    val liveLiquidity = when {
+      isFastRest && baselineLiquidity != null && (snap.liquidityUsd == null || snap.liquidityUsd >= baselineLiquidity * 0.25) ->
+        baselineLiquidity
+      else -> snap.liquidityUsd ?: report.liquidityUsd
+    }
 
-    val gmgnMc = report.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }
+    val baselineMc = report.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }
     val supply = resolveTotalSupply(
       mint = report.mint,
       explicitSupply = report.totalSupply,
-      knownMarketCapUsd = gmgnMc,
+      knownMarketCapUsd = baselineMc,
       knownPriceUsd = null
     )
     val liveMc = if (supply != null && supply > 0.0) {
       (snap.priceUsd * supply).takeIf { it.isFinite() && it > 0.0 }
     } else null
 
-    if (liveMc != null && gmgnMc != null) {
-      val driftPct = ((liveMc - gmgnMc) / gmgnMc) * 100.0
+    if (liveMc != null && baselineMc != null) {
+      val driftPct = ((liveMc - baselineMc) / baselineMc) * 100.0
       if (driftPct <= -10.0) {
         repository.addLog(
           AgentType.SNIPER,
           LogLevel.WARN,
-          "FIRST ENTRY BLOCKED • ${report.symbol} • dumped ${formatSignedPct(driftPct)} since GMGN snapshot (${formatCompact(gmgnMc)} → ${formatCompact(liveMc)})",
+          "FIRST ENTRY BLOCKED • ${report.symbol} • dumped ${formatSignedPct(driftPct)} since $sourceLabel (${formatCompact(baselineMc)} → ${formatCompact(liveMc)})",
           report.mint
         )
         return report to false
@@ -1483,7 +1504,7 @@ class AgentOrchestrator(
       }
     }
 
-    val resolvedMc = liveMc ?: gmgnMc
+    val resolvedMc = liveMc ?: baselineMc
     if (resolvedMc != null && resolvedMc > 0.0) {
       riskMintPool.acceptQuote(snap, resolvedMc)
       repository.recordMarketTick(
