@@ -12,6 +12,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 class LightningWalletStore(context: Context) {
   private val prefs = context.getSharedPreferences("lightning_wallet", Context.MODE_PRIVATE)
+  @Volatile private var cachedJupiterKey: String? = null
+  @Volatile private var jupiterKeyLoaded = false
   companion object {
     private const val ALIAS = "telebot_lightning_api_key"
     private const val JUPITER_ALIAS = "telebot_jupiter_api_key"
@@ -28,19 +30,31 @@ class LightningWalletStore(context: Context) {
   }
   @Synchronized fun saveJupiterApiKey(apiKey: String) {
     require(apiKey.isNotBlank())
+    val clean = apiKey.trim()
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, secretKey(JUPITER_ALIAS))
-    val encrypted = cipher.iv + cipher.doFinal(apiKey.trim().toByteArray(Charsets.UTF_8))
+    val encrypted = cipher.iv + cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
     prefs.edit().putString("jupiter_api_key", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
+    cachedJupiterKey = clean
+    jupiterKeyLoaded = true
   }
   @Synchronized fun jupiterApiKey(): String? {
-    val stored = prefs.getString("jupiter_api_key", null) ?: return null
-    return runCatching {
+    if (jupiterKeyLoaded) return cachedJupiterKey
+    val stored = prefs.getString("jupiter_api_key", null)
+    if (stored == null) {
+      cachedJupiterKey = null
+      jupiterKeyLoaded = true
+      return null
+    }
+    val decrypted = runCatching {
       val bytes = Base64.decode(stored, Base64.NO_WRAP)
       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
       cipher.init(Cipher.DECRYPT_MODE, secretKey(JUPITER_ALIAS), GCMParameterSpec(128, bytes.copyOfRange(0, IV_SIZE)))
       String(cipher.doFinal(bytes.copyOfRange(IV_SIZE, bytes.size)), Charsets.UTF_8)
     }.getOrNull()
+    cachedJupiterKey = decrypted
+    jupiterKeyLoaded = true
+    return decrypted
   }
   fun hasJupiterApiKey(): Boolean = !prefs.getString("jupiter_api_key", null).isNullOrBlank()
 

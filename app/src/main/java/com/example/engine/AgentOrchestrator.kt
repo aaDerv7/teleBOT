@@ -344,13 +344,11 @@ class AgentOrchestrator(
         try {
           val isPaper = !cfg.isLiveMode
           val activePositionsList = repository.getActivePositionsOnce(isPaper = isPaper)
-          val yieldToRisk = activePositionsList.isNotEmpty()
           val fetchResult = trendingFeedClient.fetchTrendingCandidates(
             targetPool = cfg.targetPool,
             maxMarketCapUsd = cfg.maxMarketCapUsd,
             maxResults = 6,
             cycle = cycle++,
-            yieldToRisk = yieldToRisk,
             allowedPools = cfg.effectiveAllowedPools()
           )
           val discovered = fetchResult.candidates
@@ -1468,9 +1466,6 @@ class AgentOrchestrator(
       val batch = withTimeoutOrNull(2_000L) {
         jupiterRisk.fetchMarketsBatch(listOf(report.mint, WSOL_MINT))
       } ?: return report to true
-      if (batch.rateLimited) {
-        trendingFeedClient.notifyExternalJupiterRateLimit(30_000L)
-      }
       if (batch.missingApiKey || batch.rateLimited || batch.errorMessage != null) {
         return report to true
       }
@@ -2431,9 +2426,6 @@ class AgentOrchestrator(
       )
       activePositions.forEach { exitConfirmationTracker.resetOnInvalidQuote(it.id) }
       return
-    }
-    if (batchResponse.rateLimited) {
-      trendingFeedClient.notifyExternalJupiterRateLimit(30_000L)
     }
     if (batchResponse.rateLimited || batchResponse.errorMessage != null) {
       logThrottledRiskWarning(

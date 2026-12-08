@@ -97,73 +97,115 @@ class SolanaTrendingFeedClientTest {
   }
 
   @Test
-  fun parsesAndRanksJupiterV2TrendingTokens() {
+  fun parsesAndRanksGeckoTerminalTrendingPools() {
     val winnerMint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
     val steadyMint = "9xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsV"
     val overMcMint = "6xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsY"
     val dumpMint = "5xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsX"
 
     val raw = """
-      [
-        {
-          "id": "So11111111111111111111111111111111111111112",
-          "symbol": "SOL",
-          "liquidity": 50000000.0,
-          "mcap": 90000000000.0,
-          "stats5m": {"priceChange": 1.2, "numBuys": 500, "numSells": 400, "buyVolume": 100000.0, "sellVolume": 80000.0}
-        },
-        {
-          "id": "$steadyMint",
-          "symbol": "steady",
-          "liquidity": 14000.0,
-          "mcap": 42000.0,
-          "organicScore": 55.0,
-          "firstPool": {"id": "9SteadyFirst33333333333333333333333333333333"},
-          "stats5m": {"priceChange": 3.0, "numBuys": 18, "numSells": 12, "buyVolume": 2000.0, "sellVolume": 1000.0},
-          "stats1h": {"priceChange": 8.0}
-        },
-        {
-          "id": "$winnerMint",
-          "symbol": "jupcat",
-          "launchpad": "pump.fun",
-          "graduatedPool": "7JupGrad222222222222222222222222222222222222",
-          "liquidity": 25000.0,
-          "mcap": 64000.0,
-          "organicScore": 88.0,
-          "stats5m": {"priceChange": 18.5, "numBuys": 58, "numSells": 14, "buyVolume": 9500.0, "sellVolume": 2500.0},
-          "stats1h": {"priceChange": 32.0}
-        },
-        {
-          "id": "$overMcMint",
-          "symbol": "mega",
-          "liquidity": 90000.0,
-          "mcap": 250000.0,
-          "stats5m": {"priceChange": 25.0, "numBuys": 120, "numSells": 30, "buyVolume": 40000.0, "sellVolume": 10000.0}
-        },
-        {
-          "id": "$dumpMint",
-          "symbol": "rugcat",
-          "liquidity": 11000.0,
-          "mcap": 28000.0,
-          "stats5m": {"priceChange": -16.0, "numBuys": 8, "numSells": 40, "buyVolume": 400.0, "sellVolume": 4500.0}
-        }
-      ]
+      {
+        "data": [
+          {
+            "id": "solana_pool0",
+            "attributes": {
+              "name": "SOL / USDC",
+              "address": "PairSo2111111111111111111111111111111111111",
+              "reserve_in_usd": "50000000.0",
+              "market_cap_usd": "90000000000.0",
+              "price_change_percentage": {"m5": "1.2", "h1": "2.0"},
+              "transactions": {"m5": {"buys": 500, "sells": 400}},
+              "volume_usd": {"m5": "180000.0"}
+            },
+            "relationships": {
+              "base_token": {"data": {"id": "solana_So11111111111111111111111111111111111111112"}},
+              "dex": {"data": {"id": "raydium"}}
+            }
+          },
+          {
+            "id": "solana_pool1",
+            "attributes": {
+              "name": "STEADY / SOL",
+              "address": "9SteadyPair33333333333333333333333333333333",
+              "reserve_in_usd": "14000.0",
+              "fdv_usd": "42000.0",
+              "price_change_percentage": {"m5": "3.0", "h1": "8.0"},
+              "transactions": {"m5": {"buys": 18, "sells": 12}},
+              "volume_usd": {"m5": "3000.0"}
+            },
+            "relationships": {
+              "base_token": {"data": {"id": "solana_$steadyMint"}},
+              "dex": {"data": {"id": "pump-fun"}}
+            }
+          },
+          {
+            "id": "solana_pool2",
+            "attributes": {
+              "name": "${'$'}geckocat / SOL",
+              "address": "7GeckoPair222222222222222222222222222222222",
+              "reserve_in_usd": "25000.0",
+              "market_cap_usd": "64000.0",
+              "price_change_percentage": {"m5": "18.5", "h1": "32.0"},
+              "transactions": {"m5": {"buys": 58, "sells": 14}},
+              "volume_usd": {"m5": "12000.0"}
+            },
+            "relationships": {
+              "base_token": {"data": {"id": "solana_$winnerMint"}},
+              "dex": {"data": {"id": "pumpswap"}}
+            }
+          },
+          {
+            "id": "solana_pool3",
+            "attributes": {
+              "name": "MEGA / SOL",
+              "address": "6MegaPool4444444444444444444444444444444444",
+              "reserve_in_usd": "90000.0",
+              "market_cap_usd": "250000.0",
+              "price_change_percentage": {"m5": "25.0"},
+              "transactions": {"m5": {"buys": 120, "sells": 30}},
+              "volume_usd": {"m5": "50000.0"}
+            },
+            "relationships": {
+              "base_token": {"data": {"id": "solana_$overMcMint"}},
+              "dex": {"data": {"id": "pumpswap"}}
+            }
+          },
+          {
+            "id": "solana_pool4",
+            "attributes": {
+              "name": "RUGCAT / SOL",
+              "address": "5RugPool55555555555555555555555555555555555",
+              "reserve_in_usd": "11000.0",
+              "market_cap_usd": "28000.0",
+              "price_change_percentage": {"m5": "-16.0"},
+              "transactions": {"m5": {"buys": 8, "sells": 40}},
+              "volume_usd": {"m5": "4900.0"}
+            },
+            "relationships": {
+              "base_token": {"data": {"id": "solana_$dumpMint"}},
+              "dex": {"data": {"id": "pumpswap"}}
+            }
+          }
+        ]
+      }
     """.trimIndent()
 
-    val candidates = SolanaTrendingFeedClient.parseJupiterTrendingTokens(
+    val candidates = SolanaTrendingFeedClient.parseGeckoTrendingPools(
       rawJson = raw,
       targetPool = TargetPool.PUMPSWAP,
       maxMarketCapUsd = 100_000.0,
       maxResults = 6,
-      nowMillis = 77_000L
+      nowMillis = 77_000L,
+      allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN)
     )
 
     assertEquals(2, candidates.size)
     assertEquals(winnerMint, candidates[0].signal.contractAddress)
-    assertEquals("JUPCAT", candidates[0].signal.symbol)
+    assertEquals("GECKOCAT", candidates[0].signal.symbol)
     assertEquals("PumpSwap", candidates[0].signal.pool)
-    assertEquals("7JupGrad222222222222222222222222222222222222", candidates[0].signal.poolAddressHint)
+    assertEquals("7GeckoPair222222222222222222222222222222222", candidates[0].signal.poolAddressHint)
     assertEquals(72, candidates[0].swapsCount)
+    assertEquals("Pump.fun", candidates[1].signal.pool)
     assertTrue(candidates[0].score > candidates[1].score)
   }
 }
