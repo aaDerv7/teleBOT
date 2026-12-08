@@ -160,6 +160,7 @@ class AgentOrchestrator(
   private val _marketIntelligence = MutableStateFlow(MarketIntelligenceSummary())
   val marketIntelligence: StateFlow<MarketIntelligenceSummary> = _marketIntelligence.asStateFlow()
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
+  private val reconcilingPendingSellIds = ConcurrentHashMap.newKeySet<Long>()
   private val pendingLiveSellMeta = ConcurrentHashMap<Long, PendingLiveSellMeta>()
   private val lastPendingSellReconcileAt = ConcurrentHashMap<Long, Long>()
   // Reserves funds across parallel Analyst PASS events so each entry sizes against a distinct balance slice.
@@ -317,9 +318,9 @@ class AgentOrchestrator(
         val finishedAtMs = System.nanoTime() / 1_000_000L
         nextPollAtMs += RISK_POLL_INTERVAL_MS
         if (nextPollAtMs <= finishedAtMs) {
-          // Skip every elapsed slot and resume on the next fixed-rate boundary.
-          val missedSlots = ((finishedAtMs - nextPollAtMs) / RISK_POLL_INTERVAL_MS) + 1L
-          nextPollAtMs += missedSlots * RISK_POLL_INTERVAL_MS
+          // Avoid skipping an entire 1,050ms slot boundary when a network call overruns by a few ms;
+          // JupiterRiskClient's paceMutex already enforces >= 1,050ms spacing between requests.
+          nextPollAtMs = finishedAtMs
         }
       }
     }
@@ -1428,25 +1429,62 @@ class AgentOrchestrator(
     report: AnalystAuditRecord,
     config: AgentConfig
   ): Pair<AnalystAuditRecord, Boolean> {
-    val batch = withTimeoutOrNull(2_000L) {
-      jupiterRisk.fetchMarketsBatch(listOf(report.mint, WSOL_MINT))
-    } ?: return report to true
-    if (batch.rateLimited) {
-      trendingFeedClient.notifyExternalJupiterRateLimit(30_000L)
-    }
-    if (batch.missingApiKey || batch.rateLimited || batch.errorMessage != null) {
-      return report to true
-    }
-
-    val solPrice = batch.snapshots[WSOL_MINT.lowercase()]?.priceUsd
-    if (solPrice != null && solPrice.isFinite() && solPrice in 5.0..5_000.0) {
-      lastSolPriceSyncAtMs = System.currentTimeMillis()
-      if (kotlin.math.abs(solPrice - config.solPriceUsd) >= 0.05) {
-        preferences.updateSolPriceUsd(solPrice)
+    val snap: JupiterRiskSnapshot = if (riskMintPool.activeSize() > 0) {
+      // RISK is already polling Jupiter Price V3 every 1,050ms for open positions.
+      // Piggyback inside the very next RISK batch via reentryRiskWatchlist instead of
+      // firing a competing request that doubles interval or triggers 1 RPS rate limits.
+      val existing = riskMintPool.lastSnapshot(report.mint)
+      if (existing != null && System.currentTimeMillis() - existing.fetchedAtMillis <= 1_500L) {
+        JupiterRiskSnapshot(
+          mint = report.mint,
+          priceUsd = existing.priceUsd,
+          liquidityUsd = existing.liquidityUsd,
+          blockId = existing.blockId,
+          priceChange24hPct = null,
+          quoteCreatedAtMillis = existing.quoteCreatedAtMillis,
+          fetchedAtMillis = existing.fetchedAtMillis
+        )
+      } else if (riskMintPool.activeSize() >= JupiterRiskClient.MAX_MINTS_PER_BATCH) {
+        return report to true
+      } else {
+        val watchData = awaitPiggybackedRiskSnapshot(
+          mint = report.mint,
+          symbol = report.symbol,
+          pool = report.pool,
+          totalSupply = report.totalSupply,
+          timeoutMillis = 1_350L
+        ) ?: return report to true
+        JupiterRiskSnapshot(
+          mint = report.mint,
+          priceUsd = watchData.priceUsd ?: return report to true,
+          liquidityUsd = watchData.liquidityUsd.takeIf { watchData.hasDirectLiquidity && it > 0.0 },
+          blockId = watchData.blockId,
+          priceChange24hPct = null,
+          quoteCreatedAtMillis = watchData.quoteCreatedAtMillis,
+          fetchedAtMillis = watchData.fetchedAtMillis
+        )
       }
-    }
+    } else {
+      val batch = withTimeoutOrNull(2_000L) {
+        jupiterRisk.fetchMarketsBatch(listOf(report.mint, WSOL_MINT))
+      } ?: return report to true
+      if (batch.rateLimited) {
+        trendingFeedClient.notifyExternalJupiterRateLimit(30_000L)
+      }
+      if (batch.missingApiKey || batch.rateLimited || batch.errorMessage != null) {
+        return report to true
+      }
 
-    val snap = batch.snapshots[report.mint.lowercase()] ?: return report to true
+      val solPrice = batch.snapshots[WSOL_MINT.lowercase()]?.priceUsd
+      if (solPrice != null && solPrice.isFinite() && solPrice in 5.0..5_000.0) {
+        lastSolPriceSyncAtMs = System.currentTimeMillis()
+        if (kotlin.math.abs(solPrice - config.solPriceUsd) >= 0.05) {
+          preferences.updateSolPriceUsd(solPrice)
+        }
+      }
+
+      batch.snapshots[report.mint.lowercase()] ?: return report to true
+    }
     val baselineLiquidity = report.liquidityUsd?.takeIf { it.isFinite() && it > 0.0 }
     val sourceLabel = report.analysisSource.ifBlank { "Analyst" }
     val isFastRest = sourceLabel.equals("Fast REST", ignoreCase = true)
@@ -1524,6 +1562,47 @@ class AgentOrchestrator(
       liquidityUsd = liveLiquidity,
       checkedAtMillis = snap.fetchedAtMillis
     ) to true
+  }
+
+  private suspend fun awaitPiggybackedRiskSnapshot(
+    mint: String,
+    symbol: String,
+    pool: String,
+    totalSupply: Double?,
+    timeoutMillis: Long
+  ): JupiterRiskMarketData? {
+    val mintKey = mint.lowercase()
+    val nowMs = System.currentTimeMillis()
+    val created = CompletableDeferred<JupiterRiskMarketData?>()
+    val newWatch = ReentryRiskWatch(
+      symbol = symbol,
+      pool = pool,
+      totalSupply = totalSupply,
+      queuedAtMillis = nowMs,
+      deferred = created
+    )
+    val activeWatch = reentryRiskWatchlist.compute(mintKey) { _, existing ->
+      if (existing != null && existing.deferred.isActive && (nowMs - existing.queuedAtMillis) <= 15_000L) {
+        existing
+      } else {
+        newWatch
+      }
+    }!!
+    val deferred = activeWatch.deferred
+    return try {
+      withTimeoutOrNull(timeoutMillis) { deferred.await() }
+    } finally {
+      if (deferred === created) {
+        created.cancel()
+        reentryRiskWatchlist.entries.removeIf {
+          it.key == mintKey && it.value.deferred === deferred
+        }
+      } else if (!deferred.isActive) {
+        reentryRiskWatchlist.entries.removeIf {
+          it.key == mintKey && it.value.deferred === deferred
+        }
+      }
+    }
   }
 
   private fun capitalProfileName(walletBalanceSol: Double, config: AgentConfig): String {
@@ -2124,7 +2203,7 @@ class AgentOrchestrator(
   }
 
   private suspend fun marketContextForMint(mint: String): Pair<MarketFeatures, Double?> {
-    val history = repository.getMarketTicks(mint)
+    val history = repository.getMarketTicks(mint, limit = 45)
     val features = MarketIntelligenceEngine.analyze(history.map {
       MarketTick(
         timestampMillis = it.timestampMillis,
@@ -2308,7 +2387,15 @@ class AgentOrchestrator(
     val allActive = repository.getActivePositionsOnce(isPaper = isPaper)
     if (!isPaper) {
       allActive.filter { it.status == "PENDING_SELL" }.forEach { pending ->
-        reconcilePendingLiveSell(pending, baseConfig, manualTrigger = false)
+        if (reconcilingPendingSellIds.add(pending.id)) {
+          scope.launch {
+            try {
+              reconcilePendingLiveSell(pending, baseConfig, manualTrigger = false)
+            } finally {
+              reconcilingPendingSellIds.remove(pending.id)
+            }
+          }
+        }
       }
     }
     val activePositions = allActive.filter { it.status == "OPEN" }
@@ -2416,21 +2503,42 @@ class AgentOrchestrator(
     for ((mint, watch) in watchEntries) {
       val mintKey = mint.lowercase()
       val alreadyAccepted = acceptedByMint[mintKey]
-      val cached = if (alreadyAccepted != null) {
-        alreadyAccepted
-      } else {
-        val rawSnapshot = snapshots[mintKey] ?: continue
-        val supply = resolveTotalSupply(mint, watch.totalSupply)
-          ?: repository.getMarketTicks(mint, 10).lastOrNull {
-            it.marketCapUsd > 0.0 && it.priceUsd != null && it.priceUsd > 0.0
-          }?.let { it.marketCapUsd / it.priceUsd!! }
-          ?: continue
-        val mc = (rawSnapshot.priceUsd * supply).takeIf { it.isFinite() && it > 0.0 } ?: continue
+      if (alreadyAccepted != null) {
+        val hasDirectLiquidity = alreadyAccepted.liquidityUsd != null && alreadyAccepted.liquidityUsd > 0.0
+        val resolvedLiquidity = alreadyAccepted.liquidityUsd
+          ?: repository.getMarketTicks(mint, 10).let { ticks ->
+            ticks.lastOrNull { it.source == "JUPITER_V3" && it.liquidityUsd > 0.0 }?.liquidityUsd
+              ?: ticks.lastOrNull()?.liquidityUsd
+          }
+          ?: 0.0
+        watch.deferred.complete(JupiterRiskMarketData(
+          symbol = watch.symbol,
+          liquidityUsd = resolvedLiquidity,
+          marketCapUsd = alreadyAccepted.marketCapUsd,
+          priceUsd = alreadyAccepted.priceUsd,
+          pool = watch.pool,
+          blockId = alreadyAccepted.blockId,
+          quoteCreatedAtMillis = alreadyAccepted.quoteCreatedAtMillis,
+          fetchedAtMillis = alreadyAccepted.fetchedAtMillis,
+          hasDirectLiquidity = hasDirectLiquidity
+        ))
+        continue
+      }
+      val rawSnapshot = snapshots[mintKey] ?: continue
+      val supply = resolveTotalSupply(mint, watch.totalSupply)
+        ?: repository.getMarketTicks(mint, 10).lastOrNull {
+          it.marketCapUsd > 0.0 && it.priceUsd != null && it.priceUsd > 0.0
+        }?.let { it.marketCapUsd / it.priceUsd!! }
+      val mc = if (supply != null && supply > 0.0) {
+        (rawSnapshot.priceUsd * supply).takeIf { it.isFinite() && it > 0.0 }
+      } else null
+      val acceptedQuote = if (mc != null) {
         val (status, quote) = riskMintPool.acceptQuote(rawSnapshot, mc)
-        if (status == RiskPoolAcceptStatus.ACCEPTED) quote else null
-      } ?: continue
-      val hasDirectLiquidity = cached.liquidityUsd != null && cached.liquidityUsd > 0.0
-      val resolvedLiquidity = cached.liquidityUsd
+        if (status == RiskPoolAcceptStatus.ACCEPTED) quote else continue
+      } else null
+      val directLiq = acceptedQuote?.liquidityUsd ?: rawSnapshot.liquidityUsd
+      val hasDirectLiquidity = directLiq != null && directLiq > 0.0
+      val resolvedLiquidity = directLiq
         ?: repository.getMarketTicks(mint, 10).let { ticks ->
           ticks.lastOrNull { it.source == "JUPITER_V3" && it.liquidityUsd > 0.0 }?.liquidityUsd
             ?: ticks.lastOrNull()?.liquidityUsd
@@ -2439,12 +2547,12 @@ class AgentOrchestrator(
       watch.deferred.complete(JupiterRiskMarketData(
         symbol = watch.symbol,
         liquidityUsd = resolvedLiquidity,
-        marketCapUsd = cached.marketCapUsd,
-        priceUsd = cached.priceUsd,
+        marketCapUsd = acceptedQuote?.marketCapUsd ?: 0.0,
+        priceUsd = acceptedQuote?.priceUsd ?: rawSnapshot.priceUsd,
         pool = watch.pool,
-        blockId = cached.blockId,
-        quoteCreatedAtMillis = cached.quoteCreatedAtMillis,
-        fetchedAtMillis = cached.fetchedAtMillis,
+        blockId = acceptedQuote?.blockId ?: rawSnapshot.blockId,
+        quoteCreatedAtMillis = acceptedQuote?.quoteCreatedAtMillis ?: rawSnapshot.quoteCreatedAtMillis,
+        fetchedAtMillis = acceptedQuote?.fetchedAtMillis ?: rawSnapshot.fetchedAtMillis,
         hasDirectLiquidity = hasDirectLiquidity
       ))
     }

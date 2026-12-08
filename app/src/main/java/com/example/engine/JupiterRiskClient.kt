@@ -2,6 +2,8 @@ package com.example.engine
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,10 +49,11 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
     .callTimeout(7, TimeUnit.SECONDS)
     .build()
 
+  private val paceMutex = Mutex()
   @Volatile private var lastRequestAtMs = 0L
   @Volatile private var rateLimitedUntilMs = 0L
 
-  private suspend fun paceRequest() {
+  private suspend fun paceRequest() = paceMutex.withLock {
     val now = System.currentTimeMillis()
     val intervalReadyAt = lastRequestAtMs + MIN_REQUEST_INTERVAL_MS
     val targetAt = maxOf(intervalReadyAt, rateLimitedUntilMs)
