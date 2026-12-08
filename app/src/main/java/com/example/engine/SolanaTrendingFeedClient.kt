@@ -17,19 +17,25 @@ data class TrendingFeedFetchResult(
 
 /**
  * High-speed public Solana discovery feed combining DexScreener (latest/top boosts +
- * live pair stats) and GeckoTerminal trending Solana pools.
+ * live pair stats) and Jupiter Tokens API V2 keyless (`toptrending/5m` + `toporganicscore/5m`).
  *
- * Uses staggered polling and automatic HTTP 429 backoff per provider so Scout can
- * cycle every 3 seconds without hitting GeckoTerminal (30/min) or DexScreener (60/min)
- * rate limits. Every candidate is still audited by GMGN Analyst & Jupiter Price V3.
+ * Safeguards for Jupiter keyless (0.5 RPS = 30 req / 60s sliding window):
+ * - Strictly keyless (no `x-api-key` header) so the user's Risk `price/v3` key quota stays untouched.
+ * - Minimum 2,500ms gap measured AFTER each HTTP response (~24 req/min max, 20% jitter margin).
+ * - Automatically yields (skips Jupiter calls) while open/pending positions exist so RISK owns `api.jup.ag`.
+ * - Exponential 429 backoff (15s -> 30s -> 60s -> 120s) + `x-ratelimit-remaining` / `x-ratelimit-reset` sync.
  */
 class SolanaTrendingFeedClient {
   companion object {
     private const val DEXSCREENER_BOOSTS_LATEST = "https://api.dexscreener.com/token-boosts/latest/v1"
     private const val DEXSCREENER_BOOSTS_TOP = "https://api.dexscreener.com/token-boosts/top/v1"
     private const val DEXSCREENER_TOKENS_SOL = "https://api.dexscreener.com/tokens/v1/solana/"
-    private const val GECKOTERMINAL_TRENDING = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?include=base_token,dex"
+    private const val JUPITER_TOP_TRENDING_5M = "https://api.jup.ag/tokens/v2/toptrending/5m"
+    private const val JUPITER_TOP_ORGANIC_5M = "https://api.jup.ag/tokens/v2/toporganicscore/5m"
+
+    const val JUPITER_KEYLESS_MIN_INTERVAL_MS = 2_500L
     private const val DEFAULT_429_COOLDOWN_MS = 20_000L
+    private val JUPITER_BACKOFF_STEPS_MS = longArrayOf(15_000L, 30_000L, 60_000L, 120_000L)
 
     private val BASE58_MINT_REGEX = Regex("^[1-9A-HJ-NP-Za-km-z]{32,44}$")
     private val IGNORED_MINTS = setOf(
@@ -88,7 +94,7 @@ class SolanaTrendingFeedClient {
         if (!BASE58_MINT_REGEX.matches(mint) || mint in IGNORED_MINTS) continue
 
         val dexId = pair.optString("dexId").trim()
-        val normalizedPool = normalizePool(dexId)
+        val normalizedPool = normalizePool(dexId, targetPool)
         if (!matchesTargetPool(normalizedPool, dexId, targetPool)) continue
 
         val liquidityUsd = pair.optJSONObject("liquidity")?.optDouble("usd", 0.0)
@@ -150,7 +156,7 @@ class SolanaTrendingFeedClient {
       return byMint.values.sortedByDescending { it.score }.take(maxResults.coerceIn(1, 20))
     }
 
-    fun parseGeckoTerminalPools(
+    fun parseJupiterTrendingTokens(
       rawJson: String,
       targetPool: TargetPool,
       maxMarketCapUsd: Double,
@@ -158,73 +164,76 @@ class SolanaTrendingFeedClient {
       nowMillis: Long = System.currentTimeMillis()
     ): List<GmgnDiscoveredCandidate> {
       val trimmed = rawJson.trim()
-      if (!trimmed.startsWith("{")) return emptyList()
+      if (!trimmed.startsWith("[")) return emptyList()
       return try {
-        val root = JSONObject(trimmed)
-        val data = root.optJSONArray("data") ?: return emptyList()
-        val included = root.optJSONArray("included")
-        val tokenSymbolsById = HashMap<String, String>()
-        if (included != null) {
-          for (i in 0 until included.length()) {
-            val inc = included.optJSONObject(i) ?: continue
-            if (inc.optString("type") == "token") {
-              val id = inc.optString("id").trim()
-              val symbol = inc.optJSONObject("attributes")?.optString("symbol").orEmpty().trim()
-              if (id.isNotBlank() && symbol.isNotBlank()) tokenSymbolsById[id] = symbol
-            }
-          }
-        }
-
+        val arr = JSONArray(trimmed)
         val byMint = LinkedHashMap<String, GmgnDiscoveredCandidate>()
-        for (i in 0 until data.length()) {
-          val poolObj = data.optJSONObject(i) ?: continue
-          val attrs = poolObj.optJSONObject("attributes") ?: continue
-          val rels = poolObj.optJSONObject("relationships")
-
-          val baseTokenId = rels?.optJSONObject("base_token")?.optJSONObject("data")?.optString("id").orEmpty()
-          val mint = baseTokenId.substringAfter("solana_").trim()
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val mint = obj.optString("id").trim()
           if (!BASE58_MINT_REGEX.matches(mint) || mint in IGNORED_MINTS) continue
 
-          val dexId = rels?.optJSONObject("dex")?.optJSONObject("data")?.optString("id").orEmpty()
-          val normalizedPool = normalizePool(dexId)
-          if (!matchesTargetPool(normalizedPool, dexId, targetPool)) continue
-
-          val liquidityUsd = attrs.optString("reserve_in_usd").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-            ?: attrs.optDouble("reserve_in_usd", 0.0).takeIf { it.isFinite() && it > 0.0 }
-            ?: 0.0
+          val liquidityUsd = obj.optDouble("liquidity", Double.NaN)
+            .takeIf { it.isFinite() && it > 0.0 } ?: 0.0
           if (liquidityUsd < 500.0) continue
 
-          val mcUsd = attrs.optString("market_cap_usd").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-            ?: attrs.optString("fdv_usd").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+          val mcUsd = obj.optDouble("mcap", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+            ?: obj.optDouble("fdv", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
             ?: 0.0
           if (mcUsd > 0.0 && maxMarketCapUsd > 0.0 && mcUsd > maxMarketCapUsd) continue
 
-          val pctObj = attrs.optJSONObject("price_change_percentage")
-          val change5m = pctObj?.optString("m5")?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
-          val change1h = pctObj?.optString("h1")?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: change5m
+          val stats5m = obj.optJSONObject("stats5m")
+          val stats1h = obj.optJSONObject("stats1h")
+          val change5m = stats5m?.optDouble("priceChange", Double.NaN)
+            ?.takeIf { it.isFinite() } ?: 0.0
+          val change1h = stats1h?.optDouble("priceChange", Double.NaN)
+            ?.takeIf { it.isFinite() } ?: change5m
           if (change5m <= -12.0) continue
 
-          val txObj = attrs.optJSONObject("transactions")?.optJSONObject("m5")
-          val buys = txObj?.optInt("buys", 0)?.coerceAtLeast(0) ?: 0
-          val sells = txObj?.optInt("sells", 0)?.coerceAtLeast(0) ?: 0
+          val buys = stats5m?.optInt("numBuys", 0)?.coerceAtLeast(0) ?: 0
+          val sells = stats5m?.optInt("numSells", 0)?.coerceAtLeast(0) ?: 0
           val swaps = buys + sells
           if (swaps >= 20 && buys * 2 < sells && change5m <= 0.0) continue
 
-          val volume5m = attrs.optJSONObject("volume_usd")?.optString("m5")?.toDoubleOrNull()
-            ?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+          val buyVol = stats5m?.optDouble("buyVolume", Double.NaN)?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+          val sellVol = stats5m?.optDouble("sellVolume", Double.NaN)?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+          val organicBuy = stats5m?.optDouble("buyOrganicVolume", Double.NaN)?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+          val organicSell = stats5m?.optDouble("sellOrganicVolume", Double.NaN)?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+          val volume5m = when {
+            buyVol + sellVol > 0.0 -> buyVol + sellVol
+            organicBuy + organicSell > 0.0 -> organicBuy + organicSell
+            else -> 0.0
+          }
+          val organicScore = obj.optDouble("organicScore", Double.NaN)
+            .takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+
           val buyRatio = if (swaps > 0) buys.toDouble() / swaps.toDouble() else 0.5
           val score =
             (change5m.coerceIn(-10.0, 40.0) * 1.3) +
               (change1h.coerceIn(-10.0, 60.0) * 0.4) +
               ((buyRatio - 0.5) * 32.0) +
               kotlin.math.min(volume5m / 1_000.0, 20.0) +
-              kotlin.math.min(swaps / 8.0, 18.0)
+              kotlin.math.min(swaps / 8.0, 18.0) +
+              kotlin.math.min(organicScore / 10.0, 10.0)
 
-          val poolName = attrs.optString("name").trim()
-          val rawSymbol = tokenSymbolsById[baseTokenId]
-            ?: poolName.substringBefore(" / ").trim()
-          val symbol = rawSymbol.ifBlank { mint.take(4) }.uppercase(Locale.US)
-          val poolAddr = attrs.optString("address").trim().takeIf { it.isNotBlank() }
+          val symbol = obj.optString("symbol").trim().ifBlank { mint.take(4) }.uppercase(Locale.US)
+          val launchpad = obj.optString("launchpad").trim()
+          val rawDexHint = when {
+            launchpad.contains("raydium", ignoreCase = true) -> "raydium"
+            launchpad.contains("pumpswap", ignoreCase = true) -> "pumpswap"
+            else -> ""
+          }
+          val normalizedPool = normalizePool(
+            rawDex = if (rawDexHint.isNotBlank()) rawDexHint else launchpad,
+            fallbackTargetPool = targetPool
+          )
+          if (!matchesTargetPool(normalizedPool, rawDexHint, targetPool)) continue
+
+          val graduatedPoolAddr = obj.optString("graduatedPool").trim()
+            .takeIf { BASE58_MINT_REGEX.matches(it) }
+          val firstPoolAddr = obj.optJSONObject("firstPool")?.optString("id")?.trim()
+            ?.takeIf { BASE58_MINT_REGEX.matches(it) }
+          val poolAddr = graduatedPoolAddr ?: firstPoolAddr
 
           val candidate = GmgnDiscoveredCandidate(
             signal = NewPairSignal(
@@ -253,12 +262,12 @@ class SolanaTrendingFeedClient {
       }
     }
 
-    private fun normalizePool(rawDex: String): String {
+    private fun normalizePool(rawDex: String, fallbackTargetPool: TargetPool = TargetPool.ALL): String {
       val lower = rawDex.lowercase(Locale.US)
       return when {
         lower.contains("raydium") -> "Raydium"
         lower.contains("pump") -> "PumpSwap"
-        rawDex.isBlank() -> "PumpSwap"
+        rawDex.isBlank() -> if (fallbackTargetPool == TargetPool.RAYDIUM) "Raydium" else "PumpSwap"
         else -> rawDex
       }
     }
@@ -280,42 +289,74 @@ class SolanaTrendingFeedClient {
     .callTimeout(7, TimeUnit.SECONDS)
     .build()
 
-  @Volatile private var geckoCooldownUntilMs = 0L
-  @Volatile private var lastGeckoQueryAtMs = 0L
+  @Volatile private var jupiterCooldownUntilMs = 0L
+  @Volatile private var lastJupiterResponseAtMs = 0L
+  @Volatile private var jupiterConsecutive429s = 0
   @Volatile private var dexCooldownUntilMs = 0L
+
+  /**
+   * Emergency pause triggered if the RISK lane (`price/v3`) encounters a 429 or shared-IP throttle,
+   * immediately yielding all `api.jup.ag` capacity to active open-position monitoring.
+   */
+  fun notifyExternalJupiterRateLimit(cooldownMs: Long = 30_000L) {
+    val targetUntil = System.currentTimeMillis() + cooldownMs.coerceIn(10_000L, 120_000L)
+    if (targetUntil > jupiterCooldownUntilMs) {
+      jupiterCooldownUntilMs = targetUntil
+    }
+  }
 
   suspend fun fetchTrendingCandidates(
     targetPool: TargetPool,
     maxMarketCapUsd: Double,
     maxResults: Int = 6,
-    cycle: Int = 0
+    cycle: Int = 0,
+    yieldToRisk: Boolean = false
   ): TrendingFeedFetchResult = withContext(Dispatchers.IO) {
     val merged = LinkedHashMap<String, GmgnDiscoveredCandidate>()
     val rateLimited = mutableListOf<String>()
     val nowMs = System.currentTimeMillis()
 
-    // Analyst no longer calls GeckoTerminal OHLCV, so Scout owns the full 30/min budget (~2.3s cap => ~26/min).
-    val shouldQueryGecko = nowMs >= geckoCooldownUntilMs && (nowMs - lastGeckoQueryAtMs >= 2_300L)
-    if (shouldQueryGecko) {
-      lastGeckoQueryAtMs = nowMs
-      val geckoResp = fetchGet(GECKOTERMINAL_TRENDING)
-      if (geckoResp.rateLimited) {
-        geckoCooldownUntilMs = System.currentTimeMillis() + geckoResp.cooldownMs
-        rateLimited += "GeckoTerminal"
-      } else if (!geckoResp.body.isNullOrBlank()) {
-        for (c in parseGeckoTerminalPools(geckoResp.body, targetPool, maxMarketCapUsd, maxResults * 2)) {
-          val prev = merged[c.signal.contractAddress]
-          if (prev == null || c.score > prev.score) merged[c.signal.contractAddress] = c
+    // Yield Jupiter API completely when RISK has active open/pending positions.
+    // Enforce >= 2,500ms gap measured AFTER the previous Jupiter response completes.
+    val shouldQueryJupiter = !yieldToRisk &&
+      nowMs >= jupiterCooldownUntilMs &&
+      (nowMs - lastJupiterResponseAtMs >= JUPITER_KEYLESS_MIN_INTERVAL_MS)
+    if (shouldQueryJupiter) {
+      val jupiterUrl = if (cycle % 2 == 0) JUPITER_TOP_TRENDING_5M else JUPITER_TOP_ORGANIC_5M
+      val jupResp = fetchGet(jupiterUrl)
+      val finishedAt = System.currentTimeMillis()
+      lastJupiterResponseAtMs = finishedAt
+      if (jupResp.rateLimited) {
+        val stepIndex = jupiterConsecutive429s.coerceAtMost(JUPITER_BACKOFF_STEPS_MS.lastIndex)
+        jupiterConsecutive429s = (jupiterConsecutive429s + 1).coerceAtMost(JUPITER_BACKOFF_STEPS_MS.size)
+        val backoffMs = maxOf(JUPITER_BACKOFF_STEPS_MS[stepIndex], jupResp.cooldownMs)
+        jupiterCooldownUntilMs = finishedAt + backoffMs
+        rateLimited += "Jupiter V2"
+      } else {
+        if (jupResp.headerCooldownMs > 0L) {
+          jupiterCooldownUntilMs = maxOf(jupiterCooldownUntilMs, finishedAt + jupResp.headerCooldownMs)
+        }
+        if (jupResp.httpCode in 200..299) {
+          jupiterConsecutive429s = 0
+        } else if (jupResp.httpCode == 401 || jupResp.httpCode == 403) {
+          jupiterCooldownUntilMs = maxOf(jupiterCooldownUntilMs, finishedAt + 60_000L)
+        }
+        if (!jupResp.body.isNullOrBlank()) {
+          for (c in parseJupiterTrendingTokens(jupResp.body, targetPool, maxMarketCapUsd, maxResults * 2)) {
+            val prev = merged[c.signal.contractAddress]
+            if (prev == null || c.score > prev.score) merged[c.signal.contractAddress] = c
+          }
         }
       }
     }
 
     // Alternate DexScreener latest vs top boosts (60/min limit -> ~10-20/min effective).
-    if (nowMs >= dexCooldownUntilMs) {
+    val dexNowMs = System.currentTimeMillis()
+    if (dexNowMs >= dexCooldownUntilMs) {
       val boostUrl = if (cycle % 2 == 0) DEXSCREENER_BOOSTS_LATEST else DEXSCREENER_BOOSTS_TOP
       val boostResp = fetchGet(boostUrl)
       if (boostResp.rateLimited) {
-        dexCooldownUntilMs = nowMs + boostResp.cooldownMs
+        dexCooldownUntilMs = System.currentTimeMillis() + boostResp.cooldownMs
         rateLimited += "DexScreener"
       } else if (!boostResp.body.isNullOrBlank()) {
         val boostMints = parseDexScreenerBoostMints(boostResp.body, 30)
@@ -342,25 +383,41 @@ class SolanaTrendingFeedClient {
 
   private data class HttpFetchOutcome(
     val body: String? = null,
+    val httpCode: Int = 0,
     val rateLimited: Boolean = false,
-    val cooldownMs: Long = 0L
+    val cooldownMs: Long = 0L,
+    val headerCooldownMs: Long = 0L
   )
 
   private fun fetchGet(url: String): HttpFetchOutcome = try {
+    // Strictly keyless GET (never attach x-api-key so Risk API quota stays isolated).
     val req = Request.Builder()
       .url(url)
       .header("Accept", "application/json")
       .header("User-Agent", "SolBot/1.14")
       .build()
     http.newCall(req).execute().use { resp ->
+      val nowMs = System.currentTimeMillis()
+      val remaining = resp.header("x-ratelimit-remaining")?.trim()?.toLongOrNull()
+      val resetEpochSec = resp.header("x-ratelimit-reset")?.trim()?.toLongOrNull()
+      val headerResetWaitMs = if (remaining != null && remaining <= 0L && resetEpochSec != null) {
+        ((resetEpochSec * 1_000L) - nowMs + 500L).coerceIn(0L, 120_000L)
+      } else {
+        0L
+      }
       if (resp.code == 429) {
         val retrySec = resp.header("Retry-After")?.trim()?.toLongOrNull()
-        val cooldown = retrySec?.times(1_000L)?.coerceIn(5_000L, 60_000L) ?: DEFAULT_429_COOLDOWN_MS
-        HttpFetchOutcome(rateLimited = true, cooldownMs = cooldown)
+        val retryAfterMs = retrySec?.times(1_000L)?.coerceIn(5_000L, 120_000L) ?: 0L
+        val cooldown = maxOf(retryAfterMs, headerResetWaitMs, DEFAULT_429_COOLDOWN_MS)
+        HttpFetchOutcome(httpCode = resp.code, rateLimited = true, cooldownMs = cooldown)
       } else if (resp.isSuccessful) {
-        HttpFetchOutcome(body = resp.body?.string())
+        HttpFetchOutcome(
+          body = resp.body?.string(),
+          httpCode = resp.code,
+          headerCooldownMs = headerResetWaitMs
+        )
       } else {
-        HttpFetchOutcome()
+        HttpFetchOutcome(httpCode = resp.code, headerCooldownMs = headerResetWaitMs)
       }
     }
   } catch (_: Exception) {

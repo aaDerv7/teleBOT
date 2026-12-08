@@ -28,7 +28,7 @@ import kotlin.math.pow
  * 2) RugCheck (`/v1/tokens/{mint}/report` — optional `X-API-KEY` for 3 RPS) for Mint/Freeze authority, Top-10 holders, Dev balance, LP lock & risk score
  *
  * Produces a 2-module [SnapshotOutcome] (`TokenInfo & Pool` + `Security`) consumed directly by [GmgnSignalMapper],
- * freeing 100% of GeckoTerminal's 30/min budget for Scout and reserving GMGN WebView exclusively for PumpPortal migrations.
+ * keeping discovery and Risk lanes independent while reserving GMGN WebView exclusively for PumpPortal migrations.
  */
 class FastRestAnalystClient(
   private val rugCheckApiKeyProvider: () -> String? = { null }

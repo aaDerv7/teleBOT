@@ -214,7 +214,7 @@ class AgentOrchestrator(
     val configListenerJob = scope.launch {
       val scoutLabel = when (cfg.scoutDiscoveryMode) {
         ScoutDiscoveryMode.MIGRATION_ONLY -> "PumpPortal New Migrated Coin"
-        ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed (GeckoTerminal + DexScreener)"
+        ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed (DexScreener + Jupiter V2)"
         ScoutDiscoveryMode.HYBRID -> "Hybrid (PumpPortal + Trending Feed)"
       }
       repository.addLog(
@@ -327,6 +327,8 @@ class AgentOrchestrator(
     val gmgnScoutJob = scope.launch {
       var cycle = 0
       var lastEmptyScanLogAtMs = 0L
+      var lastRateLimitLogAtMs = 0L
+      var lastRateLimitSources = ""
       while (isActive) {
         val cfg = _currentConfig.value
         if (!cfg.scoutAutoEnabled || cfg.scoutDiscoveryMode == ScoutDiscoveryMode.MIGRATION_ONLY) {
@@ -339,24 +341,34 @@ class AgentOrchestrator(
         }
         var submitted = 0
         try {
+          val isPaper = !cfg.isLiveMode
+          val activePositionsList = repository.getActivePositionsOnce(isPaper = isPaper)
+          val yieldToRisk = activePositionsList.isNotEmpty()
           val fetchResult = trendingFeedClient.fetchTrendingCandidates(
             targetPool = cfg.targetPool,
             maxMarketCapUsd = cfg.maxMarketCapUsd,
             maxResults = 6,
-            cycle = cycle++
+            cycle = cycle++,
+            yieldToRisk = yieldToRisk
           )
           val discovered = fetchResult.candidates
           val nowMs = System.currentTimeMillis()
           if (fetchResult.rateLimitedSources.isNotEmpty()) {
-            repository.addLog(
-              AgentType.SCOUT,
-              LogLevel.WARN,
-              "SCOUT RATE LIMIT BACKOFF • ${fetchResult.rateLimitedSources.joinToString(" + ")} paused briefly (HTTP 429)"
-            )
+            val sourceText = fetchResult.rateLimitedSources.joinToString(" + ")
+            if (sourceText != lastRateLimitSources || nowMs - lastRateLimitLogAtMs >= 20_000L) {
+              lastRateLimitSources = sourceText
+              lastRateLimitLogAtMs = nowMs
+              repository.addLog(
+                AgentType.SCOUT,
+                LogLevel.WARN,
+                "SCOUT RATE LIMIT BACKOFF • $sourceText paused briefly (HTTP 429)"
+              )
+            }
+          } else {
+            lastRateLimitSources = ""
           }
           gmgnScoutCooldowns.entries.removeIf { nowMs - it.value > GMGN_SCOUT_COOLDOWN_MS }
-          val isPaper = !cfg.isLiveMode
-          val activeMints = repository.getActivePositionsOnce(isPaper = isPaper)
+          val activeMints = activePositionsList
             .mapTo(HashSet()) { it.contractAddress.lowercase(Locale.US) }
           val recentAudits = synchronized(analystAuditsLock) {
             _analystAudits.value.take(20).mapTo(HashSet()) { it.mint.lowercase(Locale.US) }
@@ -1407,6 +1419,9 @@ class AgentOrchestrator(
     val batch = withTimeoutOrNull(2_000L) {
       jupiterRisk.fetchMarketsBatch(listOf(report.mint, WSOL_MINT))
     } ?: return report to true
+    if (batch.rateLimited) {
+      trendingFeedClient.notifyExternalJupiterRateLimit(30_000L)
+    }
     if (batch.missingApiKey || batch.rateLimited || batch.errorMessage != null) {
       return report to true
     }
@@ -2308,6 +2323,9 @@ class AgentOrchestrator(
       )
       activePositions.forEach { exitConfirmationTracker.resetOnInvalidQuote(it.id) }
       return
+    }
+    if (batchResponse.rateLimited) {
+      trendingFeedClient.notifyExternalJupiterRateLimit(30_000L)
     }
     if (batchResponse.rateLimited || batchResponse.errorMessage != null) {
       logThrottledRiskWarning(

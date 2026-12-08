@@ -97,47 +97,73 @@ class SolanaTrendingFeedClientTest {
   }
 
   @Test
-  fun parsesGeckoTerminalTrendingPoolsWithIncludedTokenSymbol() {
-    val mint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+  fun parsesAndRanksJupiterV2TrendingTokens() {
+    val winnerMint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val steadyMint = "9xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsV"
+    val overMcMint = "6xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsY"
+    val dumpMint = "5xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsX"
+
     val raw = """
-      {
-        "data": [
-          {
-            "id": "solana_pool1",
-            "attributes": {
-              "address": "PoolGecko111111111111111111111111111111111",
-              "name": "GECKO / SOL",
-              "reserve_in_usd": "19500.5",
-              "market_cap_usd": "58000.0",
-              "price_change_percentage": {"m5": "14.5", "h1": "28.0"},
-              "transactions": {"m5": {"buys": 44, "sells": 12}},
-              "volume_usd": {"m5": "9200.0"}
-            },
-            "relationships": {
-              "base_token": {"data": {"id": "solana_$mint"}},
-              "dex": {"data": {"id": "pumpswap"}}
-            }
-          }
-        ],
-        "included": [
-          {
-            "id": "solana_$mint",
-            "type": "token",
-            "attributes": {"symbol": "gecko"}
-          }
-        ]
-      }
+      [
+        {
+          "id": "So11111111111111111111111111111111111111112",
+          "symbol": "SOL",
+          "liquidity": 50000000.0,
+          "mcap": 90000000000.0,
+          "stats5m": {"priceChange": 1.2, "numBuys": 500, "numSells": 400, "buyVolume": 100000.0, "sellVolume": 80000.0}
+        },
+        {
+          "id": "$steadyMint",
+          "symbol": "steady",
+          "liquidity": 14000.0,
+          "mcap": 42000.0,
+          "organicScore": 55.0,
+          "firstPool": {"id": "9SteadyFirst33333333333333333333333333333333"},
+          "stats5m": {"priceChange": 3.0, "numBuys": 18, "numSells": 12, "buyVolume": 2000.0, "sellVolume": 1000.0},
+          "stats1h": {"priceChange": 8.0}
+        },
+        {
+          "id": "$winnerMint",
+          "symbol": "jupcat",
+          "launchpad": "pump.fun",
+          "graduatedPool": "7JupGrad222222222222222222222222222222222222",
+          "liquidity": 25000.0,
+          "mcap": 64000.0,
+          "organicScore": 88.0,
+          "stats5m": {"priceChange": 18.5, "numBuys": 58, "numSells": 14, "buyVolume": 9500.0, "sellVolume": 2500.0},
+          "stats1h": {"priceChange": 32.0}
+        },
+        {
+          "id": "$overMcMint",
+          "symbol": "mega",
+          "liquidity": 90000.0,
+          "mcap": 250000.0,
+          "stats5m": {"priceChange": 25.0, "numBuys": 120, "numSells": 30, "buyVolume": 40000.0, "sellVolume": 10000.0}
+        },
+        {
+          "id": "$dumpMint",
+          "symbol": "rugcat",
+          "liquidity": 11000.0,
+          "mcap": 28000.0,
+          "stats5m": {"priceChange": -16.0, "numBuys": 8, "numSells": 40, "buyVolume": 400.0, "sellVolume": 4500.0}
+        }
+      ]
     """.trimIndent()
 
-    val candidates = SolanaTrendingFeedClient.parseGeckoTerminalPools(
+    val candidates = SolanaTrendingFeedClient.parseJupiterTrendingTokens(
       rawJson = raw,
       targetPool = TargetPool.PUMPSWAP,
-      maxMarketCapUsd = 100_000.0
+      maxMarketCapUsd = 100_000.0,
+      maxResults = 6,
+      nowMillis = 77_000L
     )
 
-    assertEquals(1, candidates.size)
-    assertEquals(mint, candidates[0].signal.contractAddress)
-    assertEquals("GECKO", candidates[0].signal.symbol)
+    assertEquals(2, candidates.size)
+    assertEquals(winnerMint, candidates[0].signal.contractAddress)
+    assertEquals("JUPCAT", candidates[0].signal.symbol)
     assertEquals("PumpSwap", candidates[0].signal.pool)
+    assertEquals("7JupGrad222222222222222222222222222222222222", candidates[0].signal.poolAddressHint)
+    assertEquals(72, candidates[0].swapsCount)
+    assertTrue(candidates[0].score > candidates[1].score)
   }
 }

@@ -289,7 +289,7 @@ fun SettingsScreen(
           Text(
             when (scoutDiscoveryMode) {
               ScoutDiscoveryMode.MIGRATION_ONLY -> "PumpPortal WebSocket • migration-only PumpSwap/Raydium feed."
-              ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed • 2s DexScreener Boosts & 2.3s GeckoTerminal Solana pool scan."
+              ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed • 2s DexScreener Boosts & 2.5s Jupiter V2 keyless scan (yields during open positions)."
               ScoutDiscoveryMode.HYBRID -> "Hybrid • real-time PumpPortal migrations + 2s Trending Solana feed."
             },
             color = TextSecondary,
@@ -615,7 +615,7 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall
           )
           Text(
-            text = "4 concurrent REST workers • no Kline GeckoTerminal bottleneck • GMGN WebView focuses exclusively on ultra-fresh unindexed PumpPortal migrations.",
+            text = "4 concurrent REST workers • zero GeckoTerminal bottleneck • GMGN WebView focuses exclusively on ultra-fresh unindexed PumpPortal migrations.",
             color = ProfitGreen,
             style = MaterialTheme.typography.bodySmall
           )
