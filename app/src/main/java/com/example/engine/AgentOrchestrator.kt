@@ -284,6 +284,7 @@ class AgentOrchestrator(
   @Volatile private var stoppingInProgress = false
   @Volatile private var recentConfirmationLatencyMs = 0L
   @Volatile private var lastSolPriceSyncAtMs = 0L
+  @Volatile private var lastJupiterDiagnosticsLogAtMs = 0L
   @Volatile private var lastBacktestSummaryAtMs = 0L
   @Volatile private var cachedPaperPeakLearning: PeakCaptureLearningProfile? = null
   @Volatile private var cachedLivePeakLearning: PeakCaptureLearningProfile? = null
@@ -2892,6 +2893,18 @@ class AgentOrchestrator(
     }
 
     val snapshots = batchResponse.snapshots
+    if (now - lastJupiterDiagnosticsLogAtMs >= 15_000L) {
+      lastJupiterDiagnosticsLogAtMs = now
+      repository.addLog(
+        AgentType.RISK,
+        LogLevel.INFO,
+        "JUPITER PRICE V3 DIAGNOSTICS • HTTP " + (batchResponse.httpCode ?: "?") +
+          " • CF " + (batchResponse.cfCacheStatus ?: "unknown") +
+          " • Age " + (batchResponse.cacheAgeSeconds?.let { "${it}s" } ?: "n/a") +
+          " • remaining " + (batchResponse.rateLimitRemaining?.toString() ?: "n/a") +
+          " • batch " + snapshots.size + "/" + requestMints.size
+      )
+    }
     val latestQuoteSnap = snapshots.values.firstOrNull()
     if (latestQuoteSnap != null) {
       _status.value = _status.value.copy(
