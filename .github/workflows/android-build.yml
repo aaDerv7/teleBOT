@@ -117,13 +117,16 @@ jobs:
           fi
 
       - name: Verify release signing & build Release APK (when secrets configured)
-        if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PATH: ${{ runner.temp }}/upload-keystore.jks
         run: |
+          if [ -z "${RELEASE_KEYSTORE_BASE64}" ]; then
+            echo "RELEASE_KEYSTORE_BASE64 secret not set; skipping release signing verification and Release APK build."
+            exit 0
+          fi
           if [ -z "${STORE_PASSWORD}" ] || [ -z "${KEY_PASSWORD}" ]; then
             echo "ERROR: STORE_PASSWORD and KEY_PASSWORD secrets are required when RELEASE_KEYSTORE_BASE64 is set."
             exit 1
