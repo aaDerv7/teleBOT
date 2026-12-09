@@ -308,6 +308,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             withdrawalBusy = walletState.withdrawalBusy,
             withdrawalSignature = walletState.withdrawalSignature,
             withdrawalConfirmed = walletState.withdrawalConfirmed,
+            withdrawalPendingOnChain = walletState.withdrawalPendingOnChain,
             withdrawalError = walletState.withdrawalError,
             withdrawalFeeSol = walletState.withdrawalFeeSol,
             withdrawalMaxSendableSol = walletState.withdrawalMaxSendableSol,
@@ -317,6 +318,7 @@ fun SolBotTerminalApp(viewModel: MainViewModel) {
             onVerifyWithdrawalKey = viewModel::verifyWithdrawalPrivateKey,
             onWithdraw = viewModel::withdrawSol,
             onResetWithdrawal = viewModel::clearWithdrawalFeedback,
+            onCheckWithdrawalStatus = viewModel::checkPendingWithdrawalStatus,
             onRefresh = viewModel::refreshLightningBalance,
             onDisconnect = viewModel::disconnectLightningWallet,
             feedback = showFeedback

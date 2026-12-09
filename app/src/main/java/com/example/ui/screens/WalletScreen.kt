@@ -41,6 +41,7 @@ fun WalletScreen(
   withdrawalBusy: Boolean,
   withdrawalSignature: String,
   withdrawalConfirmed: Boolean = false,
+  withdrawalPendingOnChain: Boolean = false,
   withdrawalError: String,
   withdrawalFeeSol: Double?,
   withdrawalMaxSendableSol: Double?,
@@ -50,6 +51,7 @@ fun WalletScreen(
   onVerifyWithdrawalKey: (String) -> Unit,
   onWithdraw: (String) -> Unit,
   onResetWithdrawal: () -> Unit = {},
+  onCheckWithdrawalStatus: () -> Unit = {},
   onRefresh: () -> Unit,
   onDisconnect: () -> Unit,
   feedback: (String) -> Unit
@@ -407,10 +409,11 @@ fun WalletScreen(
               else -> confirmWithdrawal = true
             }
           },
-          enabled = !withdrawalBusy && withdrawalSignature.isBlank(),
+          enabled = !withdrawalBusy && !withdrawalPendingOnChain && withdrawalSignature.isBlank(),
           modifier = Modifier.fillMaxWidth().testTag("wallet_withdraw_button")
         ) {
           if (withdrawalBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+          else if (withdrawalPendingOnChain) Text("Pending confirmation on-chain")
           else Text("Review & withdraw SOL")
         }
         if (withdrawalError.isNotBlank()) Text(withdrawalError, color = colors.error, style = MaterialTheme.typography.bodySmall)
@@ -448,14 +451,25 @@ fun WalletScreen(
                   Text("Solscan")
                 }
               }
-              TextButton(
-                onClick = {
-                  withdrawalAmount = ""
-                  onResetWithdrawal()
-                },
-                modifier = Modifier.fillMaxWidth().testTag("wallet_new_withdrawal_button")
-              ) {
-                Text("New withdrawal")
+              if (withdrawalPendingOnChain && !withdrawalConfirmed) {
+                Button(
+                  onClick = onCheckWithdrawalStatus,
+                  enabled = !withdrawalBusy,
+                  modifier = Modifier.fillMaxWidth().testTag("wallet_check_withdrawal_button"),
+                  shape = RoundedCornerShape(10.dp)
+                ) {
+                  Text(if (withdrawalBusy) "Checking on-chain status..." else "Check on-chain status")
+                }
+              } else {
+                TextButton(
+                  onClick = {
+                    withdrawalAmount = ""
+                    onResetWithdrawal()
+                  },
+                  modifier = Modifier.fillMaxWidth().testTag("wallet_new_withdrawal_button")
+                ) {
+                  Text("New withdrawal")
+                }
               }
             }
           }

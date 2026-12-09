@@ -355,7 +355,7 @@ fun SettingsScreen(
           Text("Sniper Auto is an execution preference; Analyst PASS routing remains active in both PAPER and LIVE modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           val effectiveAutoSizing = fullAutoMode || autoSizing
           TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = effectiveAutoSizing, onCheckedChange = { autoSizing = it }, enabled = !fullAutoMode)
-          Text(if (effectiveAutoSizing) "Entry = risk budget ÷ stop-loss distance, capped by liquidity, price impact and spendable wallet balance. Auto Buy selects MICRO (<$20), SMALL ($20–100) or GROWTH ($100+) from wallet balance and adapts the priority-fee ceiling." else "Fixed manual size; still blocked if it exceeds spendable wallet balance.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text(if (effectiveAutoSizing) "Entry = (risk budget - fixed fees) ÷ (stop-loss % + variable round-trip cost %), capped at 25% of spendable balance, remaining portfolio open-risk budget, liquidity depth and max trade size." else "Fixed manual size; still validated against spendable balance, fee viability, single-position cap and portfolio risk budget.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("KELLY MODE • Fraction of calculated Full Kelly", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             KellyMode.values().forEach { mode ->
@@ -367,7 +367,7 @@ fun SettingsScreen(
             }
           }
           Text("Quarter = 25%, Half = 50%, Full = 100%. Risk / Trade, wallet balance, max trade size and exposure limits still cap every entry. Kelly only applies when AUTO SIZING is enabled.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          Text("Auto-sized entries can start at 0.001 SOL. MICRO fee ceiling: 0.00005 SOL/side; SMALL: 0.0001 SOL/side; GROWTH: 0.0005 SOL/side. Estimates include PumpPortal Lightning's 1% service fee plus network/priority fees. Fee and reserve checks remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Fees and slippage adapt dynamically to wallet balance, liquidity, urgency and congestion with hard ceilings (priority fee <= 0.002 SOL/side, slippage <= 25%, priority share <= 0.25% of order). Entries whose round-trip costs make expected edge unviable are rejected.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Trade Size (SOL)",

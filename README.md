@@ -10,4 +10,4 @@ Native Android (Kotlin + Jetpack Compose) 5-agent Solana PumpSwap automated trad
 
 ## Build APK
 1. Open this folder in **Android Studio** and run **Build > Build Bundle(s) / APK(s) > Build APK(s)**.
-2. Or push to GitHub — `.github/workflows/build-apk.yml` automatically builds `app/build/outputs/apk/debug/app-debug.apk` as a workflow artifact.
+2. Or push to GitHub — `.github/workflows/android-build.yml` automatically builds `app/build/outputs/apk/debug/app-debug.apk` (and verifies CI signing + tests).

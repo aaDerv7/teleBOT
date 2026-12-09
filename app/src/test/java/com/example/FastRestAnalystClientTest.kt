@@ -287,4 +287,26 @@ class FastRestAnalystClientTest {
     )
     assertFalse(warnBlocked.decision == AnalystDecision.PASS)
   }
+
+  @Test
+  fun parseRugCheckSupportsEighteenDecimalsAndGuardsInvalidNumbers() {
+    val json = """
+      {
+        "mintAuthority": null,
+        "freezeAuthority": null,
+        "creatorBalance": 0,
+        "score_normalised": 3,
+        "price": 0.001,
+        "totalMarketLiquidity": 30000.0,
+        "token": {"supply": 1000000000000000000000, "decimals": 18},
+        "topHolders": [{"address": "HolderA", "pct": 7.5}],
+        "markets": [{"lp": {"lpLockedPct": 100.0}}],
+        "risks": []
+      }
+    """.trimIndent()
+
+    val parsed = FastRestAnalystClient.parseRugCheckReport(json)!!
+    assertEquals(1_000.0, parsed.totalSupply, 0.001)
+    assertEquals("SAFE", parsed.security.devRiskStatus)
+  }
 }

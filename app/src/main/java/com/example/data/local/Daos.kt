@@ -130,7 +130,7 @@ interface MarketTickDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAll(ticks: List<MarketTickEntity>)
 
-  @Query("DELETE FROM market_ticks WHERE timestampMillis < :cutoffMillis")
+  @Query("DELETE FROM market_ticks WHERE timestampMillis < :cutoffMillis AND mint NOT IN (SELECT contractAddress FROM positions WHERE status != 'CLOSED')")
   suspend fun pruneBefore(cutoffMillis: Long)
 }
 

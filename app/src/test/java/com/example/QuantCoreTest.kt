@@ -192,6 +192,23 @@ class QuantCoreTest {
     assertEquals(0.0, result.recommendedSizeSol, 0.0)
   }
 
+  @Test fun fractionalKellyRejectsTradeWhenRoundTripCostsEliminateNetWin() {
+    val result = FractionalKellyEngine.calculate(
+      probabilityProfit = 0.70,
+      averageWinPct = 2.0,
+      averageLossPct = 10.0,
+      walletBalanceSol = 10.0,
+      riskPerTradePct = 1.0,
+      stopLossPct = 20.0,
+      maxTradeSizeSol = 5.0,
+      spendableSol = 8.0,
+      roundTripCostPct = 3.5
+    )
+    assertEquals(0.0, result.fullKellyFraction, 0.0)
+    assertEquals(0.0, result.recommendedSizeSol, 0.0)
+    assertFalse(result.edgeAvailable)
+  }
+
   @Test fun exitQualityMeasuresProfitCaptureAndGiveback() {
     val result = ExitQualityEngine.summarize(listOf(
       Triple(20.0, 40.0, -5.0), Triple(10.0, 20.0, -8.0)

@@ -59,6 +59,7 @@ class TradingForegroundService : Service() {
   private var logCollectorJob: Job? = null
   @Volatile private var latestAgentIndex: Int = -1
   @Volatile private var latestCoinName: String = ""
+  @Volatile private var stoppingStarted: Boolean = false
 
   override fun onCreate() {
     super.onCreate()
@@ -70,6 +71,7 @@ class TradingForegroundService : Service() {
       stopEngineAndSelf()
       return START_NOT_STICKY
     }
+    stoppingStarted = false
 
     val app = application as SolBotApplication
     ServiceCompat.startForeground(
@@ -145,12 +147,25 @@ class TradingForegroundService : Service() {
   }
 
   private fun stopEngineAndSelf() {
+    if (stoppingStarted) return
+    stoppingStarted = true
     val app = application as SolBotApplication
-    app.orchestrator.stop()
-    CoroutineScope(Dispatchers.IO).launch { app.preferences.setEngineEnabled(false) }
-    _isServiceRunning.value = false
-    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-    stopSelf()
+    latestCoinName = "Closing positions..."
+    getSystemService(NotificationManager::class.java)
+      .notify(NOTIFICATION_ID, buildNotification())
+    serviceScope.launch {
+      try {
+        app.orchestrator.stopAndLiquidate()
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+          app.preferences.setEngineEnabled(false)
+        }
+      } finally {
+        _isServiceRunning.value = false
+        stoppingStarted = false
+        ServiceCompat.stopForeground(this@TradingForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+      }
+    }
   }
 
   override fun onDestroy() {

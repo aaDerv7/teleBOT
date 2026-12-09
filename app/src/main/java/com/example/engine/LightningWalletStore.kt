@@ -10,6 +10,14 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+data class PendingWithdrawalRecord(
+  val signature: String,
+  val destination: String,
+  val amountSol: String,
+  val createdAtMillis: Long,
+  val status: String = "SUBMITTED"
+)
+
 class LightningWalletStore(context: Context) {
   private val prefs = context.getSharedPreferences("lightning_wallet", Context.MODE_PRIVATE)
   @Volatile private var cachedJupiterKey: String? = null
@@ -19,6 +27,11 @@ class LightningWalletStore(context: Context) {
     private const val JUPITER_ALIAS = "telebot_jupiter_api_key"
     private const val RUGCHECK_ALIAS = "telebot_rugcheck_api_key"
     private const val WITHDRAWAL_ALIAS = "telebot_withdrawal_secret"
+    private const val KEY_PENDING_WD_SIG = "pending_withdrawal_signature"
+    private const val KEY_PENDING_WD_DEST = "pending_withdrawal_destination"
+    private const val KEY_PENDING_WD_AMOUNT = "pending_withdrawal_amount"
+    private const val KEY_PENDING_WD_TIME = "pending_withdrawal_created_at"
+    private const val KEY_PENDING_WD_STATUS = "pending_withdrawal_status"
     private const val IV_SIZE = 12
   }
   @Synchronized fun save(address: String, apiKey: String) {
@@ -98,6 +111,43 @@ class LightningWalletStore(context: Context) {
   }
   fun hasWithdrawalPrivateKey(): Boolean = !prefs.getString("withdrawal_secret", null).isNullOrBlank()
 
+  @Synchronized fun savePendingWithdrawal(record: PendingWithdrawalRecord) {
+    require(record.signature.isNotBlank())
+    prefs.edit()
+      .putString(KEY_PENDING_WD_SIG, record.signature.trim())
+      .putString(KEY_PENDING_WD_DEST, record.destination.trim())
+      .putString(KEY_PENDING_WD_AMOUNT, record.amountSol.trim())
+      .putLong(KEY_PENDING_WD_TIME, record.createdAtMillis)
+      .putString(KEY_PENDING_WD_STATUS, record.status)
+      .commit()
+  }
+
+  @Synchronized fun updatePendingWithdrawalStatus(status: String) {
+    if (prefs.getString(KEY_PENDING_WD_SIG, null).isNullOrBlank()) return
+    prefs.edit().putString(KEY_PENDING_WD_STATUS, status).commit()
+  }
+
+  @Synchronized fun pendingWithdrawal(): PendingWithdrawalRecord? {
+    val sig = prefs.getString(KEY_PENDING_WD_SIG, null)?.takeIf { it.isNotBlank() } ?: return null
+    return PendingWithdrawalRecord(
+      signature = sig,
+      destination = prefs.getString(KEY_PENDING_WD_DEST, "").orEmpty(),
+      amountSol = prefs.getString(KEY_PENDING_WD_AMOUNT, "").orEmpty(),
+      createdAtMillis = prefs.getLong(KEY_PENDING_WD_TIME, 0L),
+      status = prefs.getString(KEY_PENDING_WD_STATUS, "SUBMITTED").orEmpty()
+    )
+  }
+
+  @Synchronized fun clearPendingWithdrawal() {
+    prefs.edit()
+      .remove(KEY_PENDING_WD_SIG)
+      .remove(KEY_PENDING_WD_DEST)
+      .remove(KEY_PENDING_WD_AMOUNT)
+      .remove(KEY_PENDING_WD_TIME)
+      .remove(KEY_PENDING_WD_STATUS)
+      .commit()
+  }
+
   @Synchronized fun clearLegacyHeliusCredentials() {
     prefs.edit().remove("helius_api_key").apply()
     runCatching {
@@ -133,8 +183,17 @@ class LightningWalletStore(context: Context) {
       String(cipher.doFinal(bytes.copyOfRange(IV_SIZE, bytes.size)), Charsets.UTF_8)
     }.getOrNull()
   }
-  fun clear() {
-    prefs.edit().remove("address").remove("api_key").remove("withdrawal_secret").apply()
+  @Synchronized fun clear() {
+    prefs.edit()
+      .remove("address")
+      .remove("api_key")
+      .remove("withdrawal_secret")
+      .remove(KEY_PENDING_WD_SIG)
+      .remove(KEY_PENDING_WD_DEST)
+      .remove(KEY_PENDING_WD_AMOUNT)
+      .remove(KEY_PENDING_WD_TIME)
+      .remove(KEY_PENDING_WD_STATUS)
+      .commit()
     runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(ALIAS); deleteEntry(WITHDRAWAL_ALIAS) } }
   }
   private fun secretKey(alias: String = ALIAS): SecretKey {

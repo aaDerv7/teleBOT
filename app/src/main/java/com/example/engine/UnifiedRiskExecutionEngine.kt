@@ -7,10 +7,13 @@ data class AdaptiveRiskDecision(
   val multiplier: Double,
   val riskBudgetSol: Double,
   val riskSizedSol: Double,
-  val legacyShadowSizeSol: Double
+  val legacyShadowSizeSol: Double,
+  val effectiveStopLossPct: Double = 0.0,
+  val cappedByPositionCeiling: Boolean = false,
+  val rejectedReason: String? = null
 )
 
-/** Risk allocation adapts downward while configured risk and exposure remain hard ceilings. */
+/** Risk allocation adapts downward while configured risk, fees, and exposure remain hard ceilings. */
 object UnifiedRiskExecutionEngine {
   fun adaptiveRisk(
     spendableSol: Double,
@@ -19,19 +22,67 @@ object UnifiedRiskExecutionEngine {
     stopLossPct: Double,
     volatilityPct: Double,
     liquidityChangePct: Double,
-    probabilityProfit: Double?
+    probabilityProfit: Double?,
+    roundTripCostPct: Double = 2.0,
+    fixedRoundTripFeeSol: Double = 0.0,
+    maxPositionShareOfSpendable: Double = 0.25,
+    remainingPortfolioRiskBudgetSol: Double? = null
   ): AdaptiveRiskDecision {
+    if (!spendableSol.isFinite() || spendableSol <= 0.0 ||
+      !walletBalanceSol.isFinite() || walletBalanceSol <= 0.0 ||
+      !riskPerTradePct.isFinite() || riskPerTradePct <= 0.0 ||
+      !stopLossPct.isFinite() || stopLossPct <= 0.0
+    ) {
+      return AdaptiveRiskDecision(0.0, 0.0, 0.0, 0.0, rejectedReason = "invalid sizing inputs")
+    }
+    val safeCostPct = if (roundTripCostPct.isFinite() && roundTripCostPct >= 0.0) roundTripCostPct else 0.0
+    val safeFixedFee = if (fixedRoundTripFeeSol.isFinite() && fixedRoundTripFeeSol >= 0.0) fixedRoundTripFeeSol else 0.0
     val spendable = spendableSol.coerceAtLeast(0.0)
     val riskPct = riskPerTradePct.coerceIn(0.1, 10.0) / 100.0
     val stopFraction = (stopLossPct / 100.0).coerceIn(0.01, 1.0)
-    val volatilityPenalty = (volatilityPct.coerceAtLeast(0.0) / 100.0 * 1.5).coerceIn(0.0, 0.35)
-    val liquidityPenalty = ((-liquidityChangePct).coerceAtLeast(0.0) / 100.0 * 0.75).coerceIn(0.0, 0.45)
-    val probabilityPenalty = probabilityProfit?.let { ((0.55 - it).coerceAtLeast(0.0) * 0.8).coerceIn(0.0, 0.20) } ?: 0.0
+    val costFraction = (safeCostPct / 100.0).coerceIn(0.0, 0.50)
+    val effectiveStopFraction = (stopFraction + costFraction).coerceIn(0.01, 1.50)
+    val safeVol = volatilityPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+    val safeLiqChange = liquidityChangePct.takeIf { it.isFinite() } ?: 0.0
+    val safeProb = probabilityProfit?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
+
+    val volatilityPenalty = (safeVol / 100.0 * 1.5).coerceIn(0.0, 0.35)
+    val liquidityPenalty = ((-safeLiqChange).coerceAtLeast(0.0) / 100.0 * 0.75).coerceIn(0.0, 0.45)
+    val probabilityPenalty = safeProb?.let { ((0.55 - it).coerceAtLeast(0.0) * 0.8).coerceIn(0.0, 0.20) } ?: 0.0
     val multiplier = (1.0 - volatilityPenalty - liquidityPenalty - probabilityPenalty).coerceIn(0.35, 1.0)
-    val adaptiveBudget = spendable * riskPct * multiplier
-    val adaptiveSize = adaptiveBudget / stopFraction
-    val legacySize = walletBalanceSol.coerceAtLeast(0.0) * riskPct / stopFraction
-    return AdaptiveRiskDecision(multiplier, adaptiveBudget, adaptiveSize, legacySize)
+
+    // Risk budget is measured on total equity (capped by spendable) and bounded by portfolio risk remaining.
+    val riskBaseSol = min(walletBalanceSol, spendable)
+    val baseAdaptiveBudget = riskBaseSol * riskPct * multiplier
+    val portfolioRemaining = remainingPortfolioRiskBudgetSol?.takeIf { it.isFinite() }?.coerceAtLeast(0.0)
+    val adaptiveBudget = if (portfolioRemaining != null) min(baseAdaptiveBudget, portfolioRemaining) else baseAdaptiveBudget
+
+    val netRiskBudgetForLoss = (adaptiveBudget - safeFixedFee).coerceAtLeast(0.0)
+    if (netRiskBudgetForLoss <= 0.0) {
+      return AdaptiveRiskDecision(
+        multiplier = multiplier,
+        riskBudgetSol = adaptiveBudget,
+        riskSizedSol = 0.0,
+        legacyShadowSizeSol = walletBalanceSol * riskPct / stopFraction,
+        effectiveStopLossPct = effectiveStopFraction * 100.0,
+        rejectedReason = "fee exceeds risk budget"
+      )
+    }
+
+    val riskSizedBeforeCap = netRiskBudgetForLoss / effectiveStopFraction
+    val shareCap = maxPositionShareOfSpendable.takeIf { it.isFinite() }?.coerceIn(0.05, 1.0) ?: 0.25
+    val maxSinglePositionSol = spendable * shareCap
+    val cappedByPositionCeiling = riskSizedBeforeCap > maxSinglePositionSol
+    val adaptiveSize = min(riskSizedBeforeCap, maxSinglePositionSol).coerceAtLeast(0.0)
+    val legacySize = walletBalanceSol * riskPct / stopFraction
+    return AdaptiveRiskDecision(
+      multiplier = multiplier,
+      riskBudgetSol = adaptiveBudget,
+      riskSizedSol = adaptiveSize,
+      legacyShadowSizeSol = legacySize,
+      effectiveStopLossPct = effectiveStopFraction * 100.0,
+      cappedByPositionCeiling = cappedByPositionCeiling
+    )
   }
 
   fun dynamicExposureCap(
@@ -40,11 +91,14 @@ object UnifiedRiskExecutionEngine {
     solPriceUsd: Double,
     maxPriceImpactPct: Double
   ): Double {
+    if (!hardCeilingSol.isFinite() || !liquidityUsd.isFinite() || !solPriceUsd.isFinite() || !maxPriceImpactPct.isFinite()) {
+      return 0.0
+    }
     if (hardCeilingSol <= 0.0 || liquidityUsd <= 0.0 || solPriceUsd <= 0.0) return 0.0
     val oneSideReserveUsd = liquidityUsd / 2.0
     val impact = maxPriceImpactPct.coerceIn(0.5, 20.0) / 100.0
     val liquidityCapacitySol = (oneSideReserveUsd * impact / (1.0 - impact)) / solPriceUsd
-    return min(hardCeilingSol, liquidityCapacitySol).coerceAtLeast(0.0)
+    return min(hardCeilingSol, liquidityCapacitySol).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
   }
 }
 

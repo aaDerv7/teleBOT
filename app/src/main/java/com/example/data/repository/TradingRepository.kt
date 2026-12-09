@@ -138,13 +138,21 @@ class TradingRepository(private val database: AppDatabase) {
     lifecycleSnapshotDao.history(mint, mode, limit.coerceIn(1, 1000)).asReversed()
 
   suspend fun recordMarketTick(tick: MarketTickEntity) {
-    if (tick.marketCapUsd <= 0.0 || tick.liquidityUsd < 0.0) return
+    val validPrice = tick.priceUsd == null || (tick.priceUsd.isFinite() && tick.priceUsd > 0.0)
+    if (!tick.marketCapUsd.isFinite() || tick.marketCapUsd <= 0.0 ||
+      !tick.liquidityUsd.isFinite() || tick.liquidityUsd < 0.0 ||
+      !validPrice) return
     marketTickDao.insert(tick)
     pruneMarketTicksIfNeeded()
   }
 
   suspend fun recordMarketTicks(ticks: List<MarketTickEntity>) {
-    val valid = ticks.filter { it.marketCapUsd > 0.0 && it.liquidityUsd >= 0.0 }
+    val valid = ticks.filter {
+      val validPrice = it.priceUsd == null || (it.priceUsd.isFinite() && it.priceUsd > 0.0)
+      it.marketCapUsd.isFinite() && it.marketCapUsd > 0.0 &&
+        it.liquidityUsd.isFinite() && it.liquidityUsd >= 0.0 &&
+        validPrice
+    }
     if (valid.isEmpty()) return
     marketTickDao.insertAll(valid)
     pruneMarketTicksIfNeeded()
@@ -395,9 +403,11 @@ class TradingRepository(private val database: AppDatabase) {
       val pos = positionDao.getById(positionId) ?: return@withTransaction null
       if (pos.status == PositionStatus.CLOSED.name) return@withTransaction null
 
+      if (!sellFraction.isFinite() || !solPriceUsd.isFinite() || solPriceUsd <= 0.0) return@withTransaction null
       val clampedFraction = sellFraction.coerceIn(0.000001, 1.0)
       val unrealizedPnlBeforeSell = pos.pnlSol - pos.realizedPnlSol
-      val realizedPnlSol = exitPnlSol ?: (unrealizedPnlBeforeSell * clampedFraction)
+      val sanitizedExitPnlSol = exitPnlSol?.takeIf { it.isFinite() }
+      val realizedPnlSol = sanitizedExitPnlSol ?: (unrealizedPnlBeforeSell * clampedFraction)
       val returnedSol = (pos.investedSol * clampedFraction + realizedPnlSol).coerceAtLeast(0.0)
       val cumulativeRealizedPnl = pos.realizedPnlSol + realizedPnlSol
       val originalBasis = pos.originalInvestedSol.takeIf { it.isFinite() && it > 0.0 }

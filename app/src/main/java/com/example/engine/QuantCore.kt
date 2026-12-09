@@ -501,29 +501,34 @@ object FractionalKellyEngine {
     maxTradeSizeSol: Double,
     spendableSol: Double,
     fraction: Double = 0.25,
-    probabilityLoss: Double? = null
+    probabilityLoss: Double? = null,
+    roundTripCostPct: Double = 0.0
   ): KellyAllocation {
     val inputs = listOf(probabilityProfit, averageWinPct, averageLossPct, walletBalanceSol,
-      riskPerTradePct, stopLossPct, maxTradeSizeSol, spendableSol, fraction)
+      riskPerTradePct, stopLossPct, maxTradeSizeSol, spendableSol, fraction, roundTripCostPct)
     if (inputs.any { !it.isFinite() } || walletBalanceSol <= 0.0 ||
       averageWinPct <= 0.0 || averageLossPct <= 0.0 || stopLossPct <= 0.0 ||
-      riskPerTradePct <= 0.0 || maxTradeSizeSol <= 0.0 || spendableSol <= 0.0) {
+      riskPerTradePct <= 0.0 || maxTradeSizeSol <= 0.0 || spendableSol <= 0.0 || roundTripCostPct < 0.0) {
       return KellyAllocation(0.0, 0.0, 0.0, false)
     }
+
+    val netWinPct = (averageWinPct - roundTripCostPct).coerceAtLeast(0.0)
+    if (netWinPct <= 0.0) return KellyAllocation(0.0, 0.0, 0.0, false)
+    val netLossPct = (averageLossPct + roundTripCostPct).coerceAtLeast(0.0001)
 
     val p = probabilityProfit.coerceIn(0.0, 1.0)
     val q = (probabilityLoss ?: (1.0 - p)).takeIf { it.isFinite() }
       ?.coerceIn(0.0, 1.0 - p) ?: (1.0 - p)
-    val b = averageWinPct / averageLossPct
+    val b = netWinPct / netLossPct
     val decisiveProbability = p + q
     val full = if (decisiveProbability > 0.0) {
       ((p * b - q) / (b * decisiveProbability)).coerceAtLeast(0.0).coerceAtMost(1.0)
     } else 0.0
     val fractional = (full * fraction.coerceIn(0.0, 1.0)).coerceIn(0.0, 1.0)
-    val riskBudget = walletBalanceSol * (riskPerTradePct.coerceIn(0.0, 100.0) / 100.0)
-    val stopFraction = (stopLossPct / 100.0).coerceIn(0.0001, 1.0)
-    val riskCap = riskBudget / stopFraction
-    val kellyCap = walletBalanceSol * fractional
+    val riskBudget = minOf(walletBalanceSol, spendableSol) * (riskPerTradePct.coerceIn(0.0, 100.0) / 100.0)
+    val effectiveStopFraction = ((stopLossPct + roundTripCostPct) / 100.0).coerceIn(0.0001, 1.5)
+    val riskCap = riskBudget / effectiveStopFraction
+    val kellyCap = minOf(walletBalanceSol, spendableSol) * fractional
     val recommended = minOf(kellyCap, riskCap, maxTradeSizeSol, spendableSol)
       .takeIf { it.isFinite() && it > 0.0 } ?: 0.0
 

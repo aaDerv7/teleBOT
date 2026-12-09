@@ -88,6 +88,9 @@ data class MarketIntelligenceSummary(
 
 data class OrchestratorStatus(
   val isRunning: Boolean = false,
+  val isStopping: Boolean = false,
+  val closingPositionsCount: Int = 0,
+  val stopStatusMessage: String? = null,
   val scoutStatus: AgentStatus = AgentStatus.IDLE,
   val analystStatus: AgentStatus = AgentStatus.IDLE,
   val sniperStatus: AgentStatus = AgentStatus.IDLE,
@@ -103,6 +106,115 @@ data class OrchestratorStatus(
   val runningCount: Int
     get() = listOf(scoutStatus, analystStatus, sniperStatus, riskStatus, bankStatus)
       .count { it != AgentStatus.IDLE }
+}
+
+internal class AnalystPriorityIntakeQueue(
+  private val maxScoutCapacity: Int = 60,
+  private val maxMigrationCapacity: Int = 32
+) {
+  private val lock = Any()
+  private val migrations = ArrayDeque<NewPairSignal>()
+  private val scoutCandidates = ArrayDeque<NewPairSignal>()
+  private val inQueueByMint = HashMap<String, NewPairSignal>()
+  private val wakeupSignal = Channel<Unit>(capacity = Channel.CONFLATED)
+  private val migrationWakeup = Channel<Unit>(capacity = Channel.CONFLATED)
+  private val scoutWakeup = Channel<Unit>(capacity = Channel.CONFLATED)
+
+  fun tryEnqueue(signal: NewPairSignal): Boolean = synchronized(lock) {
+    val key = signal.contractAddress.trim().lowercase(Locale.US)
+    if (key.isEmpty()) return false
+    val isMigration = signal.isPumpPortalMigration || signal.migrationSignature != null
+    val existing = inQueueByMint[key]
+    if (existing != null) {
+      val existingIsMigration = existing.isPumpPortalMigration || existing.migrationSignature != null
+      if (isMigration && !existingIsMigration) {
+        scoutCandidates.remove(existing)
+        if (migrations.size >= maxMigrationCapacity) {
+          val dropped = migrations.removeLast()
+          inQueueByMint.remove(dropped.contractAddress.trim().lowercase(Locale.US))
+        }
+        migrations.addLast(signal)
+        inQueueByMint[key] = signal
+        migrationWakeup.trySend(Unit)
+        wakeupSignal.trySend(Unit)
+        return true
+      }
+      return false
+    }
+    if (isMigration) {
+      if (migrations.size >= maxMigrationCapacity) return false
+      migrations.addLast(signal)
+      inQueueByMint[key] = signal
+      migrationWakeup.trySend(Unit)
+    } else {
+      if (scoutCandidates.size >= maxScoutCapacity) return false
+      scoutCandidates.addLast(signal)
+      inQueueByMint[key] = signal
+      scoutWakeup.trySend(Unit)
+    }
+    wakeupSignal.trySend(Unit)
+    true
+  }
+
+  suspend fun receiveNext(): NewPairSignal? {
+    while (true) {
+      synchronized(lock) {
+        val next = migrations.removeFirstOrNull() ?: scoutCandidates.removeFirstOrNull()
+        if (next != null) {
+          inQueueByMint.remove(next.contractAddress.trim().lowercase(Locale.US))
+          return next
+        }
+      }
+      val woken = wakeupSignal.receiveCatching()
+      if (woken.isClosed) return null
+    }
+  }
+
+  suspend fun receiveNextMigration(): NewPairSignal? {
+    while (true) {
+      synchronized(lock) {
+        val next = migrations.removeFirstOrNull()
+        if (next != null) {
+          inQueueByMint.remove(next.contractAddress.trim().lowercase(Locale.US))
+          return next
+        }
+      }
+      val woken = migrationWakeup.receiveCatching()
+      if (woken.isClosed) return null
+    }
+  }
+
+  suspend fun receiveNextScout(): NewPairSignal? {
+    while (true) {
+      synchronized(lock) {
+        val next = scoutCandidates.removeFirstOrNull()
+        if (next != null) {
+          inQueueByMint.remove(next.contractAddress.trim().lowercase(Locale.US))
+          return next
+        }
+      }
+      val woken = scoutWakeup.receiveCatching()
+      if (woken.isClosed) return null
+    }
+  }
+
+  fun migrationSize(): Int = synchronized(lock) { migrations.size }
+
+  fun scoutSize(): Int = synchronized(lock) { scoutCandidates.size }
+
+  fun size(): Int = synchronized(lock) { migrations.size + scoutCandidates.size }
+
+  fun containsMint(mint: String): Boolean = synchronized(lock) {
+    inQueueByMint.containsKey(mint.trim().lowercase(Locale.US))
+  }
+
+  fun clear(): Int = synchronized(lock) {
+    val count = migrations.size + scoutCandidates.size
+    migrations.clear()
+    scoutCandidates.clear()
+    inQueueByMint.clear()
+    count
+  }
 }
 
 class AgentOrchestrator(
@@ -122,15 +234,15 @@ class AgentOrchestrator(
     private const val EMPTY_SCOUT_LOG_INTERVAL_MS = 30_000L
     private const val WSOL_MINT = "So11111111111111111111111111111111111111112"
     const val MAX_CONCURRENT_GMGN_SNAPSHOTS = 2
-    const val MAX_CONCURRENT_REST_ANALYSES = 4
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  private val restAnalysisSemaphore = Semaphore(MAX_CONCURRENT_REST_ANALYSES)
   // GMGN WebView snapshots stay dedicated to unindexed PumpPortal migrations, gated by Semaphore(2).
   private val gmgnSnapshotSemaphore = Semaphore(MAX_CONCURRENT_GMGN_SNAPSHOTS)
-  private val activeSnapshotCounter = AtomicInteger(0)
-  private val queuedSnapshotCounter = AtomicInteger(0)
+  private val activeGmgnCounter = AtomicInteger(0)
+  private val queuedGmgnCounter = AtomicInteger(0)
+  private val activeRestCounter = AtomicInteger(0)
+  private val queuedRestCounter = AtomicInteger(0)
   private val activeSnapshotLabels = ConcurrentHashMap<String, String>()
   @Volatile private var latestGmgnSummaryText: String? = null
   @Volatile private var gmgnSnapshotAnalyzer: GmgnSnapshotAnalyzer? = null
@@ -142,7 +254,7 @@ class AgentOrchestrator(
 
   private val _currentConfig = MutableStateFlow(AgentConfig())
 
-  private val analystIntakeQueue = Channel<NewPairSignal>(capacity = 16)
+  private val analystIntakeQueue = AnalystPriorityIntakeQueue()
   private val jupiterRisk = JupiterRiskClient { walletStore.jupiterApiKey() }
   private val fastRestAnalyst = FastRestAnalystClient { walletStore.rugCheckApiKey() }
   private val trendingFeedClient = SolanaTrendingFeedClient()
@@ -162,14 +274,17 @@ class AgentOrchestrator(
   private val lastPendingSellReconcileAt = ConcurrentHashMap<Long, Long>()
   // Reserves funds across parallel Analyst PASS events so each entry sizes against a distinct balance slice.
   private val liveEntryReservationMutex = Mutex()
+  private val stopMutex = Mutex()
   private val mintEntryMutexes = ConcurrentHashMap<String, Mutex>()
   private var reservedLiveEntrySol = 0.0
+  @Volatile private var stoppingInProgress = false
   @Volatile private var recentConfirmationLatencyMs = 0L
   @Volatile private var lastSolPriceSyncAtMs = 0L
   @Volatile private var lastBacktestSummaryAtMs = 0L
   @Volatile private var cachedPaperPeakLearning: PeakCaptureLearningProfile? = null
   @Volatile private var cachedLivePeakLearning: PeakCaptureLearningProfile? = null
 
+  private var intakeAndDiscoveryJobs: List<Job> = emptyList()
   private var pipelineJobs: List<Job> = emptyList()
 
   init {
@@ -186,9 +301,9 @@ class AgentOrchestrator(
           lastModeIsLive = updated.isLiveMode
           refreshCalibrationSummaryFromDb(if (updated.isLiveMode) "LIVE" else "PAPER")
         }
-        if (updated.engineEnabled && !_status.value.isRunning) {
+        if (updated.engineEnabled && !_status.value.isRunning && !stoppingInProgress) {
           start()
-        } else if (!updated.engineEnabled && _status.value.isRunning) {
+        } else if (!updated.engineEnabled && _status.value.isRunning && !stoppingInProgress) {
           stop()
         }
       }
@@ -196,11 +311,14 @@ class AgentOrchestrator(
   }
 
   fun start() {
-    if (_status.value.isRunning) return
+    if (_status.value.isRunning || stoppingInProgress) return
     val cfg = _currentConfig.value
 
     _status.value = OrchestratorStatus(
       isRunning = true,
+      isStopping = false,
+      closingPositionsCount = 0,
+      stopStatusMessage = null,
       scoutStatus = AgentStatus.WATCHING,
       analystStatus = AgentStatus.READY,
       sniperStatus = AgentStatus.ARMED,
@@ -248,39 +366,62 @@ class AgentOrchestrator(
     }
     pumpPortal.start()
 
-    // Dispatch up to 4 concurrent Fast REST analyses (DexScreener + RugCheck); GMGN WebView runs only for unindexed PumpPortal migrations.
-    val analystDispatcherJob = scope.launch {
+    // Lane A: PumpPortal New Migrated -> GMGN WebView only (independent of REST/RugCheck).
+    val gmgnMigrationDispatcherJob = scope.launch {
       while (isActive) {
-        val candidate = analystIntakeQueue.receiveCatching().getOrNull() ?: break
-        queuedSnapshotCounter.incrementAndGet()
+        val candidate = analystIntakeQueue.receiveNextMigration() ?: break
+        queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
         refreshSnapshotStatusBanner()
+        if (stoppingInProgress || !_currentConfig.value.engineEnabled) continue
         launch {
-          var permitAcquired = false
+          if (stoppingInProgress || !_currentConfig.value.engineEnabled) return@launch
+          activeGmgnCounter.incrementAndGet()
+          activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (GMGN)"
+          refreshSnapshotStatusBanner(
+            activeSymbol = candidate.symbol,
+            progressText = "GMGN PumpPortal (0/3)"
+          )
           try {
-            restAnalysisSemaphore.withPermit {
-              permitAcquired = true
-              queuedSnapshotCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
-              activeSnapshotCounter.incrementAndGet()
-              activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (REST)"
-              refreshSnapshotStatusBanner(
-                activeSymbol = candidate.symbol,
-                progressText = "Fast REST (0/2)"
-              )
-              try {
-                beginGmgnCandidate(candidate, _currentConfig.value)
-              } finally {
-                activeSnapshotLabels.remove(candidate.contractAddress)
-                activeSnapshotCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
-                refreshSnapshotStatusBanner()
-              }
-            }
-          } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            if (!permitAcquired) {
-              queuedSnapshotCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
-              refreshSnapshotStatusBanner()
-            }
-            throw cancelled
+            beginGmgnCandidate(candidate, _currentConfig.value)
+          } finally {
+            activeSnapshotLabels.remove(candidate.contractAddress)
+            activeGmgnCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+            queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
+            refreshSnapshotStatusBanner()
           }
+        }
+      }
+    }
+
+    // Lane B: Scout Trending (GeckoTerminal / DexScreener bulk) -> background queue drained 1-by-1 at RugCheck pace (<= 3 RPS keyed, ~1.1 RPS unkeyed).
+    val restScoutDispatcherJob = scope.launch {
+      while (isActive) {
+        val candidate = analystIntakeQueue.receiveNextScout() ?: break
+        queuedRestCounter.set(analystIntakeQueue.scoutSize())
+        refreshSnapshotStatusBanner()
+        if (stoppingInProgress || !_currentConfig.value.engineEnabled) continue
+
+        // Wait cleanly if RugCheck is currently in a 429 cooldown instead of burning queued trending coins.
+        while (isActive && !stoppingInProgress && _currentConfig.value.engineEnabled) {
+          val rugCooldownMs = fastRestAnalyst.currentRugCooldownRemainingMs()
+          if (rugCooldownMs <= 0L) break
+          delay(minOf(rugCooldownMs, 10_000L))
+        }
+        if (stoppingInProgress || !_currentConfig.value.engineEnabled) continue
+
+        activeRestCounter.incrementAndGet()
+        activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (REST)"
+        refreshSnapshotStatusBanner(
+          activeSymbol = candidate.symbol,
+          progressText = "Fast REST (${if (walletStore.hasRugCheckApiKey()) "3 RPS" else "1.1 RPS"})"
+        )
+        try {
+          beginGmgnCandidate(candidate, _currentConfig.value)
+        } finally {
+          activeSnapshotLabels.remove(candidate.contractAddress)
+          activeRestCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+          queuedRestCounter.set(analystIntakeQueue.scoutSize())
+          refreshSnapshotStatusBanner()
         }
       }
     }
@@ -333,7 +474,8 @@ class AgentOrchestrator(
           delay(4_000L)
           continue
         }
-        if (queuedSnapshotCounter.get() >= 6) {
+        // Let background RugCheck worker drain queued bulk coins before polling another batch.
+        if (analystIntakeQueue.scoutSize() >= 45) {
           delay(GMGN_SCOUT_BUSY_DELAY_MS)
           continue
         }
@@ -344,7 +486,7 @@ class AgentOrchestrator(
           val fetchResult = trendingFeedClient.fetchTrendingCandidates(
             targetPool = cfg.targetPool,
             maxMarketCapUsd = cfg.maxMarketCapUsd,
-            maxResults = 6,
+            maxResults = 30,
             cycle = cycle++,
             allowedPools = cfg.effectiveAllowedPools()
           )
@@ -373,25 +515,28 @@ class AgentOrchestrator(
           val activeSnapshots = activeSnapshotLabels.keys.mapTo(HashSet()) { it.lowercase(Locale.US) }
 
           for (item in discovered) {
-            if (submitted >= 4) break
+            if (analystIntakeQueue.scoutSize() >= 60) break
             val mint = item.signal.contractAddress
             val mintLower = mint.lowercase(Locale.US)
             if (mintLower in activeMints || mintLower in recentAudits || mintLower in activeSnapshots) continue
+            if (analystIntakeQueue.containsMint(mint)) continue
             val lastSeen = gmgnScoutCooldowns[mintLower]
             if (lastSeen != null && nowMs - lastSeen < GMGN_SCOUT_COOLDOWN_MS) continue
             if (isMintBlockedFromEntry(mint, isPaper = isPaper)) continue
 
-            gmgnScoutCooldowns[mintLower] = nowMs
-            submitted++
-            processScoutSignal(item.signal, cfg)
+            if (processScoutSignal(item.signal, cfg)) {
+              gmgnScoutCooldowns[mintLower] = nowMs
+              submitted++
+            }
+          }
+          if (submitted > 0) {
+            val paceLabel = if (walletStore.hasRugCheckApiKey()) "3 RPS" else "1.1 RPS"
             repository.addLog(
               AgentType.SCOUT,
               LogLevel.INFO,
-              "SCOUT TRENDING FEED • ${item.signal.symbol} • ${item.signal.pool} • MC $${formatCompact(item.signal.marketCapUsd)} • LP $${formatCompact(item.signal.liquidityUsd)} • Δ ${formatSignedPct(item.change1mPct)}",
-              mint
+              "SCOUT BULK QUEUED • +$submitted/${discovered.size} trending coins • background queue ${analystIntakeQueue.scoutSize()}/60 @ $paceLabel"
             )
-          }
-          if (submitted == 0 && nowMs - lastEmptyScanLogAtMs >= EMPTY_SCOUT_LOG_INTERVAL_MS) {
+          } else if (nowMs - lastEmptyScanLogAtMs >= EMPTY_SCOUT_LOG_INTERVAL_MS) {
             lastEmptyScanLogAtMs = nowMs
             repository.addLog(
               AgentType.SCOUT,
@@ -408,29 +553,156 @@ class AgentOrchestrator(
             "SCOUT FEED ERROR • ${error.javaClass.simpleName}: ${error.message ?: "scan failed"}"
           )
         }
-        val nextDelayMs = if (submitted > 0 || queuedSnapshotCounter.get() >= 4) {
-          GMGN_SCOUT_BUSY_DELAY_MS
-        } else {
-          GMGN_SCOUT_POLL_INTERVAL_MS
-        }
+        val nextDelayMs = maxOf(
+          if (analystIntakeQueue.scoutSize() >= 10) GMGN_SCOUT_BUSY_DELAY_MS * 2 else GMGN_SCOUT_POLL_INTERVAL_MS,
+          minOf(
+            trendingFeedClient.currentDexCooldownRemainingMs().takeIf { it > 0L } ?: GMGN_SCOUT_POLL_INTERVAL_MS,
+            10_000L
+          )
+        )
         delay(nextDelayMs)
       }
     }
 
-    pipelineJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, riskPollJob, analystDispatcherJob, gmgnScoutJob)
+    intakeAndDiscoveryJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, gmgnMigrationDispatcherJob, restScoutDispatcherJob, gmgnScoutJob)
+    pipelineJobs = intakeAndDiscoveryJobs + riskPollJob
   }
 
   fun stop() {
-    pipelineJobs.forEach { it.cancel() }
-    pipelineJobs = emptyList()
-    pumpPortal.stop()
-    exitConfirmationTracker.clearAll()
-    activeSnapshotCounter.set(0)
-    queuedSnapshotCounter.set(0)
-    activeSnapshotLabels.clear()
-    _status.value = OrchestratorStatus(isRunning = false, latestGmgnSummary = latestGmgnSummaryText)
     scope.launch {
-      repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Orchestrator paused")
+      stopAndLiquidate()
+    }
+  }
+
+  /**
+   * Halts new entries & discovery queues, cancels queued audits/re-entry watches, and liquidates all
+   * bot-owned active positions (without issuing duplicate sells on in-flight PENDING_SELL records)
+   * before transitioning out of STOPPING.
+   */
+  suspend fun stopAndLiquidate(): Boolean = stopMutex.withLock {
+    if (!_status.value.isRunning && !stoppingInProgress) {
+      return@withLock true
+    }
+    stoppingInProgress = true
+    try {
+      // 1. Immediately halt discovery, new intake, and queued re-entries.
+      intakeAndDiscoveryJobs.forEach { it.cancel() }
+      intakeAndDiscoveryJobs = emptyList()
+      pumpPortal.stop()
+      val clearedQueue = analystIntakeQueue.clear()
+      queuedGmgnCounter.set(0)
+      queuedRestCounter.set(0)
+      reentryRiskWatchlist.values.forEach { it.deferred.cancel() }
+      reentryRiskWatchlist.clear()
+
+      val cfg = _currentConfig.value
+      val isPaper = !cfg.isLiveMode
+      val initialActive = repository.getActivePositionsOnce(isPaper = isPaper)
+      _status.value = _status.value.copy(
+        isRunning = true,
+        isStopping = true,
+        closingPositionsCount = initialActive.size,
+        stopStatusMessage = if (initialActive.isEmpty()) "Stopping orchestrator..." else "Stopping bot • closing ${initialActive.size} position(s)...",
+        scoutStatus = AgentStatus.IDLE,
+        analystStatus = AgentStatus.IDLE,
+        sniperStatus = AgentStatus.IDLE,
+        riskStatus = if (initialActive.isEmpty()) AgentStatus.IDLE else AgentStatus.ARMED,
+        bankStatus = if (initialActive.isEmpty()) AgentStatus.IDLE else AgentStatus.READY,
+        queuedSnapshotCount = 0
+      )
+      repository.addLog(
+        AgentType.SCOUT,
+        LogLevel.WARN,
+        "BOT STOP triggered • cancelled $clearedQueue queued signal(s) • closing ${initialActive.size} bot position(s)"
+      )
+
+      if (initialActive.isNotEmpty()) {
+        val deadlineMs = System.currentTimeMillis() + 45_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+          val remaining = repository.getActivePositionsOnce(isPaper = isPaper)
+          if (remaining.isEmpty()) break
+          _status.value = _status.value.copy(
+            isStopping = true,
+            closingPositionsCount = remaining.size,
+            stopStatusMessage = "Closing ${remaining.size} bot position(s)..."
+          )
+          for (pos in remaining) {
+            when (pos.status) {
+              "OPEN" -> {
+                if (!pos.isPaper) {
+                  executeLiveSell(
+                    position = pos,
+                    sellPercent = 100,
+                    reason = "BOT_STOP",
+                    config = cfg,
+                    harvestTargetCumulativePct = pos.initialTokenAmount?.let { 100.0 }
+                  )
+                } else {
+                  val remainingSynthetic = pos.remainingTokenAmount
+                  processClosedPosition(
+                    position = pos,
+                    exitPnlPct = pos.pnlPct,
+                    exitPnlSol = pos.pnlSol - pos.realizedPnlSol,
+                    sellFraction = 1.0,
+                    reason = "BOT_STOP",
+                    config = cfg,
+                    harvestSoldTokenAmount = if (remainingSynthetic != null && pos.initialTokenAmount != null) remainingSynthetic else null,
+                    harvestTargetCumulativePct = pos.initialTokenAmount?.let { 100.0 },
+                    harvestMarketCapUsd = pos.currentMarketCapUsd
+                  )
+                }
+              }
+              "PENDING_SELL" -> {
+                if (!pos.isPaper) {
+                  reconcilePendingLiveSell(pos, cfg, manualTrigger = true)
+                }
+              }
+            }
+          }
+          val afterPass = repository.getActivePositionsOnce(isPaper = isPaper)
+          if (afterPass.isEmpty()) break
+          delay(1_200L)
+        }
+      }
+
+      pipelineJobs.forEach { it.cancel() }
+      pipelineJobs = emptyList()
+      exitConfirmationTracker.clearAll()
+      activeGmgnCounter.set(0)
+      queuedGmgnCounter.set(0)
+      activeRestCounter.set(0)
+      queuedRestCounter.set(0)
+      activeSnapshotLabels.clear()
+
+      val finalRemaining = repository.getActivePositionsOnce(isPaper = isPaper)
+      if (finalRemaining.isEmpty()) {
+        _status.value = OrchestratorStatus(
+          isRunning = false,
+          isStopping = false,
+          closingPositionsCount = 0,
+          stopStatusMessage = null,
+          latestGmgnSummary = latestGmgnSummaryText
+        )
+        repository.addLog(AgentType.SCOUT, LogLevel.INFO, "Orchestrator stopped • all bot positions closed")
+        true
+      } else {
+        val summary = finalRemaining.joinToString(", ") { "${it.symbol} (${it.status})" }
+        _status.value = OrchestratorStatus(
+          isRunning = false,
+          isStopping = false,
+          closingPositionsCount = finalRemaining.size,
+          stopStatusMessage = "STOP INCOMPLETE • ${finalRemaining.size} position(s) still open/pending: $summary",
+          latestGmgnSummary = latestGmgnSummaryText
+        )
+        repository.addLog(
+          AgentType.RISK,
+          LogLevel.ERROR,
+          "BOT STOP INCOMPLETE • ${finalRemaining.size} position(s) remain unclosed/pending: $summary"
+        )
+        false
+      }
+    } finally {
+      stoppingInProgress = false
     }
   }
 
@@ -446,9 +718,7 @@ class AgentOrchestrator(
     val mintLower = position.contractAddress.lowercase(Locale.US)
     gmgnScoutCooldowns[mintLower] = System.currentTimeMillis()
     reentryRiskWatchlist.remove(mintLower)?.deferred?.cancel()
-    val baseConfig = _currentConfig.value
-    val walletBalance = repository.getWalletOnce(isPaper = position.isPaper).solBalance.coerceAtLeast(0.0)
-    val config = applyCapitalProfile(walletBalance, baseConfig)
+    val config = _currentConfig.value
     repository.addLog(AgentType.RISK, LogLevel.WARN, "PANIC SELL triggered for ${position.symbol} • re-entry permanently locked", position.contractAddress)
     if (!position.isPaper) {
       executeLiveSell(
@@ -483,6 +753,7 @@ class AgentOrchestrator(
     migration: PumpPortalNewPair,
     config: AgentConfig
   ) {
+    if (stoppingInProgress || !config.engineEnabled) return
     if (config.scoutDiscoveryMode == ScoutDiscoveryMode.GMGN_TRENDING) return
     val mintLower = migration.mint.lowercase(Locale.US)
     if (isMintBlockedFromEntry(migration.mint, isPaper = !config.isLiveMode)) return
@@ -520,7 +791,9 @@ class AgentOrchestrator(
     )
   }
 
-  private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig) {
+  private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig): Boolean {
+    if (stoppingInProgress || !config.engineEnabled) return false
+    if (activeSnapshotLabels.keys.any { it.equals(signal.contractAddress, ignoreCase = true) }) return false
     // Migration events identify tokens that have graduated to a DEX pool.
     // Analyst validates the actual pool and liquidity before any entry.
 
@@ -543,15 +816,24 @@ class AgentOrchestrator(
       _analystAudits.value = (listOf(placeholder) + _analystAudits.value.filterNot { it.mint == signal.contractAddress }).take(50)
     }
 
-    val queued = analystIntakeQueue.trySend(signal)
-    if (queued.isSuccess) {
-      val label = if (signal.migrationSignature != null) "MIGRATION DETECTED" else "FEED CANDIDATE"
-      repository.addLog(AgentType.SCOUT, LogLevel.PASS,
-        "$label • ${signal.symbol} • sent to Analyst", signal.contractAddress)
+    val queued = analystIntakeQueue.tryEnqueue(signal)
+    val isMigration = signal.isPumpPortalMigration || signal.migrationSignature != null
+    if (isMigration) {
+      queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
+    } else {
+      queuedRestCounter.set(analystIntakeQueue.scoutSize())
+    }
+    refreshSnapshotStatusBanner()
+    if (queued) {
+      if (isMigration) {
+        repository.addLog(AgentType.SCOUT, LogLevel.PASS,
+          "MIGRATION DETECTED • ${signal.symbol} • sent to GMGN Analyst", signal.contractAddress)
+      }
     } else {
       repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-        "Analyst queue full; ${signal.symbol} not submitted", signal.contractAddress)
+        "Analyst queue full or duplicate; ${signal.symbol} not queued", signal.contractAddress)
     }
+    return queued
   }
 
 
@@ -565,8 +847,8 @@ class AgentOrchestrator(
     activeSymbol: String? = null,
     progressText: String? = null
   ) {
-    val activeCount = activeSnapshotCounter.get().coerceAtLeast(0)
-    val queuedCount = queuedSnapshotCounter.get().coerceAtLeast(0)
+    val activeCount = activeGmgnCounter.get().coerceAtLeast(0) + activeRestCounter.get().coerceAtLeast(0)
+    val queuedCount = queuedGmgnCounter.get().coerceAtLeast(0) + queuedRestCounter.get().coerceAtLeast(0)
     val fallbackLabel = activeSnapshotLabels.values.firstOrNull()
     _status.value = _status.value.copy(
       pendingAudits = activeCount + queuedCount,
@@ -579,12 +861,16 @@ class AgentOrchestrator(
   }
 
   private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
+    if (stoppingInProgress || !config.engineEnabled) {
+      recordGmgnSkipped(candidate, "Bot stopping or disabled before Analyst started")
+      return
+    }
     if (isMintBlockedFromEntry(candidate.contractAddress, isPaper = !config.isLiveMode)) {
       recordGmgnSkipped(candidate, "Mint locked after terminal exit or Panic Sell")
       return
     }
     val isPumpPortalMigration = candidate.isPumpPortalMigration || candidate.migrationSignature != null
-    val maxQueueAgeMs = if (isPumpPortalMigration) 20_000L else 45_000L
+    val maxQueueAgeMs = if (isPumpPortalMigration) 20_000L else 120_000L
     if (System.currentTimeMillis() - candidate.firstSeenAtMs > maxQueueAgeMs) {
       recordGmgnSkipped(candidate, "Candidate expired in queue before Analyst started")
       return
@@ -1047,11 +1333,12 @@ class AgentOrchestrator(
     inputConfig: AgentConfig,
     marketRefresh: Deferred<JupiterRiskMarketData?>? = null,
   ) {
+    if (stoppingInProgress || !inputConfig.engineEnabled) return
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     val isPaper = !inputConfig.isLiveMode
     if (isMintBlockedFromEntry(initialReport.mint, isPaper)) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "BUY BLOCKED • ${initialReport.symbol} • mint permanently locked after STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE / PANIC_SELL",
+        "BUY BLOCKED • ${initialReport.symbol} • mint permanently locked after STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE / PANIC_SELL / BOT_STOP",
         initialReport.mint)
       return
     }
@@ -1063,14 +1350,9 @@ class AgentOrchestrator(
         report.mint)
       return
     }
+    val config = inputConfig
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
     val balanceForCapacity = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
-    val config = applyCapitalProfile(balanceForCapacity, inputConfig)
-    val capitalProfile = capitalProfileName(balanceForCapacity, inputConfig)
-    if (inputConfig.sniperAutoEnabled && inputConfig.autoSizingEnabled) {
-      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-        "CAPITAL PROFILE $capitalProfile • wallet ${String.format(Locale.US, "%.2f", balanceForCapacity * inputConfig.solPriceUsd)} • priority fee ${String.format(Locale.US, "%.6f", config.priorityFeeSol)} SOL • min auto entry 0.001 SOL")
-    }
     val effectiveMaxPositions = calculateMaxConcurrentPositions(balanceForCapacity, config)
     if (effectiveMaxPositions <= 0 || active.size >= effectiveMaxPositions) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -1094,7 +1376,7 @@ class AgentOrchestrator(
     }
     if (isMintBlockedFromEntry(report.mint, isPaper)) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "SEQUENCE HALTED • ${report.symbol} • previous terminal exit (STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE / PANIC_SELL)", report.mint)
+        "SEQUENCE HALTED • ${report.symbol} • previous terminal exit (STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE / PANIC_SELL / BOT_STOP)", report.mint)
       return
     }
     if (completedEntries > 0) {
@@ -1110,6 +1392,13 @@ class AgentOrchestrator(
       val (verifiedReport, proceed) = verifyFirstEntryWithJupiter(report, config)
       if (!proceed) return
       report = verifiedReport
+    }
+
+    val invalidReason = validateEntryMarketData(report, config)
+    if (invalidReason != null) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "BUY BLOCKED • ${report.symbol} • invalid market/config data: $invalidReason", report.mint)
+      return
     }
 
     val currentMintExposure = active
@@ -1147,7 +1436,13 @@ class AgentOrchestrator(
           "RE-ENTRY SKIPPED • refreshed Net EV is negative", report.mint)
         return
       }
-      var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
+      val totalOpenPositionsValueSol = active.sumOf { it.currentValueSol.coerceAtLeast(0.0) }
+      val portfolioEquitySol = walletBalanceSol + totalOpenPositionsValueSol
+      val remainingPortfolioRiskSol = remainingPortfolioRiskBudgetSol(active, portfolioEquitySol, effectiveMaxPositions, config)
+      var calculatedSize = calculateEntrySize(
+        report, config, portfolioEquitySol, spendableAfterReserve,
+        remainingPortfolioRiskSol = remainingPortfolioRiskSol, isLive = false
+      ) ?: return
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
         if (initialReport.isReentryQuant &&
@@ -1157,26 +1452,34 @@ class AgentOrchestrator(
           return
         }
         if (report.predictionId != initialReport.predictionId) {
-          calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableAfterReserve, false) ?: return
+          calculatedSize = calculateEntrySize(
+            report, config, portfolioEquitySol, spendableAfterReserve,
+            remainingPortfolioRiskSol = remainingPortfolioRiskSol, isLive = false
+          ) ?: return
         }
       }
-      if (isMintBlockedFromEntry(report.mint, isPaper)) {
+      if (stoppingInProgress || !_currentConfig.value.engineEnabled || isMintBlockedFromEntry(report.mint, isPaper)) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "PAPER BUY CANCELLED • mint terminal lock became active before execution", report.mint)
+          "PAPER BUY CANCELLED • engine stopping or mint terminal lock active", report.mint)
         return
       }
       var entrySizeSol = minOf(calculatedSize, remainingMintExposure)
       if (entrySizeSol < 0.001) return
       val executionQuote = AdaptiveExecutionPolicy.quote(
-        config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd,
-        volatilityPct = report.volatilityPct ?: 0.0, urgency = 0.35,
-        networkCongestion = networkCongestionEstimate()
+        configuredSlippagePct = config.slippagePct,
+        configuredPriorityFeeSol = config.priorityFeeSol,
+        orderSizeSol = entrySizeSol,
+        liquidityUsd = report.liquidityUsd,
+        volatilityPct = report.volatilityPct ?: 0.0,
+        urgency = 0.35,
+        networkCongestion = networkCongestionEstimate(),
+        walletBalanceSol = walletBalanceSol
       )
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-        "EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority fee ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL",
+        "DYNAMIC EXECUTION • risk ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL • est. RT cost ${String.format(Locale.US, "%.2f", executionQuote.estimatedRoundTripCostPct)}%",
         report.mint)
       if (config.autoSizingEnabled) {
-        val fixedPaperFee = executionQuote.priorityFeeSol.coerceAtLeast(0.000001) + 0.00001
+        val fixedPaperFee = executionQuote.feeBudgetSol
         val maxAffordablePaper = ((spendableAfterReserve - fixedPaperFee) / 1.01).coerceAtLeast(0.0)
         entrySizeSol = minOf(entrySizeSol, maxAffordablePaper)
         if (entrySizeSol < 0.001) {
@@ -1186,7 +1489,7 @@ class AgentOrchestrator(
         }
       }
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
-      if (!passesFeeBurdenCheck(report, entrySizeSol, executionConfig)) return
+      if (!passesFeeBurdenCheck(report, entrySizeSol, executionQuote, executionConfig)) return
       val buyFeeEstimateSol = estimatedSideFeeSol(executionConfig, entrySizeSol)
       if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -1285,7 +1588,13 @@ class AgentOrchestrator(
           "RE-ENTRY BUY CANCELLED • fresh Jupiter Net EV is negative", report.mint)
         return@withLock null
       }
-      var calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
+      val totalOpenPositionsValueSol = active.sumOf { it.currentValueSol.coerceAtLeast(0.0) }
+      val portfolioEquitySol = walletBalanceSol + totalOpenPositionsValueSol
+      val remainingPortfolioRiskSol = remainingPortfolioRiskBudgetSol(active, portfolioEquitySol, effectiveMaxPositions, config)
+      var calculatedSize = calculateEntrySize(
+        report, config, portfolioEquitySol, spendableBeforeFees,
+        remainingPortfolioRiskSol = remainingPortfolioRiskSol, isLive = true
+      ) ?: return@withLock null
       if (marketRefresh?.isCompleted == true && report.predictionId == initialReport.predictionId) {
         report = refreshReentryMarketIfReady(report, marketRefresh, mode)
         if (initialReport.isReentryQuant &&
@@ -1295,7 +1604,10 @@ class AgentOrchestrator(
           return@withLock null
         }
         if (report.predictionId != initialReport.predictionId) {
-          calculatedSize = calculateEntrySize(report, config, walletBalanceSol, spendableBeforeFees, true) ?: return@withLock null
+          calculatedSize = calculateEntrySize(
+            report, config, portfolioEquitySol, spendableBeforeFees,
+            remainingPortfolioRiskSol = remainingPortfolioRiskSol, isLive = true
+          ) ?: return@withLock null
         }
       }
       var entrySizeSol = minOf(calculatedSize, remainingMintExposure)
@@ -1305,12 +1617,17 @@ class AgentOrchestrator(
         return@withLock null
       }
       val executionQuote = AdaptiveExecutionPolicy.quote(
-        config.slippagePct, config.priorityFeeSol, entrySizeSol, report.liquidityUsd,
-        volatilityPct = report.volatilityPct ?: 0.0, urgency = 0.35,
-        networkCongestion = networkCongestionEstimate()
+        configuredSlippagePct = config.slippagePct,
+        configuredPriorityFeeSol = config.priorityFeeSol,
+        orderSizeSol = entrySizeSol,
+        liquidityUsd = report.liquidityUsd,
+        volatilityPct = report.volatilityPct ?: 0.0,
+        urgency = 0.35,
+        networkCongestion = networkCongestionEstimate(),
+        walletBalanceSol = walletBalanceSol
       )
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-        "EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority fee ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL",
+        "DYNAMIC EXECUTION • risk ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL • est. RT cost ${String.format(Locale.US, "%.2f", executionQuote.estimatedRoundTripCostPct)}%",
         report.mint)
       if (config.autoSizingEnabled) {
         val maxAffordableLive = ((spendableBeforeFees - (executionQuote.priorityFeeSol + 0.002)) / 1.01).coerceAtLeast(0.0)
@@ -1322,7 +1639,7 @@ class AgentOrchestrator(
         }
       }
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
-      if (!passesFeeBurdenCheck(report, entrySizeSol, executionConfig)) return@withLock null
+      if (!passesFeeBurdenCheck(report, entrySizeSol, executionQuote, executionConfig)) return@withLock null
       val feeBufferSol = executionQuote.priorityFeeSol + 0.002 + entrySizeSol * 0.01
       if (entrySizeSol + feeBufferSol > spendableBeforeFees) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -1338,9 +1655,9 @@ class AgentOrchestrator(
     var releaseReservation = true
     try {
       val submissionStartedAt = System.currentTimeMillis()
-      if (isMintBlockedFromEntry(report.mint, isPaper = false)) {
+      if (stoppingInProgress || !_currentConfig.value.engineEnabled || isMintBlockedFromEntry(report.mint, isPaper = false)) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "LIVE BUY CANCELLED • mint terminal lock became active before execution", report.mint)
+          "LIVE BUY CANCELLED • engine stopping or mint terminal lock active before execution", report.mint)
         return
       }
       val result = lightningClient.trade(
@@ -1620,23 +1937,40 @@ class AgentOrchestrator(
     }
   }
 
-  private fun capitalProfileName(walletBalanceSol: Double, config: AgentConfig): String {
-    val balanceUsd = walletBalanceSol * config.solPriceUsd.coerceAtLeast(1.0)
-    return when {
-      balanceUsd < 20.0 -> "MICRO"
-      balanceUsd < 100.0 -> "SMALL"
-      else -> "GROWTH"
-    }
+  private fun validateEntryMarketData(
+    report: AnalystAuditRecord,
+    config: AgentConfig
+  ): String? {
+    if (!config.solPriceUsd.isFinite() || config.solPriceUsd <= 0.0) return "SOL/USD price unavailable"
+    if (!config.riskPerTradePct.isFinite() || config.riskPerTradePct <= 0.0) return "invalid risk/trade setting"
+    if (!config.stopLossPct.isFinite() || config.stopLossPct <= 0.0 || config.stopLossPct > 100.0) return "invalid stop-loss %"
+    val mc = report.marketCapUsd
+    if (mc == null || !mc.isFinite() || mc <= 0.0) return "invalid market cap"
+    val liq = report.liquidityUsd
+    if (liq == null || !liq.isFinite() || liq <= 0.0) return "invalid liquidity"
+    val supply = resolveTotalSupply(report.mint, report.totalSupply, mc, null)
+    if (supply == null || !supply.isFinite() || supply <= 0.0) return "invalid token supply/price decimals"
+    return null
   }
 
-  private fun applyCapitalProfile(walletBalanceSol: Double, config: AgentConfig): AgentConfig {
-    if (!config.sniperAutoEnabled || !config.autoSizingEnabled) return config
-    val priorityFeeCap = when (capitalProfileName(walletBalanceSol, config)) {
-      "MICRO" -> 0.00005
-      "SMALL" -> 0.0001
-      else -> 0.0005
+  private fun remainingPortfolioRiskBudgetSol(
+    activePositions: List<PositionEntity>,
+    portfolioEquitySol: Double,
+    effectiveMaxPositions: Int,
+    config: AgentConfig
+  ): Double {
+    if (!portfolioEquitySol.isFinite() || portfolioEquitySol <= 0.0) return 0.0
+    val stopFraction = (config.stopLossPct / 100.0).coerceIn(0.01, 1.0)
+    val totalPortfolioCapPct = minOf(
+      config.riskPerTradePct.coerceIn(0.1, 10.0) * effectiveMaxPositions.coerceIn(1, 20),
+      15.0
+    )
+    val totalPortfolioRiskCapSol = portfolioEquitySol * (totalPortfolioCapPct / 100.0)
+    val usedRiskSol = activePositions.sumOf { pos ->
+      val worstCaseLossToSl = (pos.investedSol.coerceAtLeast(0.0) * stopFraction) + estimatedSideFeeSol(config, pos.principalSol)
+      worstCaseLossToSl.coerceAtLeast(0.0)
     }
-    return config.copy(priorityFeeSol = minOf(config.priorityFeeSol, priorityFeeCap))
+    return (totalPortfolioRiskCapSol - usedRiskSol).coerceAtLeast(0.0)
   }
 
   private fun calculateMaxConcurrentPositions(walletBalanceSol: Double, config: AgentConfig): Int {
@@ -1647,7 +1981,14 @@ class AgentOrchestrator(
     // Reserve roughly 20% of spendable funds per concurrent slot, plus estimated round-trip fees.
     // The configured global value remains a hard ceiling, never a target to exceed.
     val targetPrincipalPerSlot = minOf(config.maxTradeSizeSol.coerceAtLeast(0.01), spendable * 0.20)
-    val slotBudget = targetPrincipalPerSlot + estimatedSideFeeSol(config, targetPrincipalPerSlot) * 2.0
+    val dynamicFee = AdaptiveExecutionPolicy.quote(
+      configuredSlippagePct = config.slippagePct,
+      configuredPriorityFeeSol = config.priorityFeeSol,
+      orderSizeSol = targetPrincipalPerSlot,
+      liquidityUsd = null,
+      walletBalanceSol = walletBalanceSol
+    )
+    val slotBudget = targetPrincipalPerSlot + (dynamicFee.feeBudgetSol + targetPrincipalPerSlot * 0.01) * 2.0
     if (slotBudget <= 0.0) return 0
     return (spendable / slotBudget).toInt().coerceIn(0, ceiling)
   }
@@ -1658,7 +1999,7 @@ class AgentOrchestrator(
     config: AgentConfig
   ): Double {
     val liquidityUsd = report.liquidityUsd ?: return 0.0
-    if (liquidityUsd <= 0.0 || config.solPriceUsd <= 0.0 || requestedSizeSol <= 0.0) return 0.0
+    if (!liquidityUsd.isFinite() || liquidityUsd <= 0.0 || !config.solPriceUsd.isFinite() || config.solPriceUsd <= 0.0 || requestedSizeSol <= 0.0) return 0.0
     val capped = minOf(
       requestedSizeSol,
       UnifiedRiskExecutionEngine.dynamicExposureCap(
@@ -1689,21 +2030,25 @@ class AgentOrchestrator(
   private suspend fun passesFeeBurdenCheck(
     report: AnalystAuditRecord,
     entrySizeSol: Double,
+    executionQuote: AdaptiveExecutionQuote,
     config: AgentConfig
   ): Boolean {
     val roundTripFeeSol = estimatedSideFeeSol(config, entrySizeSol) * 2.0
     val feeBurdenPct = if (entrySizeSol > 0.0) roundTripFeeSol / entrySizeSol * 100.0 else Double.POSITIVE_INFINITY
-    if (!feeBurdenPct.isFinite() || feeBurdenPct > 10.0) {
-      // Solve fixed round-trip costs + 2% Lightning service fees <= 10% of entry.
-      val fixedRoundTripFeeSol = (config.priorityFeeSol.coerceAtLeast(0.000001) + 0.00001) * 2.0
+    val totalRoundTripCostPct = maxOf(feeBurdenPct, executionQuote.estimatedRoundTripCostPct)
+    val expectedEvPct = report.expectedNetReturnPct?.takeIf { it.isFinite() }
+    val unviableVsTarget = config.takeProfitPct.isFinite() && config.takeProfitPct > 0.0 && totalRoundTripCostPct >= config.takeProfitPct
+    val unviableVsEv = expectedEvPct != null && expectedEvPct > 0.0 && totalRoundTripCostPct >= expectedEvPct + 2.0
+    if (!feeBurdenPct.isFinite() || feeBurdenPct > 10.0 || totalRoundTripCostPct > 15.0 || unviableVsTarget || unviableVsEv) {
+      val fixedRoundTripFeeSol = executionQuote.feeBudgetSol * 2.0
       val minimumEntrySol = fixedRoundTripFeeSol / 0.08
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "FEE CHECK BLOCKED • entry ${String.format(Locale.US, "%.4f", entrySizeSol)} SOL • round-trip fee ${String.format(Locale.US, "%.6f", roundTripFeeSol)} SOL (${String.format(Locale.US, "%.1f", feeBurdenPct)}%) • required entry ≥ ${String.format(Locale.US, "%.4f", minimumEntrySol)} SOL",
+        "FEE CHECK BLOCKED • entry ${String.format(Locale.US, "%.4f", entrySizeSol)} SOL • fee burden ${String.format(Locale.US, "%.1f", feeBurdenPct)}% • total RT cost ${String.format(Locale.US, "%.1f", totalRoundTripCostPct)}% • required entry ≥ ${String.format(Locale.US, "%.4f", minimumEntrySol)} SOL",
         report.mint)
       return false
     }
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-      "FEE CHECK PASS • entry ${String.format(Locale.US, "%.4f", entrySizeSol)} SOL • estimated round-trip ${String.format(Locale.US, "%.6f", roundTripFeeSol)} SOL (${String.format(Locale.US, "%.1f", feeBurdenPct)}%)",
+      "FEE CHECK PASS • entry ${String.format(Locale.US, "%.4f", entrySizeSol)} SOL • est. round-trip ${String.format(Locale.US, "%.6f", roundTripFeeSol)} SOL (${String.format(Locale.US, "%.1f", feeBurdenPct)}%)",
       report.mint)
     return true
   }
@@ -1713,20 +2058,37 @@ class AgentOrchestrator(
   private fun estimatedSideFeeSol(config: AgentConfig, tradeSizeSol: Double = 0.0): Double =
     config.priorityFeeSol.coerceAtLeast(0.000001) + 0.00001 + tradeSizeSol.coerceAtLeast(0.0) * 0.01
 
-  // Fee-aware risk sizing; available spendable balance also excludes reservations held by other Sniper entries.
+  // Fee-aware risk sizing: SL loss + round-trip cost <= risk budget, bounded by single-position share and portfolio risk cap.
   private suspend fun calculateEntrySize(
     report: AnalystAuditRecord,
     config: AgentConfig,
     walletBalanceSol: Double,
     spendableSol: Double,
+    remainingPortfolioRiskSol: Double? = null,
     isLive: Boolean
   ): Double? {
-    if (spendableSol < 0.001) {
+    if (!spendableSol.isFinite() || spendableSol < 0.001 || !walletBalanceSol.isFinite() || walletBalanceSol <= 0.0) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "BUY BLOCKED • spendable balance is below 0.001 SOL", report.mint)
       return null
     }
+    if (remainingPortfolioRiskSol != null && remainingPortfolioRiskSol <= 0.0) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "BUY BLOCKED • total open positions portfolio risk cap reached", report.mint)
+      return null
+    }
     if (config.autoSizingEnabled) {
+      val previewQuote = AdaptiveExecutionPolicy.quote(
+        configuredSlippagePct = config.slippagePct,
+        configuredPriorityFeeSol = config.priorityFeeSol,
+        orderSizeSol = minOf(config.maxTradeSizeSol, spendableSol * 0.25),
+        liquidityUsd = report.liquidityUsd,
+        volatilityPct = report.volatilityPct ?: 0.0,
+        urgency = 0.35,
+        networkCongestion = networkCongestionEstimate(),
+        walletBalanceSol = walletBalanceSol
+      )
+      val fixedRoundTripFeeSol = (previewQuote.priorityFeeSol.coerceAtLeast(0.000001) + if (isLive) 0.001 else 0.00001) * 2.0
       val adaptiveRisk = UnifiedRiskExecutionEngine.adaptiveRisk(
         spendableSol = spendableSol,
         walletBalanceSol = walletBalanceSol,
@@ -1734,23 +2096,25 @@ class AgentOrchestrator(
         stopLossPct = config.stopLossPct,
         volatilityPct = report.volatilityPct ?: 0.0,
         liquidityChangePct = report.liquidityChangePct ?: 0.0,
-        probabilityProfit = report.probabilityProfit
+        probabilityProfit = report.probabilityProfit,
+        roundTripCostPct = previewQuote.estimatedRoundTripCostPct.coerceIn(2.0, 20.0),
+        fixedRoundTripFeeSol = fixedRoundTripFeeSol,
+        maxPositionShareOfSpendable = 0.25,
+        remainingPortfolioRiskBudgetSol = remainingPortfolioRiskSol
       )
-      // Risk budget is based on spendable funds AFTER reserve and pending reservations.
-      // Adaptive allocation only reduces the configured user risk; it never increases it.
+      if (adaptiveRisk.rejectedReason != null) {
+        repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+          "AUTO SIZE BLOCKED • ${adaptiveRisk.rejectedReason}", report.mint)
+        return null
+      }
       val riskBudgetSol = adaptiveRisk.riskBudgetSol
       val riskLimited = adaptiveRisk.riskSizedSol
-      val fixedEntryFee = config.priorityFeeSol.coerceAtLeast(0.000001) + if (isLive) 0.002 else 0.00001
+      val fixedEntryFee = previewQuote.priorityFeeSol.coerceAtLeast(0.000001) + if (isLive) 0.002 else 0.00001
       val maxAffordableBySpendable = ((spendableSol - fixedEntryFee) / 1.01).coerceAtLeast(0.0)
       var sized = minOf(config.maxTradeSizeSol, riskLimited, maxAffordableBySpendable)
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-        "ADAPTIVE RISK • base ${String.format(Locale.US, "%.2f", config.riskPerTradePct)}% • multiplier ${String.format(Locale.US, "%.2f", adaptiveRisk.multiplier)} • budget ${String.format(Locale.US, "%.6f", riskBudgetSol)} SOL • size ${String.format(Locale.US, "%.4f", sized)} SOL",
+        "ADAPTIVE RISK • base ${String.format(Locale.US, "%.2f", config.riskPerTradePct)}% • SL+cost ${String.format(Locale.US, "%.1f", adaptiveRisk.effectiveStopLossPct)}% • mult ${String.format(Locale.US, "%.2f", adaptiveRisk.multiplier)} • budget ${String.format(Locale.US, "%.6f", riskBudgetSol)} SOL • size ${String.format(Locale.US, "%.4f", sized)} SOL${if (adaptiveRisk.cappedByPositionCeiling) " (25% cap)" else ""}",
         report.mint)
-      if (!isLive) {
-        repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-          "SHADOW SIZING • legacy ${String.format(Locale.US, "%.4f", adaptiveRisk.legacyShadowSizeSol)} SOL • adaptive ${String.format(Locale.US, "%.4f", sized)} SOL • active=ADAPTIVE",
-          report.mint)
-      }
       val closedForKelly = repository.getClosedPositionsOnce(isPaper = !isLive)
       val resolvedReturns = closedForKelly.map { it.pnlPct }.filter { it.isFinite() }
       val winsForKelly = resolvedReturns.filter { it > 0.05 }
@@ -1760,29 +2124,25 @@ class AgentOrchestrator(
           probabilityProfit = report.probabilityProfit ?: 0.5,
           averageWinPct = winsForKelly.average(),
           averageLossPct = lossesForKelly.map { kotlin.math.abs(it) }.average(),
-          walletBalanceSol = spendableSol,
+          walletBalanceSol = walletBalanceSol,
           riskPerTradePct = config.riskPerTradePct,
           stopLossPct = config.stopLossPct,
           maxTradeSizeSol = config.maxTradeSizeSol,
           spendableSol = spendableSol,
           fraction = config.kellyMode.fraction,
-          probabilityLoss = report.probabilityLoss
+          probabilityLoss = report.probabilityLoss,
+          roundTripCostPct = previewQuote.estimatedRoundTripCostPct.coerceIn(0.0, 20.0)
         )
         sized = minOf(sized, kelly.recommendedSizeSol)
         repository.addLog(AgentType.SNIPER, LogLevel.INFO,
           "KELLY • n=${resolvedReturns.size} • full ${String.format(Locale.US, "%.2f", kelly.fullKellyFraction * 100)}% • applied ${String.format(Locale.US, "%.2f", kelly.fractionalKellyFraction * 100)}% • ${config.kellyMode.name} • size cap ${String.format(Locale.US, "%.4f", kelly.recommendedSizeSol)} SOL",
           report.mint)
-      } else {
-        repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-          "KELLY SHADOW • first entry or insufficient resolved re-entry history; legacy risk sizing remains active",
-          report.mint)
       }
       if (!sized.isFinite() || sized < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "AUTO SIZE BLOCKED • risk/wallet limits produce entry below 0.001 SOL", report.mint)
+          "AUTO SIZE BLOCKED • risk/fee/wallet limits produce entry below 0.001 SOL", report.mint)
         return null
       }
-      // Liquidity and per-coin exposure are applied once by the unified exposure ceiling.
       return sized
     }
     if (config.tradeSizeSol > spendableSol) {
@@ -1791,7 +2151,6 @@ class AgentOrchestrator(
         report.mint)
       return null
     }
-    // The same dynamic liquidity/exposure cap is applied once by triggerSniperLocked.
     return config.tradeSizeSol
   }
 
@@ -2397,15 +2756,28 @@ class AgentOrchestrator(
       !it.value.deferred.isActive || (nowAtStart - it.value.queuedAtMillis > 20_000L)
     }
 
-    val baseConfig = _currentConfig.value
-    val isPaper = !baseConfig.isLiveMode
+    val config = _currentConfig.value
+    val isPaper = !config.isLiveMode
     val allActive = repository.getActivePositionsOnce(isPaper = isPaper)
+    val protectedMints = LinkedHashSet<String>().apply {
+      allActive.forEach { add(it.contractAddress.lowercase(Locale.US)) }
+      reentryRiskWatchlist.keys.forEach { add(it.lowercase(Locale.US)) }
+    }
+    // Prune stale in-memory metadata safely without evicting active positions or queued watchlist mints.
+    lastRiskDataWarningAt.entries.removeIf { (k, ts) ->
+      nowAtStart - ts > 5 * 60_000L && k.lowercase(Locale.US) !in protectedMints
+    }
+    if (mintEntryMutexes.size > 128) {
+      mintEntryMutexes.entries.removeIf { (mint, m) ->
+        !m.isLocked && mint.lowercase(Locale.US) !in protectedMints && !analystIntakeQueue.containsMint(mint)
+      }
+    }
     if (!isPaper) {
       allActive.filter { it.status == "PENDING_SELL" }.forEach { pending ->
         if (reconcilingPendingSellIds.add(pending.id)) {
           scope.launch {
             try {
-              reconcilePendingLiveSell(pending, baseConfig, manualTrigger = false)
+              reconcilePendingLiveSell(pending, config, manualTrigger = false)
             } finally {
               reconcilingPendingSellIds.remove(pending.id)
             }
@@ -2461,7 +2833,7 @@ class AgentOrchestrator(
       val solPrice = snapshots[WSOL_MINT.lowercase()]?.priceUsd
       if (solPrice != null && solPrice.isFinite() && solPrice in 5.0..5_000.0) {
         lastSolPriceSyncAtMs = now
-        if (kotlin.math.abs(solPrice - baseConfig.solPriceUsd) >= 0.05) {
+        if (kotlin.math.abs(solPrice - config.solPriceUsd) >= 0.05) {
           preferences.updateSolPriceUsd(solPrice)
         }
       }
@@ -2569,8 +2941,6 @@ class AgentOrchestrator(
       ))
     }
 
-    val walletBalance = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
-    val config = applyCapitalProfile(walletBalance, baseConfig)
     val activeByMint = activePositions.groupBy { it.contractAddress.lowercase() }
 
     for (position in activePositions) {
@@ -2962,10 +3332,10 @@ class AgentOrchestrator(
 
     // Re-entry stays inside Sniper: use the last confirmed SELL snapshot as the
     // historical anchor, then refresh only current market conditions. No Analyst rerun.
-    if (closed.status == "CLOSED" && closed.realizedPnlSol > 0.0 &&
+    if (!stoppingInProgress && closed.status == "CLOSED" && closed.realizedPnlSol > 0.0 &&
       !isTerminalReentryExit(reason) && !isMintBlockedFromEntry(closed.contractAddress, closed.isPaper)) {
       val latestConfig = _currentConfig.value
-      if (latestConfig.engineEnabled) {
+      if (latestConfig.engineEnabled && !stoppingInProgress) {
         // Let this RISK cycle finish; the next shared batch supplies the re-entry quote.
         scope.launch { dispatchReentryToSniper(closed, latestConfig) }
       }
@@ -2975,7 +3345,7 @@ class AgentOrchestrator(
   private fun isTerminalReentryExit(reason: String?): Boolean =
     reason?.uppercase(Locale.US) in setOf(
       "SL", "STOP_LOSS", "MAX_DRAWDOWN", "LIQUIDITY_COLLAPSE",
-      "TIME_STOP", "BREAKEVEN_STOP", "PANIC_SELL"
+      "TIME_STOP", "BREAKEVEN_STOP", "PANIC_SELL", "BOT_STOP"
     )
 
   private suspend fun dispatchReentryToSniper(position: PositionEntity, config: AgentConfig) {

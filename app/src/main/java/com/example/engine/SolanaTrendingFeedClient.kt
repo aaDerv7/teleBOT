@@ -2,6 +2,8 @@ package com.example.engine
 
 import com.example.domain.model.TargetPool
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -173,7 +175,7 @@ class SolanaTrendingFeedClient {
           byMint[mint] = candidate
         }
       }
-      return byMint.values.sortedByDescending { it.score }.take(maxResults.coerceIn(1, 20))
+      return byMint.values.sortedByDescending { it.score }.take(maxResults.coerceIn(1, 30))
     }
 
     fun parseGeckoTrendingPools(
@@ -284,7 +286,7 @@ class SolanaTrendingFeedClient {
             byMint[mint] = candidate
           }
         }
-        byMint.values.sortedByDescending { it.score }.take(maxResults.coerceIn(1, 20))
+        byMint.values.sortedByDescending { it.score }.take(maxResults.coerceIn(1, 30))
       } catch (_: Exception) {
         emptyList()
       }
@@ -345,11 +347,18 @@ class SolanaTrendingFeedClient {
     .callTimeout(7, TimeUnit.SECONDS)
     .build()
 
+  private val fetchMutex = Mutex()
   @Volatile private var geckoCooldownUntilMs = 0L
   @Volatile private var lastGeckoResponseAtMs = 0L
   @Volatile private var geckoConsecutive429s = 0
   @Volatile private var dexCooldownUntilMs = 0L
   @Volatile private var lastDexResponseAtMs = 0L
+
+  fun currentGeckoCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
+    (geckoCooldownUntilMs - nowMs).coerceAtLeast(0L)
+
+  fun currentDexCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
+    (dexCooldownUntilMs - nowMs).coerceAtLeast(0L)
 
   suspend fun fetchTrendingCandidates(
     targetPool: TargetPool,
@@ -358,74 +367,77 @@ class SolanaTrendingFeedClient {
     cycle: Int = 0,
     allowedPools: Set<TargetPool> = emptySet()
   ): TrendingFeedFetchResult = withContext(Dispatchers.IO) {
-    val merged = LinkedHashMap<String, GmgnDiscoveredCandidate>()
-    val rateLimited = mutableListOf<String>()
-    val nowMs = System.currentTimeMillis()
+    fetchMutex.withLock {
+      val merged = LinkedHashMap<String, GmgnDiscoveredCandidate>()
+      val rateLimited = mutableListOf<String>()
+      val nowMs = System.currentTimeMillis()
 
-    // 1. DexScreener discovery rotation (boosts latest, boosts top, profiles latest, CTO latest)
-    // followed by single batch resolution on /tokens/v1/solana/ (300/min quota, completely independent of Jupiter).
-    if (nowMs >= dexCooldownUntilMs && (nowMs - lastDexResponseAtMs >= DEXSCREENER_MIN_INTERVAL_MS)) {
-      val discoveryUrl = when (cycle % 4) {
-        0 -> DEXSCREENER_BOOSTS_LATEST
-        1 -> DEXSCREENER_BOOSTS_TOP
-        2 -> DEXSCREENER_PROFILES_LATEST
-        else -> DEXSCREENER_CTO_LATEST
+      // 1. DexScreener discovery rotation (boosts latest, boosts top, profiles latest, CTO latest)
+      // followed by single batch resolution on /tokens/v1/solana/ (300/min quota, completely independent of Jupiter).
+      if (nowMs >= dexCooldownUntilMs && (nowMs - lastDexResponseAtMs >= DEXSCREENER_MIN_INTERVAL_MS)) {
+        val discoveryUrl = when (cycle % 4) {
+          0 -> DEXSCREENER_BOOSTS_LATEST
+          1 -> DEXSCREENER_BOOSTS_TOP
+          2 -> DEXSCREENER_PROFILES_LATEST
+          else -> DEXSCREENER_CTO_LATEST
+        }
+        val discoveryResp = fetchGet(discoveryUrl)
+        lastDexResponseAtMs = System.currentTimeMillis()
+        if (discoveryResp.rateLimited) {
+          dexCooldownUntilMs = maxOf(dexCooldownUntilMs, lastDexResponseAtMs + discoveryResp.cooldownMs)
+          rateLimited += "DexScreener"
+        } else if (!discoveryResp.body.isNullOrBlank()) {
+          val boostMints = parseDexScreenerBoostMints(discoveryResp.body, 30)
+          if (boostMints.isNotEmpty()) {
+            val pairsResp = fetchGet("$DEXSCREENER_TOKENS_SOL${boostMints.joinToString(",")}")
+            lastDexResponseAtMs = System.currentTimeMillis()
+            if (pairsResp.rateLimited) {
+              dexCooldownUntilMs = maxOf(dexCooldownUntilMs, lastDexResponseAtMs + pairsResp.cooldownMs)
+              rateLimited += "DexScreener"
+            } else if (!pairsResp.body.isNullOrBlank()) {
+              for (c in parseDexScreenerPairs(pairsResp.body, targetPool, maxMarketCapUsd, maxResults * 2, allowedPools = allowedPools)) {
+                val prev = merged[c.signal.contractAddress]
+                if (prev == null || c.score > prev.score) merged[c.signal.contractAddress] = c
+              }
+            }
+          }
+        }
       }
-      val discoveryResp = fetchGet(discoveryUrl)
-      lastDexResponseAtMs = System.currentTimeMillis()
-      if (discoveryResp.rateLimited) {
-        dexCooldownUntilMs = lastDexResponseAtMs + discoveryResp.cooldownMs
-        rateLimited += "DexScreener"
-      } else if (!discoveryResp.body.isNullOrBlank()) {
-        val boostMints = parseDexScreenerBoostMints(discoveryResp.body, 30)
-        if (boostMints.isNotEmpty()) {
-          val pairsResp = fetchGet("$DEXSCREENER_TOKENS_SOL${boostMints.joinToString(",")}")
-          if (pairsResp.rateLimited) {
-            dexCooldownUntilMs = System.currentTimeMillis() + pairsResp.cooldownMs
-            rateLimited += "DexScreener"
-          } else if (!pairsResp.body.isNullOrBlank()) {
-            for (c in parseDexScreenerPairs(pairsResp.body, targetPool, maxMarketCapUsd, maxResults * 2, allowedPools = allowedPools)) {
+
+      // 2. GeckoTerminal Solana trending/new pools (completely independent of api.jup.ag, paced at >=12s / 5 RPM).
+      val geckoNowMs = System.currentTimeMillis()
+      if (geckoNowMs >= geckoCooldownUntilMs && (geckoNowMs - lastGeckoResponseAtMs >= GECKOTERMINAL_MIN_INTERVAL_MS)) {
+        val geckoUrl = if ((cycle / 4) % 2 == 0) GECKOTERMINAL_TRENDING_SOL else GECKOTERMINAL_NEW_POOLS_SOL
+        val geckoResp = fetchGet(geckoUrl, acceptHeader = "application/json;version=20230302")
+        val finishedAt = System.currentTimeMillis()
+        lastGeckoResponseAtMs = finishedAt
+        if (geckoResp.rateLimited) {
+          val stepIndex = geckoConsecutive429s.coerceAtMost(GECKO_BACKOFF_STEPS_MS.lastIndex)
+          geckoConsecutive429s = (geckoConsecutive429s + 1).coerceAtMost(GECKO_BACKOFF_STEPS_MS.size)
+          val backoffMs = maxOf(GECKO_BACKOFF_STEPS_MS[stepIndex], geckoResp.cooldownMs)
+          geckoCooldownUntilMs = maxOf(geckoCooldownUntilMs, finishedAt + backoffMs)
+          rateLimited += "GeckoTerminal"
+        } else {
+          if (geckoResp.headerCooldownMs > 0L) {
+            geckoCooldownUntilMs = maxOf(geckoCooldownUntilMs, finishedAt + geckoResp.headerCooldownMs)
+          }
+          if (geckoResp.httpCode in 200..299) {
+            geckoConsecutive429s = 0
+          }
+          if (!geckoResp.body.isNullOrBlank()) {
+            for (c in parseGeckoTrendingPools(geckoResp.body, targetPool, maxMarketCapUsd, maxResults * 2, allowedPools = allowedPools)) {
               val prev = merged[c.signal.contractAddress]
               if (prev == null || c.score > prev.score) merged[c.signal.contractAddress] = c
             }
           }
         }
       }
-    }
 
-    // 2. GeckoTerminal Solana trending/new pools (completely independent of api.jup.ag, paced at >=12s / 5 RPM).
-    val geckoNowMs = System.currentTimeMillis()
-    if (geckoNowMs >= geckoCooldownUntilMs && (geckoNowMs - lastGeckoResponseAtMs >= GECKOTERMINAL_MIN_INTERVAL_MS)) {
-      val geckoUrl = if ((cycle / 4) % 2 == 0) GECKOTERMINAL_TRENDING_SOL else GECKOTERMINAL_NEW_POOLS_SOL
-      val geckoResp = fetchGet(geckoUrl, acceptHeader = "application/json;version=20230302")
-      val finishedAt = System.currentTimeMillis()
-      lastGeckoResponseAtMs = finishedAt
-      if (geckoResp.rateLimited) {
-        val stepIndex = geckoConsecutive429s.coerceAtMost(GECKO_BACKOFF_STEPS_MS.lastIndex)
-        geckoConsecutive429s = (geckoConsecutive429s + 1).coerceAtMost(GECKO_BACKOFF_STEPS_MS.size)
-        val backoffMs = maxOf(GECKO_BACKOFF_STEPS_MS[stepIndex], geckoResp.cooldownMs)
-        geckoCooldownUntilMs = finishedAt + backoffMs
-        rateLimited += "GeckoTerminal"
-      } else {
-        if (geckoResp.headerCooldownMs > 0L) {
-          geckoCooldownUntilMs = maxOf(geckoCooldownUntilMs, finishedAt + geckoResp.headerCooldownMs)
-        }
-        if (geckoResp.httpCode in 200..299) {
-          geckoConsecutive429s = 0
-        }
-        if (!geckoResp.body.isNullOrBlank()) {
-          for (c in parseGeckoTrendingPools(geckoResp.body, targetPool, maxMarketCapUsd, maxResults * 2, allowedPools = allowedPools)) {
-            val prev = merged[c.signal.contractAddress]
-            if (prev == null || c.score > prev.score) merged[c.signal.contractAddress] = c
-          }
-        }
-      }
+      TrendingFeedFetchResult(
+        candidates = merged.values.sortedByDescending { it.score }.take(maxResults.coerceIn(1, 30)),
+        rateLimitedSources = rateLimited
+      )
     }
-
-    TrendingFeedFetchResult(
-      candidates = merged.values.sortedByDescending { it.score }.take(maxResults.coerceIn(1, 20)),
-      rateLimitedSources = rateLimited
-    )
   }
 
   private data class HttpFetchOutcome(

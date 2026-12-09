@@ -70,6 +70,7 @@ import com.example.ui.theme.TerminalSurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
 import kotlinx.coroutines.delay
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -139,16 +140,41 @@ fun DashboardScreen(
               onToggle = onToggleMode
             )
 
+            val orchStatus = state.orchestratorStatus
+            val pillLabel = when {
+              orchStatus.isStopping -> if (orchStatus.closingPositionsCount > 0) "STOPPING (${orchStatus.closingPositionsCount})" else "STOPPING"
+              orchStatus.isRunning -> "ARMED"
+              !orchStatus.stopStatusMessage.isNullOrBlank() -> "HALTED • CHECK POS"
+              else -> "STANDBY"
+            }
+            val pillContainer = when {
+              orchStatus.isStopping || !orchStatus.stopStatusMessage.isNullOrBlank() -> WarningAmber.copy(alpha = 0.14f)
+              orchStatus.isRunning -> ProfitGreenMuted
+              else -> TerminalSurface
+            }
+            val pillBorder = when {
+              orchStatus.isStopping || !orchStatus.stopStatusMessage.isNullOrBlank() -> WarningAmber.copy(alpha = 0.45f)
+              orchStatus.isRunning -> ProfitGreen.copy(alpha = 0.35f)
+              else -> TerminalBorder
+            }
+            val pillDotColor = when {
+              orchStatus.isStopping || !orchStatus.stopStatusMessage.isNullOrBlank() -> WarningAmber
+              orchStatus.isRunning -> ProfitGreen
+              else -> TextMuted
+            }
+            val pillTextColor = when {
+              orchStatus.isStopping || !orchStatus.stopStatusMessage.isNullOrBlank() -> WarningAmber
+              orchStatus.isRunning -> ProfitGreen
+              else -> TextSecondary
+            }
+
             Surface(
               shape = RoundedCornerShape(16.dp),
-              color = if (state.orchestratorStatus.isRunning) ProfitGreenMuted else TerminalSurface,
-              border = BorderStroke(
-                1.dp,
-                if (state.orchestratorStatus.isRunning) ProfitGreen.copy(alpha = 0.35f) else TerminalBorder
-              ),
+              color = pillContainer,
+              border = BorderStroke(1.dp, pillBorder),
               modifier = Modifier
                 .clip(RoundedCornerShape(16.dp))
-                .clickable(onClick = onToggleEngine)
+                .clickable(enabled = !orchStatus.isStopping, onClick = onToggleEngine)
                 .testTag("engine_arm_toggle")
             ) {
               Row(
@@ -159,15 +185,34 @@ fun DashboardScreen(
                   modifier = Modifier
                     .size(6.dp)
                     .clip(CircleShape)
-                    .background(if (state.orchestratorStatus.isRunning) ProfitGreen else TextMuted)
+                    .background(pillDotColor)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                  text = if (state.orchestratorStatus.isRunning) "ARMED" else "STANDBY",
+                  text = pillLabel,
                   style = MaterialTheme.typography.labelSmall,
-                  color = if (state.orchestratorStatus.isRunning) ProfitGreen else TextSecondary
+                  color = pillTextColor
                 )
               }
+            }
+          }
+
+          val stopBanner = state.orchestratorStatus.stopStatusMessage
+          if (!stopBanner.isNullOrBlank()) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = WarningAmber.copy(alpha = 0.12f),
+              border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.45f)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("engine_stop_status_banner")
+            ) {
+              Text(
+                text = stopBanner,
+                style = MaterialTheme.typography.bodySmall,
+                color = WarningAmber,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+              )
             }
           }
         }
@@ -271,16 +316,20 @@ fun DashboardScreen(
             border = BorderStroke(1.dp, TerminalBorder),
             modifier = Modifier
               .clip(RoundedCornerShape(12.dp))
-              .clickable(onClick = onToggleEngine)
+              .clickable(enabled = !state.orchestratorStatus.isStopping, onClick = onToggleEngine)
           ) {
             Text(
-              text = if (state.orchestratorStatus.isRunning) {
-                stringResource(R.string.agents_running_fmt, state.orchestratorStatus.runningCount)
-              } else {
-                "0 running • tap to start"
+              text = when {
+                state.orchestratorStatus.isStopping -> "stopping • closing ${state.orchestratorStatus.closingPositionsCount} pos"
+                state.orchestratorStatus.isRunning -> stringResource(R.string.agents_running_fmt, state.orchestratorStatus.runningCount)
+                else -> "0 running • tap to start"
               },
               style = MaterialTheme.typography.labelMedium,
-              color = if (state.orchestratorStatus.isRunning) ProfitGreen else TextSecondary,
+              color = when {
+                state.orchestratorStatus.isStopping -> WarningAmber
+                state.orchestratorStatus.isRunning -> ProfitGreen
+                else -> TextSecondary
+              },
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
             )
           }

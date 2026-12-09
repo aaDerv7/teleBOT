@@ -73,6 +73,7 @@ data class WalletUiState(
   val withdrawalBusy: Boolean = false,
   val withdrawalSignature: String = "",
   val withdrawalConfirmed: Boolean = false,
+  val withdrawalPendingOnChain: Boolean = false,
   val withdrawalError: String = "",
   val withdrawalFeeSol: Double? = null,
   val withdrawalMaxSendableSol: Double? = null
@@ -113,11 +114,18 @@ class MainViewModel(
   private val _rugCheckApiKeySaved = MutableStateFlow(lightningWalletStore.hasRugCheckApiKey())
   val rugCheckApiKeySaved: StateFlow<Boolean> = _rugCheckApiKeySaved.asStateFlow()
 
+  private val initialPendingWithdrawal = withdrawalService.pendingWithdrawal()
+
   private val _walletUiState = MutableStateFlow(WalletUiState(
     publicAddress = lightningWalletStore.publicAddress().orEmpty(),
     apiKeySaved = lightningWalletStore.apiKey() != null,
     recipientAddress = lightningWalletStore.recipientAddress().orEmpty(),
-    withdrawalKeySaved = lightningWalletStore.hasWithdrawalPrivateKey()
+    withdrawalKeySaved = lightningWalletStore.hasWithdrawalPrivateKey(),
+    withdrawalSignature = initialPendingWithdrawal?.signature.orEmpty(),
+    withdrawalPendingOnChain = initialPendingWithdrawal != null,
+    withdrawalError = if (initialPendingWithdrawal != null) {
+      "Pending withdrawal detected (${initialPendingWithdrawal.signature.take(10)}...). Checking on-chain status before allowing retry."
+    } else ""
   ))
   val walletUiState: StateFlow<WalletUiState> = _walletUiState.asStateFlow()
 
@@ -126,6 +134,9 @@ class MainViewModel(
 
   init {
     refreshLightningBalance()
+    if (initialPendingWithdrawal != null) {
+      checkPendingWithdrawalStatus()
+    }
     viewModelScope.launch {
       repository.observeWallet(isPaper = false).collect { liveWallet ->
         val current = _walletUiState.value
@@ -193,31 +204,75 @@ class MainViewModel(
   }
 
   fun clearWithdrawalFeedback() {
+    val persistedPending = withdrawalService.pendingWithdrawal()
     val current = _walletUiState.value
-    if (current.withdrawalSignature.isNotBlank() || current.withdrawalError.isNotBlank() || current.withdrawalConfirmed) {
+    if (persistedPending != null) {
+      _walletUiState.value = current.copy(
+        withdrawalSignature = persistedPending.signature,
+        withdrawalConfirmed = false,
+        withdrawalPendingOnChain = true,
+        withdrawalError = "Pending on-chain withdrawal (${persistedPending.signature.take(10)}...) must be checked before starting a new withdrawal."
+      )
+      return
+    }
+    if (current.withdrawalSignature.isNotBlank() || current.withdrawalError.isNotBlank() || current.withdrawalConfirmed || current.withdrawalPendingOnChain) {
       _walletUiState.value = current.copy(
         withdrawalSignature = "",
         withdrawalConfirmed = false,
+        withdrawalPendingOnChain = false,
         withdrawalError = ""
       )
     }
   }
 
-  fun withdrawSol(amountSol: String) {
-    val destination = lightningWalletStore.recipientAddress() ?: return
+  fun checkPendingWithdrawalStatus() {
+    val persistedPending = withdrawalService.pendingWithdrawal()
+    if (persistedPending == null) {
+      _walletUiState.value = _walletUiState.value.copy(withdrawalPendingOnChain = false)
+      return
+    }
     if (_walletUiState.value.withdrawalBusy) return
     _walletUiState.value = _walletUiState.value.copy(
       withdrawalBusy = true,
+      withdrawalSignature = persistedPending.signature,
+      withdrawalPendingOnChain = true
+    )
+    viewModelScope.launch {
+      val checked = withdrawalService.reconcilePendingWithdrawal()
+      _walletUiState.value = _walletUiState.value.copy(
+        withdrawalBusy = false,
+        withdrawalSignature = checked?.signature ?: persistedPending.signature,
+        withdrawalConfirmed = checked?.confirmed == true,
+        withdrawalPendingOnChain = checked?.pendingOnChain == true || withdrawalService.pendingWithdrawal() != null,
+        withdrawalError = checked?.error.orEmpty()
+      )
+      if (checked?.confirmed == true) refreshLightningBalance()
+    }
+  }
+
+  fun withdrawSol(amountSol: String) {
+    val destination = lightningWalletStore.recipientAddress() ?: return
+    val current = _walletUiState.value
+    if (current.withdrawalBusy) return
+    if (withdrawalService.pendingWithdrawal() != null) {
+      checkPendingWithdrawalStatus()
+      return
+    }
+    _walletUiState.value = current.copy(
+      withdrawalBusy = true,
       withdrawalSignature = "",
       withdrawalConfirmed = false,
+      withdrawalPendingOnChain = false,
       withdrawalError = ""
     )
     viewModelScope.launch {
       val result = withdrawalService.withdraw(destination, amountSol)
+      val pendingStillExists = result.pendingOnChain || withdrawalService.pendingWithdrawal() != null
       _walletUiState.value = _walletUiState.value.copy(
         withdrawalBusy = false,
         withdrawalSignature = result.signature.orEmpty(),
         withdrawalConfirmed = result.confirmed,
+        withdrawalPendingOnChain = pendingStillExists,
         withdrawalError = result.error ?: if (!result.confirmed && result.signature != null) "Transaction submitted; confirmation is still pending. Do not retry until checked." else ""
       )
       if (result.signature != null) refreshLightningBalance()
@@ -228,6 +283,17 @@ class MainViewModel(
     val address = lightningWalletStore.publicAddress() ?: return
     _walletUiState.value = _walletUiState.value.copy(isRefreshing = true)
     viewModelScope.launch {
+      if (withdrawalService.pendingWithdrawal() != null) {
+        val checked = withdrawalService.reconcilePendingWithdrawal()
+        if (checked != null) {
+          _walletUiState.value = _walletUiState.value.copy(
+            withdrawalSignature = checked.signature.orEmpty(),
+            withdrawalConfirmed = checked.confirmed,
+            withdrawalPendingOnChain = checked.pendingOnChain || withdrawalService.pendingWithdrawal() != null,
+            withdrawalError = checked.error.orEmpty()
+          )
+        }
+      }
       val rpcBalance = lightningClient.getSolBalance(address)
       val quote = if (lightningWalletStore.hasWithdrawalPrivateKey()) withdrawalService.quote() else null
       val resolvedBalance = rpcBalance ?: quote?.balanceSol?.toDouble()
@@ -249,8 +315,8 @@ class MainViewModel(
     _walletUiState.value = _walletUiState.value.copy(
       publicAddress = "", apiKeySaved = false, balanceSol = null, isRefreshing = false,
       withdrawalKeySaved = false, withdrawalBusy = false, withdrawalSignature = "",
-      withdrawalConfirmed = false, withdrawalError = "", withdrawalFeeSol = null,
-      withdrawalMaxSendableSol = null
+      withdrawalConfirmed = false, withdrawalPendingOnChain = false, withdrawalError = "",
+      withdrawalFeeSol = null, withdrawalMaxSendableSol = null
     )
   }
 
@@ -383,11 +449,14 @@ class MainViewModel(
   }
 
   fun toggleEngineService() {
+    if (orchestrator.status.value.isStopping) return
     if (TradingForegroundService.isServiceRunning.value) {
       TradingForegroundService.stopService(appContext)
     } else if (orchestrator.status.value.isRunning) {
-      orchestrator.stop()
-      viewModelScope.launch { preferences.setEngineEnabled(false) }
+      viewModelScope.launch {
+        orchestrator.stopAndLiquidate()
+        preferences.setEngineEnabled(false)
+      }
     } else {
       TradingForegroundService.startService(appContext)
     }

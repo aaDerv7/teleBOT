@@ -37,16 +37,15 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Restore stable debug signing key
-        uses: actions/cache@v4
-        with:
-          path: debug.keystore
-          key: telebot-debug-signing-key-v1
-
-      - name: Generate debug signing key on first release
+      - name: Prepare & verify debug signing keystore
         run: |
-          if [ ! -f debug.keystore ]; then
+          if [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+            keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+          elif [ ! -f debug.keystore ]; then
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          else
+            keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
           fi
 
       - name: Cache Robolectric SDK 34 artifact
@@ -117,19 +116,41 @@ jobs:
             gradle assembleDebug --no-daemon --no-configuration-cache
           fi
 
+      - name: Verify release signing & build Release APK (when secrets configured)
+        if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ runner.temp }}/upload-keystore.jks
+        run: |
+          if [ -z "${STORE_PASSWORD}" ] || [ -z "${KEY_PASSWORD}" ]; then
+            echo "ERROR: STORE_PASSWORD and KEY_PASSWORD secrets are required when RELEASE_KEYSTORE_BASE64 is set."
+            exit 1
+          fi
+          printf '%s' "${RELEASE_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > "${KEYSTORE_PATH}"
+          chmod 600 "${KEYSTORE_PATH}"
+          keytool -list -keystore "${KEYSTORE_PATH}" -storepass:env STORE_PASSWORD -alias upload >/dev/null
+          if [ -f "./gradlew" ]; then
+            ./gradlew assembleRelease --no-daemon --no-configuration-cache
+          else
+            gradle assembleRelease --no-daemon --no-configuration-cache
+          fi
+          rm -f "${KEYSTORE_PATH}"
+
       - name: Publish latest Debug APK to GitHub Releases
-        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'feature/quicknode-analyst')
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'pull_request' && format('quicknode-analyst-{0}', github.event.pull_request.head.sha) || 'debug-latest' }}
-          name: ${{ github.event_name == 'pull_request' && format('teleBOT QuickNode Analyst {0}', github.event.pull_request.head.sha) || 'teleBOT Debug APK (Latest)' }}
-          target_commitish: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          tag_name: 'debug-latest'
+          name: 'teleBOT Debug APK (Latest)'
+          target_commitish: ${{ github.sha }}
           body: |
             Automatically generated debug APK.
             Event: ${{ github.event_name }}
-            Commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+            Commit: ${{ github.sha }}
           prerelease: true
-          draft: ${{ github.event_name == 'pull_request' }}
+          draft: false
           make_latest: false
           overwrite_files: true
           fail_on_unmatched_files: true

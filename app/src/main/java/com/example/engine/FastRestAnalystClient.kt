@@ -7,6 +7,7 @@ import com.example.TokenAnalysisResult
 import com.example.TokenInfo
 import com.example.TokenPool
 import com.example.TokenSecurity
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -163,7 +164,7 @@ class FastRestAnalystClient(
         val isMintable = mintAuthority != null
         val isFreezable = freezeAuthority != null
 
-        val decimals = tokenObj?.optInt("decimals", 6)?.coerceIn(0, 12) ?: 6
+        val decimals = tokenObj?.optInt("decimals", 6)?.coerceIn(0, 18) ?: 6
         val rawSupply = tokenObj?.optDouble("supply", Double.NaN)?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         val uiSupply = if (rawSupply > 0.0) rawSupply / 10.0.pow(decimals.toDouble()) else 0.0
 
@@ -267,19 +268,32 @@ class FastRestAnalystClient(
     .callTimeout(6, TimeUnit.SECONDS)
     .build()
 
+  private data class CachedRugEntry(val outcome: HttpOutcome, val cachedAtMs: Long)
+
   private val dexPaceMutex = Mutex()
   private val rugPaceMutex = Mutex()
+  private val cacheMutex = Mutex()
+  private val inFlightMutex = Mutex()
+  private val inFlightAnalyses = HashMap<String, CompletableDeferred<SnapshotOutcome>>()
+  private val rugCache = object : LinkedHashMap<String, CachedRugEntry>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedRugEntry>?): Boolean = size > 200
+  }
   @Volatile private var lastDexRequestAtMs = 0L
   @Volatile private var dexCooldownUntilMs = 0L
   @Volatile private var lastRugRequestAtMs = 0L
   @Volatile private var rugCooldownUntilMs = 0L
+
+  fun currentRugCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
+    (rugCooldownUntilMs - nowMs).coerceAtLeast(0L)
 
   private suspend fun paceDexScreener(): Boolean = dexPaceMutex.withLock {
     val now = System.currentTimeMillis()
     if (now < dexCooldownUntilMs) return false
     val waitMs = ((lastDexRequestAtMs + DEXSCREENER_MIN_INTERVAL_MS) - now).coerceAtLeast(0L)
     if (waitMs > 0L) delay(waitMs)
-    lastDexRequestAtMs = System.currentTimeMillis()
+    val afterDelay = System.currentTimeMillis()
+    if (afterDelay < dexCooldownUntilMs) return false
+    lastDexRequestAtMs = afterDelay
     true
   }
 
@@ -289,22 +303,38 @@ class FastRestAnalystClient(
     val minInterval = if (hasApiKey) RUGCHECK_KEYED_MIN_INTERVAL_MS else RUGCHECK_PUBLIC_MIN_INTERVAL_MS
     val waitMs = ((lastRugRequestAtMs + minInterval) - now).coerceAtLeast(0L)
     if (waitMs > 0L) delay(waitMs)
-    lastRugRequestAtMs = System.currentTimeMillis()
+    val afterDelay = System.currentTimeMillis()
+    if (afterDelay < rugCooldownUntilMs) return false
+    lastRugRequestAtMs = afterDelay
     true
   }
 
   private suspend fun fetchDexScreenerWithPacing(cleanMint: String): HttpOutcome {
     if (!paceDexScreener()) return HttpOutcome(httpCode = 429)
     val resp = fetchGet("$DEXSCREENER_TOKEN_URL$cleanMint")
-    if (resp.httpCode == 429) dexCooldownUntilMs = System.currentTimeMillis() + resp.cooldownMs
+    if (resp.httpCode == 429) {
+      dexCooldownUntilMs = maxOf(dexCooldownUntilMs, System.currentTimeMillis() + resp.cooldownMs)
+    }
     return resp
   }
 
   private suspend fun fetchRugCheckWithPacing(cleanMint: String, rugApiKey: String?): HttpOutcome {
+    val now = System.currentTimeMillis()
+    val cached = cacheMutex.withLock {
+      val entry = rugCache[cleanMint]
+      if (entry != null && (now - entry.cachedAtMs) <= 60_000L) entry.outcome else null
+    }
+    if (cached != null) return cached
     if (!paceRugCheck(hasApiKey = rugApiKey != null)) return HttpOutcome(httpCode = 429)
     val headers = if (rugApiKey != null) mapOf("X-API-KEY" to rugApiKey) else emptyMap()
     val resp = fetchGet("$RUGCHECK_REPORT_URL$cleanMint/report", headers)
-    if (resp.httpCode == 429) rugCooldownUntilMs = System.currentTimeMillis() + resp.cooldownMs
+    if (resp.httpCode == 429) {
+      rugCooldownUntilMs = maxOf(rugCooldownUntilMs, System.currentTimeMillis() + resp.cooldownMs)
+    } else if (resp.httpCode in 200..299 && !resp.body.isNullOrBlank()) {
+      cacheMutex.withLock {
+        rugCache[cleanMint] = CachedRugEntry(resp, System.currentTimeMillis())
+      }
+    }
     return resp
   }
 
@@ -322,29 +352,40 @@ class FastRestAnalystClient(
     fallbackVolumeUsd: Double = 0.0
   ): SnapshotOutcome = withContext(Dispatchers.IO) {
     val cleanMint = mint.trim()
-    val startMs = System.currentTimeMillis()
-    val rugApiKey = rugCheckApiKeyProvider()?.trim()?.takeIf { it.isNotBlank() }
-    val cleanPoolHint = poolAddressHint?.trim()?.takeIf { it.isNotBlank() }
+    var isOwner = false
+    val deferred = inFlightMutex.withLock {
+      inFlightAnalyses[cleanMint] ?: CompletableDeferred<SnapshotOutcome>().also { created ->
+        inFlightAnalyses[cleanMint] = created
+        isOwner = true
+      }
+    }
+    if (!isOwner) return@withContext deferred.await()
+    try {
+      val startMs = System.currentTimeMillis()
+      val rugApiKey = rugCheckApiKeyProvider()?.trim()?.takeIf { it.isNotBlank() }
+      val cleanPoolHint = poolAddressHint?.trim()?.takeIf { it.isNotBlank() }
 
-    val hasScoutMarketBaseline = fallbackLiquidityUsd.isFinite() && fallbackLiquidityUsd > 0.0 &&
-      fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0
+      val hasScoutMarketBaseline = fallbackLiquidityUsd.isFinite() && fallbackLiquidityUsd > 0.0 &&
+        fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0
 
     // Primary lane: RugCheck security + supply report.
     // DexScreener is skipped when Scout (GeckoTerminal/DexScreener feed) already supplied
-    // liquidity + MC (and price or RugCheck supply), acting strictly as fallback otherwise.
+    // liquidity + MC, and checked FIRST when baseline is missing so we don't burn scarce
+    // 3 RPS RugCheck quota on unindexed or non-viable pairs.
     var dexOutcome = HttpOutcome()
     val rugOutcome: HttpOutcome
 
     if (hasScoutMarketBaseline) {
       rugOutcome = fetchRugCheckWithPacing(cleanMint, rugApiKey)
     } else {
-      val pair = coroutineScope {
-        val rugDef = async { fetchRugCheckWithPacing(cleanMint, rugApiKey) }
-        val dexDef = async { fetchDexScreenerWithPacing(cleanMint) }
-        rugDef.await() to dexDef.await()
+      dexOutcome = fetchDexScreenerWithPacing(cleanMint)
+      val earlyDexParsed = dexOutcome.body?.let { parseDexScreenerTokenSnapshot(it, cleanMint) }
+      val hasDexMarket = earlyDexParsed != null && earlyDexParsed.info.price > 0.0 && earlyDexParsed.info.liquidity > 0.0
+      rugOutcome = if (hasDexMarket) {
+        fetchRugCheckWithPacing(cleanMint, rugApiKey)
+      } else {
+        HttpOutcome(httpCode = if (dexOutcome.httpCode == 429) 429 else 0)
       }
-      rugOutcome = pair.first
-      dexOutcome = pair.second
     }
 
     var dexParsed = dexOutcome.body?.let { parseDexScreenerTokenSnapshot(it, cleanMint) }
@@ -463,16 +504,28 @@ class FastRestAnalystClient(
       endpointStatuses = statuses
     )
 
-    SnapshotOutcome(
-      mint = cleanMint,
-      result = result,
-      isTimeout = false,
-      didError = false,
-      elapsedMs = elapsedMs,
-      completedModules = completedNames.size,
-      totalModules = 2,
-      endpointStatuses = statuses
-    )
+      val outcome = SnapshotOutcome(
+        mint = cleanMint,
+        result = result,
+        isTimeout = false,
+        didError = false,
+        elapsedMs = elapsedMs,
+        completedModules = completedNames.size,
+        totalModules = 2,
+        endpointStatuses = statuses
+      )
+      deferred.complete(outcome)
+      outcome
+    } catch (t: Throwable) {
+      deferred.completeExceptionally(t)
+      throw t
+    } finally {
+      inFlightMutex.withLock {
+        if (inFlightAnalyses[cleanMint] === deferred) {
+          inFlightAnalyses.remove(cleanMint)
+        }
+      }
+    }
   }
 
   private data class HttpOutcome(
