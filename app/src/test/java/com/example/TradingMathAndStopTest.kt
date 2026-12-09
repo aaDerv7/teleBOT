@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.MarketTickEntity
+import com.example.data.local.TradeLifecycleSnapshotEntity
 import com.example.data.preferences.SettingsPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.model.PositionStatus
@@ -15,6 +16,7 @@ import com.example.engine.NewPairSignal
 import com.example.engine.PumpPortalLightningClient
 import com.example.engine.PumpPortalWebSocketClient
 import com.example.engine.UnifiedRiskExecutionEngine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -237,5 +239,88 @@ class TradingMathAndStopTest {
     val closed = db.positionDao().getById(opened.id)!!
     assertEquals(PositionStatus.CLOSED.name, closed.status)
     assertEquals("BOT_STOP", closed.closeReason)
+  }
+
+  @Test
+  fun recalibrateUntradedPaperBaselineKeeps10UsdValueAndStopsAfterFirstTrade() = runBlocking {
+    val recalibrated = repository.recalibrateUntradedPaperBaseline(62.5)
+    assertTrue(recalibrated)
+
+    val walletAfterSync = repository.getWalletOnce(isPaper = true)
+    assertEquals(10.0 / 62.5, walletAfterSync.solBalance, 1e-6)
+    assertEquals(10.0 / 62.5, walletAfterSync.initialSolBalance, 1e-6)
+
+    val snapshots = repository.observePortfolioSnapshots(isPaper = true).first()
+    assertTrue(snapshots.isNotEmpty())
+    assertTrue(snapshots.all { kotlin.math.abs(it.totalValueUsd - 10.0) < 0.01 })
+
+    // Once a trade opens, recalibration must never alter the user's ledger again.
+    repository.openPosition(
+      contractAddress = "TestMintBaseline1111111111111111111111111",
+      symbol = "BASE",
+      pool = "PumpSwap",
+      entryMarketCapUsd = 50_000.0,
+      investedSol = 0.002,
+      isPaper = true,
+      solPriceUsd = 62.5,
+      maxExposurePerMintSol = 0.005,
+      principalSol = 0.002
+    ).getOrThrow()
+
+    assertFalse(repository.recalibrateUntradedPaperBaseline(80.0))
+    assertEquals(10.0 / 62.5, repository.getWalletOnce(isPaper = true).initialSolBalance, 1e-6)
+  }
+
+  @Test
+  fun latestLifecycleSnapshotIdUpdatesWhenSellFollowsClosePosition() = runBlocking {
+    val opened = repository.openPosition(
+      contractAddress = "TestMintSnap11111111111111111111111111111",
+      symbol = "SNAP",
+      pool = "PumpSwap",
+      entryMarketCapUsd = 100_000.0,
+      investedSol = 0.001,
+      isPaper = true,
+      solPriceUsd = 62.5,
+      maxExposurePerMintSol = 0.005,
+      principalSol = 0.001
+    ).getOrThrow()
+
+    repository.recordLifecycleSnapshot(
+      TradeLifecycleSnapshotEntity(
+        positionId = opened.id,
+        mint = opened.contractAddress,
+        symbol = "SNAP",
+        mode = "PAPER",
+        eventType = "BUY",
+        timestampMillis = 1_000L,
+        marketCapUsd = 100_000.0,
+        snapshotJson = """{"marketTimestampMillis":1000}"""
+      )
+    )
+    val idAfterBuy = repository.observeLatestLifecycleSnapshotId().first()
+    assertTrue(idAfterBuy > 0L)
+
+    repository.closePosition(
+      positionId = opened.id,
+      reason = "TIME_STOP",
+      solPriceUsd = 62.5
+    )
+    repository.recordLifecycleSnapshot(
+      TradeLifecycleSnapshotEntity(
+        positionId = opened.id,
+        mint = opened.contractAddress,
+        symbol = "SNAP",
+        mode = "PAPER",
+        eventType = "SELL",
+        timestampMillis = 2_000L,
+        marketCapUsd = 98_000.0,
+        snapshotJson = """{"marketTimestampMillis":2000}"""
+      )
+    )
+
+    val idAfterSell = repository.observeLatestLifecycleSnapshotId().first()
+    assertTrue(idAfterSell > idAfterBuy)
+    val latestMap = repository.getLatestLifecycleSnapshotsForPositions(listOf(opened.id))
+    assertEquals("SELL", latestMap[opened.id]?.eventType)
   }
 }

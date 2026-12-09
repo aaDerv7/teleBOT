@@ -1,16 +1,23 @@
 package com.example.engine
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 data class JupiterRiskSnapshot(
   val mint: String,
@@ -83,21 +90,21 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
         .build()
 
       try {
-        http.newCall(request).execute().use { response ->
+        awaitCall(http.newCall(request)) { response ->
           val code = response.code
           if (code == 429) {
             val retryAfterSeconds = response.header("Retry-After")?.trim()?.toLongOrNull()
             val cooldownMs = retryAfterSeconds?.times(1_000L)?.coerceIn(1_050L, 15_000L)
               ?: DEFAULT_429_COOLDOWN_MS
             rateLimitedUntilMs = System.currentTimeMillis() + cooldownMs
-            return@use JupiterBatchResponse(
+            return@awaitCall JupiterBatchResponse(
               httpCode = code,
               rateLimited = true,
               errorMessage = "HTTP 429 rate limited (cooldown ${cooldownMs}ms)"
             )
           }
           if (!response.isSuccessful) {
-            return@use JupiterBatchResponse(
+            return@awaitCall JupiterBatchResponse(
               httpCode = code,
               errorMessage = "HTTP $code from Jupiter Price V3"
             )
@@ -111,9 +118,28 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
           )
           JupiterBatchResponse(snapshots = snapshots, httpCode = code)
         }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
       } catch (e: Exception) {
         JupiterBatchResponse(errorMessage = "${e.javaClass.simpleName}: ${e.message ?: "network error"}")
       }
+    }
+
+  private suspend fun <T> awaitCall(call: Call, transform: (Response) -> T): T =
+    suspendCancellableCoroutine { cont ->
+      cont.invokeOnCancellation { call.cancel() }
+      call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+          if (cont.isActive) cont.resumeWith(Result.failure(e))
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+          response.use { res ->
+            val result = runCatching { transform(res) }
+            if (cont.isActive) cont.resumeWith(result)
+          }
+        }
+      })
     }
 
   internal fun parsePriceV3Response(

@@ -101,7 +101,11 @@ data class OrchestratorStatus(
   val queuedSnapshotCount: Int = 0,
   val activeSnapshotSymbol: String? = null,
   val activeSnapshotProgressText: String? = null,
-  val latestGmgnSummary: String? = null
+  val latestGmgnSummary: String? = null,
+  val riskPoolCount: Int = 0,
+  val riskLastQuoteAtMs: Long? = null,
+  val riskLastBlockId: Long? = null,
+  val riskLastError: String? = null
 ) {
   val runningCount: Int
     get() = listOf(scoutStatus, analystStatus, sniperStatus, riskStatus, bankStatus)
@@ -339,6 +343,21 @@ class AgentOrchestrator(
         "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: $scoutLabel${if (cfg.fastScalpEnabled) " • FAST SCALP ON" else ""}"
       )
       refreshBacktestTournamentSummary(cfg, force = false)
+      if (!walletStore.jupiterApiKey().isNullOrBlank()) {
+        val solBatch = jupiterRisk.fetchMarketsBatch(listOf(WSOL_MINT))
+        val wsolSnap = solBatch.snapshots[WSOL_MINT.lowercase()]
+        val liveSolPrice = wsolSnap?.priceUsd
+        if (liveSolPrice != null && liveSolPrice.isFinite() && liveSolPrice in 5.0..5_000.0) {
+          syncLiveSolPrice(liveSolPrice, _currentConfig.value)
+          _status.value = _status.value.copy(
+            riskLastQuoteAtMs = wsolSnap.fetchedAtMillis,
+            riskLastBlockId = wsolSnap.blockId ?: _status.value.riskLastBlockId,
+            riskLastError = null
+          )
+        } else if (solBatch.errorMessage != null) {
+          _status.value = _status.value.copy(riskLastError = solBatch.errorMessage)
+        }
+      }
     }
 
     val pumpPortalDiagnosticsJob = scope.launch {
@@ -1393,8 +1412,9 @@ class AgentOrchestrator(
       if (!proceed) return
       report = verifiedReport
     }
+    val effectiveConfig = config.copy(solPriceUsd = _currentConfig.value.solPriceUsd)
 
-    val invalidReason = validateEntryMarketData(report, config)
+    val invalidReason = validateEntryMarketData(report, effectiveConfig)
     if (invalidReason != null) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "BUY BLOCKED • ${report.symbol} • invalid market/config data: $invalidReason", report.mint)
@@ -1406,10 +1426,10 @@ class AgentOrchestrator(
       .sumOf { it.principalSol }
     // The configured value is a hard ceiling. The effective per-mint exposure
     // is dynamically reduced to the largest pool-supported amount under Max Price Impact.
-    val exposureCeiling = config.maxExposurePerMintSol.coerceIn(0.01, 100.0)
+    val exposureCeiling = effectiveConfig.maxExposurePerMintSol.coerceIn(0.001, 100.0)
     val exposureLimit = minOf(
       exposureCeiling,
-      capEntryByMaxPriceImpact(report, exposureCeiling, config)
+      capEntryByMaxPriceImpact(report, exposureCeiling, effectiveConfig)
     )
     val remainingMintExposure = (exposureLimit - currentMintExposure).coerceAtLeast(0.0)
     repository.addLog(
@@ -1488,7 +1508,7 @@ class AgentOrchestrator(
           return
         }
       }
-      val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
+      val executionConfig = effectiveConfig.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionQuote, executionConfig)) return
       val buyFeeEstimateSol = estimatedSideFeeSol(executionConfig, entrySizeSol)
       if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve) {
@@ -1500,13 +1520,13 @@ class AgentOrchestrator(
       val rawEntryMc = report.marketCapUsd ?: return
       val buyMarket = repository.getMarketTicks(report.mint, 1).lastOrNull()
       val entrySupply = resolveTotalSupply(report.mint, report.totalSupply, rawEntryMc, buyMarket?.priceUsd)
-      val buyImpactPct = (estimatePriceImpactPct(report.liquidityUsd, entrySizeSol, config) ?: 0.0).coerceIn(0.0, 25.0)
+      val buyImpactPct = (estimatePriceImpactPct(report.liquidityUsd, entrySizeSol, effectiveConfig) ?: 0.0).coerceIn(0.0, 25.0)
       val entryMc = rawEntryMc * (1.0 + buyImpactPct / 100.0)
       val openResult = repository.openPosition(
         contractAddress = report.mint, symbol = report.symbol, pool = pool,
         entryMarketCapUsd = entryMc, investedSol = entryCostSol, isPaper = true,
-        solPriceUsd = config.solPriceUsd, tokenName = report.tokenName, tokenImageUrl = report.imageUrl,
-        maxEntriesPerMint = config.maxEntriesPerMint,
+        solPriceUsd = effectiveConfig.solPriceUsd, tokenName = report.tokenName, tokenImageUrl = report.imageUrl,
+        maxEntriesPerMint = effectiveConfig.maxEntriesPerMint,
         maxExposurePerMintSol = exposureLimit,
         principalSol = entrySizeSol,
         predictionId = report.predictionId,
@@ -1697,7 +1717,7 @@ class AgentOrchestrator(
       val entrySupply = resolveTotalSupply(report.mint, report.totalSupply, entryMc, buyMarket?.priceUsd)
       val openResult = repository.openPosition(
         report.mint, report.symbol, pool, entryMc, recordedCostSol, false,
-        config.solPriceUsd, report.tokenName, report.imageUrl, config.maxEntriesPerMint,
+        effectiveConfig.solPriceUsd, report.tokenName, report.imageUrl, effectiveConfig.maxEntriesPerMint,
         exposureLimit, allocation.entrySizeSol,
         predictionId = report.predictionId,
         totalSupply = entrySupply
@@ -1716,7 +1736,7 @@ class AgentOrchestrator(
           networkFeeSol = settlement?.networkFeeSol,
           requestedSlippagePct = allocation.slippagePct,
           requestedPriorityFeeSol = allocation.priorityFeeSol,
-          estimatedPriceImpactPct = estimatePriceImpactPct(report.liquidityUsd, allocation.entrySizeSol, config),
+          estimatedPriceImpactPct = estimatePriceImpactPct(report.liquidityUsd, allocation.entrySizeSol, effectiveConfig),
           liquiditySnapshotUsd = report.liquidityUsd,
           transactionSignature = signature,
           tokenAmountDelta = settlement?.tokenAmountDelta,
@@ -1809,10 +1829,7 @@ class AgentOrchestrator(
 
       val solPrice = batch.snapshots[WSOL_MINT.lowercase()]?.priceUsd
       if (solPrice != null && solPrice.isFinite() && solPrice in 5.0..5_000.0) {
-        lastSolPriceSyncAtMs = System.currentTimeMillis()
-        if (kotlin.math.abs(solPrice - config.solPriceUsd) >= 0.05) {
-          preferences.updateSolPriceUsd(solPrice)
-        }
+        syncLiveSolPrice(solPrice, config)
       }
 
       batch.snapshots[report.mint.lowercase()] ?: return report to true
@@ -1980,7 +1997,7 @@ class AgentOrchestrator(
     if (spendable < 0.001) return 0
     // Reserve roughly 20% of spendable funds per concurrent slot, plus estimated round-trip fees.
     // The configured global value remains a hard ceiling, never a target to exceed.
-    val targetPrincipalPerSlot = minOf(config.maxTradeSizeSol.coerceAtLeast(0.01), spendable * 0.20)
+    val targetPrincipalPerSlot = minOf(config.maxTradeSizeSol.coerceAtLeast(0.001), spendable * 0.20)
     val dynamicFee = AdaptiveExecutionPolicy.quote(
       configuredSlippagePct = config.slippagePct,
       configuredPriorityFeeSol = config.priorityFeeSol,
@@ -2654,6 +2671,16 @@ class AgentOrchestrator(
     return null
   }
 
+  private suspend fun syncLiveSolPrice(solPriceUsd: Double, config: AgentConfig) {
+    if (!solPriceUsd.isFinite() || solPriceUsd !in 5.0..5_000.0) return
+    lastSolPriceSyncAtMs = System.currentTimeMillis()
+    if (kotlin.math.abs(solPriceUsd - config.solPriceUsd) >= 0.05) {
+      _currentConfig.value = _currentConfig.value.copy(solPriceUsd = solPriceUsd)
+      preferences.updateSolPriceUsd(solPriceUsd)
+    }
+    repository.recalibrateUntradedPaperBaseline(solPriceUsd)
+  }
+
   private suspend fun logThrottledRiskWarning(
     key: String,
     nowMillis: Long,
@@ -2800,7 +2827,35 @@ class AgentOrchestrator(
       activeMints = openByMint.map { it.contractAddress },
       watchMints = watchEntries.map { it.key }
     )
-    if (prioritizedMints.isEmpty()) return
+    if (prioritizedMints.isEmpty()) {
+      if (!walletStore.jupiterApiKey().isNullOrBlank() &&
+        nowAtStart - lastSolPriceSyncAtMs >= SOL_PRICE_REFRESH_INTERVAL_MS
+      ) {
+        val solBatch = jupiterRisk.fetchMarketsBatch(listOf(WSOL_MINT))
+        val wsolSnap = solBatch.snapshots[WSOL_MINT.lowercase()]
+        val liveSolPrice = wsolSnap?.priceUsd
+        if (liveSolPrice != null && liveSolPrice.isFinite() && liveSolPrice in 5.0..5_000.0) {
+          syncLiveSolPrice(liveSolPrice, config)
+          _status.value = _status.value.copy(
+            riskPoolCount = 0,
+            riskLastQuoteAtMs = wsolSnap.fetchedAtMillis,
+            riskLastBlockId = wsolSnap.blockId ?: _status.value.riskLastBlockId,
+            riskLastError = null
+          )
+        } else {
+          _status.value = _status.value.copy(
+            riskPoolCount = 0,
+            riskLastError = solBatch.errorMessage
+          )
+        }
+      } else {
+        _status.value = _status.value.copy(
+          riskPoolCount = 0,
+          riskLastError = if (walletStore.jupiterApiKey().isNullOrBlank()) "Missing Jupiter API key" else null
+        )
+      }
+      return
+    }
 
     val shouldRefreshSolPrice = (nowAtStart - lastSolPriceSyncAtMs >= SOL_PRICE_REFRESH_INTERVAL_MS) &&
       prioritizedMints.size < JupiterRiskClient.MAX_MINTS_PER_BATCH &&
@@ -2810,6 +2865,10 @@ class AgentOrchestrator(
     val batchResponse = jupiterRisk.fetchMarketsBatch(requestMints)
     val now = System.currentTimeMillis()
     if (batchResponse.missingApiKey) {
+      _status.value = _status.value.copy(
+        riskPoolCount = riskMintPool.activeSize(),
+        riskLastError = "Missing Jupiter API key"
+      )
       logThrottledRiskWarning(
         key = "__jupiter_missing_key__",
         nowMillis = now,
@@ -2820,6 +2879,10 @@ class AgentOrchestrator(
       return
     }
     if (batchResponse.rateLimited || batchResponse.errorMessage != null) {
+      _status.value = _status.value.copy(
+        riskPoolCount = riskMintPool.activeSize(),
+        riskLastError = batchResponse.errorMessage ?: "HTTP 429 rate limited"
+      )
       logThrottledRiskWarning(
         key = "__jupiter_batch_error__",
         nowMillis = now,
@@ -2829,13 +2892,19 @@ class AgentOrchestrator(
     }
 
     val snapshots = batchResponse.snapshots
+    val latestQuoteSnap = snapshots.values.firstOrNull()
+    if (latestQuoteSnap != null) {
+      _status.value = _status.value.copy(
+        riskPoolCount = riskMintPool.activeSize(),
+        riskLastQuoteAtMs = latestQuoteSnap.fetchedAtMillis,
+        riskLastBlockId = snapshots.values.mapNotNull { it.blockId }.maxOrNull() ?: _status.value.riskLastBlockId,
+        riskLastError = null
+      )
+    }
     if (shouldRefreshSolPrice) {
       val solPrice = snapshots[WSOL_MINT.lowercase()]?.priceUsd
       if (solPrice != null && solPrice.isFinite() && solPrice in 5.0..5_000.0) {
-        lastSolPriceSyncAtMs = now
-        if (kotlin.math.abs(solPrice - config.solPriceUsd) >= 0.05) {
-          preferences.updateSolPriceUsd(solPrice)
-        }
+        syncLiveSolPrice(solPrice, config)
       }
     }
     val maxSnapshotAgeMs = 5_000L
@@ -3082,10 +3151,12 @@ class AgentOrchestrator(
           updated.contractAddress
         )
         if (!updated.isPaper) {
-          executeLiveSell(
-            updated, sellPercent, triggerReason, config,
-            harvestTargetCumulativePct = targetCumulativePct
-          )
+          scope.launch {
+            executeLiveSell(
+              updated, sellPercent, triggerReason, config,
+              harvestTargetCumulativePct = targetCumulativePct
+            )
+          }
         } else {
           val remainingSynthetic = updated.remainingTokenAmount
           val soldSynthetic = if (remainingSynthetic != null && updated.initialTokenAmount != null) {
@@ -3176,7 +3247,9 @@ class AgentOrchestrator(
         updated.contractAddress
       )
       if (!updated.isPaper) {
-        executeLiveSell(updated, sellPercentOfRemainder, "DYNAMIC_HARVEST", config, harvest.targetCumulativePct)
+        scope.launch {
+          executeLiveSell(updated, sellPercentOfRemainder, "DYNAMIC_HARVEST", config, harvest.targetCumulativePct)
+        }
       } else {
         val syntheticSold = (updated.remainingTokenAmount ?: 0.0) * executionSellFraction
         processClosedPosition(
@@ -3266,7 +3339,7 @@ class AgentOrchestrator(
           "EXIT QUALITY • n=${exitQuality.sampleCount} • avg capture ${String.format(Locale.US, "%.1f", exitQuality.averageCapturePct)}% of MFE • giveback ${String.format(Locale.US, "%.1f", exitQuality.averageGivebackPct)}% • avg MAE ${String.format(Locale.US, "%.1f", exitQuality.averageAdverseExcursionPct)}%",
           closed.contractAddress)
       }
-      refreshBacktestTournamentSummary(config, force = true)
+      scope.launch { refreshBacktestTournamentSummary(config, force = true) }
     }
 
     paperSettlement?.let { settlement ->

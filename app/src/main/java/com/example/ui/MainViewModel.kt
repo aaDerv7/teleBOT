@@ -329,8 +329,10 @@ class MainViewModel(
     repository.observeClosedPositions(isPaper = !cfg.isLiveMode)
   }
 
-  val closedSnapshotInfoState: StateFlow<Map<Long, TradeSnapshotInfo>> = closedPositionsFlow
-    .distinctUntilChangedBy { positions -> positions.map { it.id to it.closedAtMillis } }
+  val closedSnapshotInfoState: StateFlow<Map<Long, TradeSnapshotInfo>> = combine(
+    closedPositionsFlow.distinctUntilChangedBy { positions -> positions.map { it.id to it.closedAtMillis } },
+    repository.observeLatestLifecycleSnapshotId()
+  ) { positions, _ -> positions }
     .mapLatest { positions ->
       if (positions.isEmpty()) return@mapLatest emptyMap()
       val snapshotsByPosition = repository.getLatestLifecycleSnapshotsForPositions(positions.map { it.id })
@@ -415,6 +417,12 @@ class MainViewModel(
     } else {
       val cutoff = now - timeframe.durationMillis
       snapshots.filter { it.timestampMillis >= cutoff }.ifEmpty { snapshots.takeLast(12) }
+    }.map { snap ->
+      if (cfg.solPriceUsd.isFinite() && cfg.solPriceUsd > 0.0 && snap.totalValueSol.isFinite() && snap.totalValueSol > 0.0) {
+        snap.copy(totalValueUsd = snap.totalValueSol * cfg.solPriceUsd)
+      } else {
+        snap
+      }
     }
 
     DashboardUiState(

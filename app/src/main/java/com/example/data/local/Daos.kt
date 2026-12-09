@@ -30,6 +30,9 @@ interface PositionDao {
   @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper")
   suspend fun countAllByContract(ca: String, isPaper: Boolean): Int
 
+  @Query("SELECT COUNT(*) FROM positions WHERE isPaper = :isPaper")
+  suspend fun countAllForMode(isPaper: Boolean): Int
+
   @Query("SELECT * FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper ORDER BY openedAtMillis DESC, id DESC LIMIT 1")
   suspend fun getLatestByContract(ca: String, isPaper: Boolean): PositionEntity?
 
@@ -108,6 +111,9 @@ interface TradeExecutionDao {
   @Query("SELECT * FROM trade_executions WHERE positionId = :positionId AND side = 'SELL' AND status = 'SUBMITTED' ORDER BY timestampMillis DESC, id DESC LIMIT 1")
   suspend fun findPendingSell(positionId: Long): TradeExecutionEntity?
 
+  @Query("SELECT COUNT(*) FROM trade_executions WHERE mode = :mode")
+  suspend fun countForMode(mode: String): Int
+
   @Insert(onConflict = OnConflictStrategy.IGNORE)
   suspend fun insert(execution: TradeExecutionEntity): Long
 
@@ -167,4 +173,7 @@ interface TradeLifecycleSnapshotDao {
 
   @Query("SELECT * FROM trade_lifecycle_snapshots WHERE mint = :mint AND mode = :mode ORDER BY timestampMillis DESC, id DESC LIMIT :limit")
   suspend fun history(mint: String, mode: String, limit: Int): List<TradeLifecycleSnapshotEntity>
+
+  @Query("SELECT COALESCE(MAX(id), 0) FROM trade_lifecycle_snapshots")
+  fun observeLatestSnapshotId(): Flow<Long>
 }

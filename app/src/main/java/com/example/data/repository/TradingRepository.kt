@@ -115,6 +115,9 @@ class TradingRepository(private val database: AppDatabase) {
   suspend fun getLatestLifecycleSnapshot(mint: String, mode: String, eventType: String): TradeLifecycleSnapshotEntity? =
     lifecycleSnapshotDao.latest(mint, mode, eventType)
 
+  fun observeLatestLifecycleSnapshotId(): Flow<Long> =
+    lifecycleSnapshotDao.observeLatestSnapshotId()
+
   suspend fun getLatestLifecycleSnapshotsForPositions(
     positionIds: List<Long>
   ): Map<Long, TradeLifecycleSnapshotEntity> {
@@ -229,6 +232,39 @@ class TradingRepository(private val database: AppDatabase) {
     )
   }
 
+  /**
+   * Aligns an untraded $10 USD paper account with live SOL/USD price before the first trade opens,
+   * preventing stale default SOL pricing from producing a false USD drop on initial sync.
+   */
+  suspend fun recalibrateUntradedPaperBaseline(liveSolPriceUsd: Double): Boolean {
+    if (!liveSolPriceUsd.isFinite() || liveSolPriceUsd !in 5.0..5_000.0) return false
+    return database.withTransaction {
+      if (positionDao.countAllForMode(isPaper = true) > 0 || executionDao.countForMode("PAPER") > 0) {
+        return@withTransaction false
+      }
+      val existing = walletDao.getWalletOnce("paper") ?: defaultWallet(isPaper = true)
+      val untouched = kotlin.math.abs(existing.solBalance - existing.initialSolBalance) < 1e-8 &&
+        kotlin.math.abs(existing.realizedPnlSol) < 1e-8
+      if (!untouched) return@withTransaction false
+
+      val targetSol = 10.0 / liveSolPriceUsd
+      if (kotlin.math.abs(existing.initialSolBalance - targetSol) <= 1e-6) {
+        return@withTransaction false
+      }
+      walletDao.upsert(
+        existing.copy(
+          solBalance = targetSol,
+          initialSolBalance = targetSol,
+          realizedPnlSol = 0.0,
+          updatedAtMillis = System.currentTimeMillis()
+        )
+      )
+      snapshotDao.deleteAllForMode(isPaper = true)
+      seedInitialSnapshots(isPaper = true, initialSol = targetSol, solPriceUsd = liveSolPriceUsd)
+      true
+    }
+  }
+
   suspend fun openPosition(
     contractAddress: String,
     symbol: String,
@@ -265,7 +301,7 @@ class TradingRepository(private val database: AppDatabase) {
         }
       }
       val currentExposure = positionDao.sumActiveExposureByContract(contractAddress, isPaper)
-      val exposureLimit = maxExposurePerMintSol.coerceAtLeast(0.01)
+      val exposureLimit = maxExposurePerMintSol.coerceAtLeast(0.001)
       if (currentExposure + principalSol > exposureLimit + 0.00000001) {
         return@withTransaction Result.failure(
           IllegalStateException("Max exposure per coin reached (" + String.format("%.4f", currentExposure) + "/" + String.format("%.4f", exposureLimit) + " SOL)")

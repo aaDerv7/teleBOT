@@ -151,7 +151,7 @@ class SettingsPreferencesRepository(private val context: Context) {
 
   suspend fun updateTradeSizeSol(newSizeSol: Double) {
     context.dataStore.edit {
-      it[Keys.TRADE_SIZE_SOL] = newSizeSol.coerceAtLeast(0.01)
+      it[Keys.TRADE_SIZE_SOL] = newSizeSol.coerceAtLeast(0.001)
     }
   }
 
@@ -189,7 +189,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.AUTO_MAX_POSITIONS_ENABLED] = config.autoMaxPositionsEnabled
       prefs[Keys.MAX_PRICE_IMPACT_PCT] = config.maxPriceImpactPct.coerceIn(0.5, 20.0)
       prefs[Keys.MAX_ENTRIES_PER_MINT] = config.maxEntriesPerMint.coerceIn(1, 20)
-      prefs[Keys.MAX_EXPOSURE_PER_MINT_SOL] = config.maxExposurePerMintSol.coerceIn(0.01, 100.0)
+      prefs[Keys.MAX_EXPOSURE_PER_MINT_SOL] = config.maxExposurePerMintSol.coerceIn(0.001, 100.0)
       prefs[Keys.SLIPPAGE_PCT] = config.slippagePct
       prefs[Keys.PRIORITY_FEE_SOL] = config.priorityFeeSol
       prefs[Keys.TARGET_POOL] = config.targetPool.name

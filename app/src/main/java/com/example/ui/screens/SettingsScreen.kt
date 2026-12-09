@@ -380,7 +380,7 @@ fun SettingsScreen(
               label = "Max Auto Trade (SOL)",
               value = maxTradeSizeSol,
               onValueChange = { maxTradeSizeSol = it },
-              enabled = !fullAutoMode && !autoSizing,
+              enabled = !fullAutoMode,
               modifier = Modifier.weight(1f)
             )
           }
@@ -392,6 +392,7 @@ fun SettingsScreen(
             onValueChange = { riskPerTradePct = it },
             modifier = Modifier.fillMaxWidth()
           )
+          Text("Risk / Trade (%) sets max stop-loss budget (e.g. 1% budget ÷ ~35% SL+cost ≈ 1.5–2.8% order size), not max position size. Use Max Auto Trade (SOL) above to set a hard SOL cap (min 0.001 SOL).", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           val effectiveAutoMaxPositions = fullAutoMode || autoMaxPositions
           TerminalSwitchRow(label = "AUTO MAX POSITIONS • Balance-aware", checked = effectiveAutoMaxPositions, onCheckedChange = { autoMaxPositions = it }, enabled = !fullAutoMode)
           Text(if (effectiveAutoMaxPositions) "Active position capacity is recalculated from available balance, wallet reserve and estimated round-trip fees. Max Positions below is the hard ceiling." else "Uses the fixed global position limit below.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -586,17 +587,17 @@ fun SettingsScreen(
                 maxSnipersCount = maxSnipers.toIntOrNull()?.coerceAtLeast(0) ?: config.maxSnipersCount,
                 requireMintDisabled = requireMintDisabled,
                 requireFreezeDisabled = requireFreezeDisabled,
-                tradeSizeSol = tradeSizeSol.toDoubleOrNull()?.coerceAtLeast(0.01) ?: config.tradeSizeSol,
+                tradeSizeSol = tradeSizeSol.toDoubleOrNull()?.coerceAtLeast(0.001) ?: config.tradeSizeSol,
                 autoSizingEnabled = fullAutoMode || autoSizing,
                 walletReserveSol = walletReserveSol.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: config.walletReserveSol,
-                maxTradeSizeSol = maxTradeSizeSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxTradeSizeSol,
+                maxTradeSizeSol = maxTradeSizeSol.toDoubleOrNull()?.coerceIn(0.001, 100.0) ?: config.maxTradeSizeSol,
                 riskPerTradePct = riskPerTradePct.toDoubleOrNull()?.coerceIn(0.1, 10.0) ?: config.riskPerTradePct,
                 kellyMode = kellyMode,
                 maxConcurrentPositions = maxPositions.toIntOrNull()?.coerceIn(1, 20) ?: config.maxConcurrentPositions,
                 autoMaxPositionsEnabled = fullAutoMode || autoMaxPositions,
                 maxPriceImpactPct = maxPriceImpact.toDoubleOrNull()?.coerceIn(0.5, 20.0) ?: config.maxPriceImpactPct,
                 maxEntriesPerMint = maxEntriesPerMint.toIntOrNull()?.coerceIn(1, 20) ?: config.maxEntriesPerMint,
-                maxExposurePerMintSol = maxExposurePerMintSol.toDoubleOrNull()?.coerceIn(0.01, 100.0) ?: config.maxExposurePerMintSol,
+                maxExposurePerMintSol = maxExposurePerMintSol.toDoubleOrNull()?.coerceIn(0.001, 100.0) ?: config.maxExposurePerMintSol,
                 slippagePct = slippagePct.toDoubleOrNull()?.coerceIn(0.5, 99.0) ?: config.slippagePct,
                 priorityFeeSol = priorityFeeSol.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.priorityFeeSol,
                 targetPool = targetPool,

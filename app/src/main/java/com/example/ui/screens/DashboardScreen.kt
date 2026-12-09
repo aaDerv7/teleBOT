@@ -392,9 +392,27 @@ fun DashboardScreen(
             onClick = onNavigateToSettings,
             modifier = Modifier.testTag("agent_card_sniper")
           )
+          val riskTimeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+          val riskSummary = if (cfg.riskAutoEnabled) {
+            val jupQuoteTime = orch.riskLastQuoteAtMs?.let { riskTimeFormatter.format(Date(it)) }
+            when {
+              !orch.riskLastError.isNullOrBlank() ->
+                "AUTO • Jupiter V3: ${orch.riskLastError}"
+              state.activePositions.isNotEmpty() ->
+                "AUTO • ${state.activePositions.size} pos • Jup V3 ${jupQuoteTime ?: "polling"}${orch.riskLastBlockId?.let { " • blk $it" } ?: ""} • 1,050ms"
+              jupQuoteTime != null ->
+                "AUTO • idle (0 pos) • Jup V3 synced $jupQuoteTime"
+              else ->
+                "AUTO • automatic position protection (1,050ms)"
+            }
+          } else {
+            state.activePositions.firstOrNull()?.let {
+              "MANUAL • tracking ${it.symbol} • ${String.format(Locale.US, "%+.2f%%", it.pnlPct)} unrealized"
+            } ?: "MANUAL • TP +${cfg.takeProfitPct.toInt()}% • SL -${cfg.stopLossPct.toInt()}% • trail ${cfg.trailingStopPct.toInt()}%"
+          }
           AgentRowCard(
             title = stringResource(R.string.agent_risk_title),
-            summary = if (cfg.riskAutoEnabled) "AUTO • automatic position protection" else state.activePositions.firstOrNull()?.let { "MANUAL • tracking ${it.symbol} • ${String.format(Locale.US, "%+.2f%%", it.pnlPct)} unrealized" } ?: "MANUAL • TP +${cfg.takeProfitPct.toInt()}% • SL -${cfg.stopLossPct.toInt()}% • trail ${cfg.trailingStopPct.toInt()}%",
+            summary = riskSummary,
             status = orch.riskStatus,
             icon = Icons.Rounded.Shield,
             iconTint = RiskTint,
