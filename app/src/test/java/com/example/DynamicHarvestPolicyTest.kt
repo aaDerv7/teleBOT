@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.engine.DynamicHarvestPolicy
+import com.example.domain.model.HarvestProfile
 import com.example.engine.ProfitCaptureAnalytics
 import org.junit.Assert.*
 import org.junit.Test
@@ -60,6 +61,40 @@ class DynamicHarvestPolicyTest {
     val learned = DynamicHarvestPolicy.evaluate(100.0, 0.0, 0.0, 0.0, 100.0, 0.0, 100.0, 0.0, 0.0, 10.0)!!
     assertEquals(53.0, baseline.targetCumulativePct, 0.0001)
     assertEquals(63.0, learned.targetCumulativePct, 0.0001)
+  }
+
+  @Test fun harvestProfilesChangeAggressivenessWithoutChangingCumulativeAccounting() {
+    val common = mapOf(
+      "pnlPct" to 12.0,
+      "momentumPct" to 10.0,
+      "volatilityPct" to 20.0,
+      "liquidityDropPct" to 0.0,
+      "initialTokenAmount" to 100.0,
+      "confirmedSoldTokenAmount" to 0.0,
+      "remainingTokenAmount" to 100.0,
+      "cumulativeSoldPct" to 0.0,
+      "lastQuantSellTargetPct" to 0.0
+    )
+    fun evaluate(profile: HarvestProfile) = DynamicHarvestPolicy.evaluate(
+      pnlPct = common.getValue("pnlPct"),
+      momentumPct = common.getValue("momentumPct"),
+      volatilityPct = common.getValue("volatilityPct"),
+      liquidityDropPct = common.getValue("liquidityDropPct"),
+      initialTokenAmount = common.getValue("initialTokenAmount"),
+      confirmedSoldTokenAmount = common.getValue("confirmedSoldTokenAmount"),
+      remainingTokenAmount = common.getValue("remainingTokenAmount"),
+      cumulativeSoldPct = common.getValue("cumulativeSoldPct"),
+      lastQuantSellTargetPct = common.getValue("lastQuantSellTargetPct"),
+      profile = profile
+    )!!
+    val fast = evaluate(HarvestProfile.FAST_SCALP)
+    val momentum = evaluate(HarvestProfile.MOMENTUM)
+    val trend = evaluate(HarvestProfile.TREND_RIDE)
+    val adaptive = evaluate(HarvestProfile.ADAPTIVE)
+    assertTrue(fast.targetCumulativePct > momentum.targetCumulativePct)
+    assertTrue(trend.targetCumulativePct < momentum.targetCumulativePct)
+    assertTrue(adaptive.targetCumulativePct in trend.targetCumulativePct..fast.targetCumulativePct)
+    assertEquals(100.0, fast.alreadySoldPct + fast.remainingPctBeforeSell, 0.0001)
   }
 
   @Test fun missingInitialTokenAmountBlocksDynamicHarvest() {
