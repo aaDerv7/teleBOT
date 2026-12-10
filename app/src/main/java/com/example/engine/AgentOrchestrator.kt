@@ -1402,6 +1402,9 @@ class AgentOrchestrator(
     val balanceForCapacity = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val effectiveMaxPositions = calculateMaxConcurrentPositions(balanceForCapacity, config)
     if (effectiveMaxPositions <= 0 || active.size >= effectiveMaxPositions) {
+      if (effectiveMaxPositions > 0 && active.isNotEmpty() && !report.isReentryQuant) {
+        logCapitalOpportunityAtCapacity(report, active)
+      }
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "Skipped ${report.symbol}: active positions ${active.size}/${effectiveMaxPositions} (balance-aware capacity; ceiling ${config.maxConcurrentPositions})", report.mint)
       return
@@ -1996,6 +1999,91 @@ class AgentOrchestrator(
     val supply = resolveTotalSupply(report.mint, report.totalSupply, mc, null)
     if (supply == null || !supply.isFinite() || supply <= 0.0) return "invalid token supply/price decimals"
     return null
+  }
+
+  /**
+   * Compares a fresh Analyst PASS with the weakest currently held position when
+   * all slots are occupied. This is deliberately observational in v1: RISK does
+   * not sell an existing position solely because another coin scores higher.
+   */
+  private suspend fun logCapitalOpportunityAtCapacity(
+    candidate: AnalystAuditRecord,
+    activePositions: List<PositionEntity>
+  ) {
+    val now = System.currentTimeMillis()
+    val candidateAge = now - candidate.checkedAtMillis
+    if (candidateAge !in 0L..30_000L) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "CAPITAL OPPORTUNITY • ${candidate.symbol} not ranked • Analyst snapshot stale (${candidateAge}ms)",
+        candidate.mint)
+      return
+    }
+
+    val candidateScore = CapitalOpportunityPolicy.scoreCandidate(
+      expectedNetReturnPct = candidate.expectedNetReturnPct,
+      probabilityProfit = candidate.probabilityProfit,
+      quantConfidence = candidate.quantConfidence,
+      momentumPct = candidate.momentumPct,
+      liquidityChangePct = candidate.liquidityChangePct,
+      riskScore = candidate.riskScore,
+      riskLevel = candidate.riskLevel
+    )
+    if (candidateScore == null) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "CAPITAL OPPORTUNITY • ${candidate.symbol} not ranked • QUANT EV / P(win) unavailable",
+        candidate.mint)
+      return
+    }
+
+    val heldScores = activePositions.mapNotNull { position ->
+      val history = repository.getMarketTicks(position.contractAddress, 45)
+      val latest = history.lastOrNull() ?: return@mapNotNull null
+      val quoteAge = now - latest.timestampMillis
+      if (quoteAge !in 0L..5_000L || !latest.source.startsWith("JUPITER_V3")) return@mapNotNull null
+
+      val features = MarketIntelligenceEngine.analyze(history.map {
+        MarketTick(
+          timestampMillis = it.timestampMillis,
+          price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
+          liquidityUsd = it.liquidityUsd,
+          buyVolumeUsd = it.buyVolumeUsd,
+          sellVolumeUsd = it.sellVolumeUsd,
+          buyCount = it.buyCount,
+          sellCount = it.sellCount,
+          source = it.source
+        )
+      })
+      if (features.sampleCount < 2) return@mapNotNull null
+
+      val score = CapitalOpportunityPolicy.scoreHeldPosition(
+        pnlPct = position.pnlPct,
+        momentumPct = features.momentumPct,
+        volatilityPct = features.volatilityPct,
+        liquidityChangePct = features.liquidityChangePct,
+        maxFavorableExcursionPct = position.maxFavorableExcursionPct,
+        holdDurationMillis = (now - position.openedAtMillis).coerceAtLeast(0L),
+        cumulativeSoldPct = position.cumulativeSoldPct
+      ) ?: return@mapNotNull null
+      position to score
+    }
+
+    val weakest = heldScores.minByOrNull { it.second }
+    if (weakest == null) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "CAPITAL OPPORTUNITY • ${candidate.symbol} score ${String.format(Locale.US, "%.1f", candidateScore)} • comparison unavailable (no fresh Jupiter RISK snapshot for held positions)",
+        candidate.mint)
+      return
+    }
+
+    val gap = candidateScore - weakest.second
+    val rotationAdvantage = CapitalOpportunityPolicy.hasRotationAdvantage(candidateScore, weakest.second)
+    val status = if (rotationAdvantage) "ROTATION ADVANTAGE" else "HOLD CURRENT"
+    repository.addLog(
+      AgentType.SNIPER,
+      if (rotationAdvantage) LogLevel.WARN else LogLevel.INFO,
+      "CAPITAL OPPORTUNITY • candidate ${candidate.symbol} ${String.format(Locale.US, "%.1f", candidateScore)}/100 vs weakest ${weakest.first.symbol} ${String.format(Locale.US, "%.1f", weakest.second)}/100 • gap ${String.format(Locale.US, "%+.1f", gap)} • net EV ${candidate.expectedNetReturnPct?.let { formatSignedPct(it) } ?: "n/a"} • $status • WATCH ONLY (no forced sell)",
+      candidate.mint
+    )
   }
 
   private fun remainingPortfolioRiskBudgetSol(
