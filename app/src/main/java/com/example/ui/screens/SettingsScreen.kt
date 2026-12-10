@@ -83,7 +83,6 @@ fun SettingsScreen(
   var scoutAuto by remember { mutableStateOf(config.scoutAutoEnabled) }
   var scoutDiscoveryMode by remember { mutableStateOf(config.scoutDiscoveryMode) }
   var analystAuto by remember { mutableStateOf(config.analystAutoEnabled) }
-  var riskAuto by remember { mutableStateOf(config.riskAutoEnabled) }
   var bankAuto by remember { mutableStateOf(config.bankAutoEnabled) }
   var sniperAuto by remember { mutableStateOf(config.sniperAutoEnabled) }
   var maxMc by remember { mutableStateOf(config.maxMarketCapUsd.toInt().toString()) }
@@ -138,9 +137,6 @@ fun SettingsScreen(
     }
     if (config.analystAutoEnabled != prev.analystAutoEnabled && analystAuto == prev.analystAutoEnabled) {
       analystAuto = config.analystAutoEnabled
-    }
-    if (config.riskAutoEnabled != prev.riskAutoEnabled && riskAuto == prev.riskAutoEnabled) {
-      riskAuto = config.riskAutoEnabled
     }
     if (config.bankAutoEnabled != prev.bankAutoEnabled && bankAuto == prev.bankAutoEnabled) {
       bankAuto = config.bankAutoEnabled
