@@ -25,10 +25,12 @@ object DynamicExitPolicy {
   private const val FAST_SCALP_BREAKEVEN_MFE_PCT = 12.0
   private const val BREAKEVEN_FLOOR_PNL_PCT = 0.5
   private const val FAST_SCALP_BREAKEVEN_FLOOR_PNL_PCT = 1.0
-  private const val STALE_EXIT_MIN_HOLD_MS = 4L * 60_000L
-  private const val STALE_EXIT_MAX_MFE_PCT = 10.0
-  private const val STALE_EXIT_MAX_PNL_PCT = 2.0
-  private const val STALE_EXIT_MAX_MOMENTUM_PCT = 1.0
+  private const val TIME_STOP_SOFT_REVIEW_MS = 2L * 60_000L
+  private const val TIME_STOP_BASE_HOLD_MS = 4L * 60_000L
+  private const val TIME_STOP_EXTENDED_HOLD_MS = 6L * 60_000L
+  private const val TIME_STOP_RUNNER_HOLD_MS = 8L * 60_000L
+  private const val TIME_STOP_MAX_PNL_PCT = 2.0
+  private const val TIME_STOP_MAX_MOMENTUM_PCT = 1.0
 
   fun evaluate(
     pnlPct: Double,
@@ -81,15 +83,22 @@ object DynamicExitPolicy {
       return DynamicExitPlan(DynamicExitTrigger.TRAILING_STOP, 100)
     }
 
-    // Fast Scalp positions have no time-based stale exit. All price/liquidity
-    // protection exits above remain active; regular positions retain the 4m stale exit.
-    if (!fastScalp &&
-      holdDurationMillis >= STALE_EXIT_MIN_HOLD_MS &&
-      cumulativeSoldPct <= 0.0 &&
-      maxFavorableExcursionPct < STALE_EXIT_MAX_MFE_PCT &&
-      pnlPct <= STALE_EXIT_MAX_PNL_PCT &&
+    // Time is a review signal, never an unconditional kill switch.
+    // The 2m soft-review point only starts evaluating progress; the adaptive
+    // deadline extends weak-looking positions that previously showed upside,
+    // and gives strong runners up to 8m before a stale exit can be considered.
+    val timeStopReviewDue = isTimeStopReviewDue(holdDurationMillis)
+    val adaptiveTimeStopDeadline = adaptiveTimeStopThresholdMillis(
+      maxFavorableExcursionPct = maxFavorableExcursionPct,
+      pnlPct = pnlPct,
+      momentumPct = momentumPct,
+      liquidityDropPct = liquidityDropPct
+    )
+    if (timeStopReviewDue &&
+      holdDurationMillis >= adaptiveTimeStopDeadline &&
+      pnlPct <= TIME_STOP_MAX_PNL_PCT &&
       momentumPct.isFinite() &&
-      momentumPct <= STALE_EXIT_MAX_MOMENTUM_PCT
+      momentumPct <= TIME_STOP_MAX_MOMENTUM_PCT
     ) {
       return DynamicExitPlan(DynamicExitTrigger.TIME_STOP, 100)
     }
@@ -103,6 +112,33 @@ object DynamicExitPolicy {
       )
     }
     return null
+  }
+
+  /**
+   * Soft review begins after two minutes; it never sells by itself.
+   * A position that has already shown upside or is still profitable gets more
+   * time, while a strong, liquid runner can use the full eight-minute window.
+   */
+  fun isTimeStopReviewDue(holdDurationMillis: Long): Boolean =
+    holdDurationMillis >= TIME_STOP_SOFT_REVIEW_MS
+
+  fun adaptiveTimeStopThresholdMillis(
+    maxFavorableExcursionPct: Double,
+    pnlPct: Double,
+    momentumPct: Double,
+    liquidityDropPct: Double
+  ): Long {
+    val mfe = maxFavorableExcursionPct.takeIf { it.isFinite() } ?: 0.0
+    val pnl = pnlPct.takeIf { it.isFinite() } ?: 0.0
+    val momentum = momentumPct.takeIf { it.isFinite() } ?: 0.0
+    val liquidityDrop = liquidityDropPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+
+    return when {
+      momentum >= 10.0 && liquidityDrop < 10.0 -> TIME_STOP_RUNNER_HOLD_MS
+      mfe >= 10.0 || pnl > TIME_STOP_MAX_PNL_PCT || momentum >= 2.0 ->
+        TIME_STOP_EXTENDED_HOLD_MS
+      else -> TIME_STOP_BASE_HOLD_MS
+    }
   }
 
   /**
