@@ -268,7 +268,7 @@ class DynamicExitPolicyTest {
     assertNull(activeMoonbag)
   }
 
-  @Test fun fastScalpLocksBreakevenAtTwelvePercentAndTimeStopsAtTwoMinutes() {
+  @Test fun fastScalpKeepsBreakevenProtectionWithoutTimeStop() {
     val locked = DynamicExitPolicy.evaluate(
       pnlPct = 0.9,
       drawdownFromPeakPct = 10.0,
@@ -291,7 +291,7 @@ class DynamicExitPolicyTest {
     assertEquals(DynamicExitTrigger.BREAKEVEN_STOP, locked?.trigger)
     assertEquals(100, locked?.sellPercent)
 
-    val staleTwoMin = DynamicExitPolicy.evaluate(
+    val heldBeyondTwoMinutes = DynamicExitPolicy.evaluate(
       pnlPct = 0.8,
       drawdownFromPeakPct = 2.0,
       peakAboveEntry = true,
@@ -310,7 +310,6 @@ class DynamicExitPolicyTest {
       holdDurationMillis = 2L * 60_000L + 1_000L,
       fastScalp = true
     )
-    assertEquals(DynamicExitTrigger.TIME_STOP, staleTwoMin?.trigger)
-    assertEquals(100, staleTwoMin?.sellPercent)
+    assertNull(heldBeyondTwoMinutes)
   }
 }

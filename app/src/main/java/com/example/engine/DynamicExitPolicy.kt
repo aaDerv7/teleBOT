@@ -26,11 +26,8 @@ object DynamicExitPolicy {
   private const val BREAKEVEN_FLOOR_PNL_PCT = 0.5
   private const val FAST_SCALP_BREAKEVEN_FLOOR_PNL_PCT = 1.0
   private const val STALE_EXIT_MIN_HOLD_MS = 4L * 60_000L
-  private const val FAST_SCALP_STALE_HOLD_MS = 2L * 60_000L
   private const val STALE_EXIT_MAX_MFE_PCT = 10.0
-  private const val FAST_SCALP_STALE_MAX_MFE_PCT = 8.0
   private const val STALE_EXIT_MAX_PNL_PCT = 2.0
-  private const val FAST_SCALP_STALE_MAX_PNL_PCT = 1.5
   private const val STALE_EXIT_MAX_MOMENTUM_PCT = 1.0
 
   fun evaluate(
@@ -84,13 +81,13 @@ object DynamicExitPolicy {
       return DynamicExitPlan(DynamicExitTrigger.TRAILING_STOP, 100)
     }
 
-    val staleHoldMs = if (fastScalp) FAST_SCALP_STALE_HOLD_MS else STALE_EXIT_MIN_HOLD_MS
-    val staleMaxMfe = if (fastScalp) FAST_SCALP_STALE_MAX_MFE_PCT else STALE_EXIT_MAX_MFE_PCT
-    val staleMaxPnl = if (fastScalp) FAST_SCALP_STALE_MAX_PNL_PCT else STALE_EXIT_MAX_PNL_PCT
-    if (holdDurationMillis >= staleHoldMs &&
+    // Fast Scalp positions have no time-based stale exit. All price/liquidity
+    // protection exits above remain active; regular positions retain the 4m stale exit.
+    if (!fastScalp &&
+      holdDurationMillis >= STALE_EXIT_MIN_HOLD_MS &&
       cumulativeSoldPct <= 0.0 &&
-      maxFavorableExcursionPct < staleMaxMfe &&
-      pnlPct <= staleMaxPnl &&
+      maxFavorableExcursionPct < STALE_EXIT_MAX_MFE_PCT &&
+      pnlPct <= STALE_EXIT_MAX_PNL_PCT &&
       momentumPct.isFinite() &&
       momentumPct <= STALE_EXIT_MAX_MOMENTUM_PCT
     ) {
