@@ -18,6 +18,7 @@ data class RotationCandidate(
   val symbol: String,
   val score: Double,
   val expectedNetReturnPct: Double,
+  val expectedIncrementalValueSol: Double,
   val probabilityProfit: Double,
   val analystPass: Boolean,
   val securityPass: Boolean,
@@ -75,6 +76,7 @@ class AutomaticCapitalRotationCoordinator(
     if (mint.isBlank() || !candidate.analystPass || !candidate.securityPass ||
       !candidate.liquidityPass || !candidate.score.isFinite() ||
       !candidate.expectedNetReturnPct.isFinite() || candidate.expectedNetReturnPct <= 0.0 ||
+      !candidate.expectedIncrementalValueSol.isFinite() || candidate.expectedIncrementalValueSol <= 0.0 ||
       !candidate.probabilityProfit.isFinite() || candidate.probabilityProfit !in 0.0..1.0 ||
       !isFresh(candidate.snapshotAtMillis, nowMillis)) return false
     expire(nowMillis)
@@ -117,7 +119,7 @@ class AutomaticCapitalRotationCoordinator(
     if (!costs.isFinite() || costs < 0.0) return decision(candidate, holding, gap, "Invalid cost estimate")
     // Expected net return is already fee-adjusted by QUANT. Costs here are the
     // incremental switching costs, not a second subtraction of candidate entry fees.
-    val expectedEdgeSol = candidate.expectedNetReturnPct / 100.0
+    val expectedEdgeSol = candidate.expectedIncrementalValueSol
     if (gap < minimumScoreGap || expectedEdgeSol <= costs) {
       lastComparedKey = null
       consecutiveAdvantages = 0
