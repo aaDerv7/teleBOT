@@ -2129,6 +2129,10 @@ class AgentOrchestrator(
     val latestHolding = repository.getActivePositionsOnce(isPaper)
       .firstOrNull { it.id == holding.id } ?: return@withLock false
     val secondSnapshot = holdingSnapshot(latestHolding) ?: return@withLock false
+    if (secondSnapshot.snapshotAtMillis <= ranked.second.snapshotAtMillis) {
+      capitalRotationCoordinator.abort("Waiting for a distinct fresh Jupiter RISK tick before confirming rotation")
+      return@withLock false
+    }
     if (secondSnapshot.hasPendingTransaction || secondSnapshot.hardRiskExitActive) {
       capitalRotationCoordinator.abort("RISK or pending transaction vetoed rotation before SELL")
       return@withLock false
