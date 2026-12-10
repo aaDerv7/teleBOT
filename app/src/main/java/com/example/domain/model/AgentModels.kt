@@ -35,6 +35,13 @@ enum class AgentStatus(val label: String) {
   IDLE("idle")
 }
 
+enum class HarvestProfile(val label: String, val description: String) {
+  FAST_SCALP("Fast Scalp", "Secure profit earlier; keep emergency protection active."),
+  MOMENTUM("Momentum", "Scale out as momentum weakens."),
+  TREND_RIDE("Trend Ride", "Give strong trends more room before harvesting."),
+  ADAPTIVE("Adaptive", "QUANT adjusts harvest aggressiveness to market conditions.")
+}
+
 enum class PositionStatus {
   OPEN,
   PENDING_SELL,
@@ -110,6 +117,8 @@ data class AgentConfig(
 
   // 5. Bank
   val autoHarvestEnabled: Boolean = true,
+  val harvestProfile: HarvestProfile = HarvestProfile.ADAPTIVE,
+  // Legacy compatibility for old saved Analyst fast-snapshot preference; not an exit-profile toggle.
   val fastScalpEnabled: Boolean = false,
   val sellPercentagePerSignal: Double = 100.0,
   val autoCompoundEnabled: Boolean = true,

@@ -1,5 +1,6 @@
 package com.example.engine
 
+import com.example.domain.model.HarvestProfile
 import kotlin.math.roundToInt
 
 /**
@@ -31,7 +32,8 @@ object DynamicHarvestPolicy {
     cumulativeSoldPct: Double,
     lastQuantSellTargetPct: Double,
     learnedHarvestBiasPct: Double = 0.0,
-    fastScalp: Boolean = false
+    fastScalp: Boolean = false,
+    profile: HarvestProfile = HarvestProfile.ADAPTIVE
   ): DynamicHarvestDecision? {
     if (!pnlPct.isFinite() || pnlPct <= 0.0) return null
     if (!initialTokenAmount.isFinite() || initialTokenAmount <= 0.0) return null
@@ -55,8 +57,17 @@ object DynamicHarvestPolicy {
     val momentumRisk = (-momentumPct * 0.9).coerceIn(-25.0, 35.0)
     val volatilityRisk = (volatilityPct * 0.45).coerceIn(0.0, 25.0)
     val liquidityRisk = (liquidityDropPct * 0.5).coerceIn(0.0, 30.0)
-    val baseTarget = if (fastScalp && pnlPct >= 12.0) 60.0 else 45.0
-    val marketTarget = (baseTarget + momentumRisk + volatilityRisk + liquidityRisk + profitProgress +
+    val selectedProfile = if (fastScalp) HarvestProfile.FAST_SCALP else profile
+    val profileAdjustment = when (selectedProfile) {
+      HarvestProfile.FAST_SCALP -> if (pnlPct >= 12.0) 15.0 else 5.0
+      HarvestProfile.MOMENTUM -> 0.0
+      HarvestProfile.TREND_RIDE -> if (momentumPct >= 5.0 && liquidityDropPct < 10.0) -12.0 else -4.0
+      // Adaptive uses the continuous momentum/volatility/liquidity terms below.
+      // Do not add a second adjustment here: that double-counts the same signals
+      // and changes the legacy cumulative-harvest baseline.
+      HarvestProfile.ADAPTIVE -> 0.0
+    }
+    val marketTarget = (45.0 + profileAdjustment + momentumRisk + volatilityRisk + liquidityRisk + profitProgress +
       learnedHarvestBiasPct.coerceIn(0.0, 15.0))
       .roundToInt().toDouble().coerceIn(10.0, 100.0)
     val target = maxOf(

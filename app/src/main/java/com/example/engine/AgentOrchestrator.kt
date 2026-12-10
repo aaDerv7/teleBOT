@@ -352,7 +352,7 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.SCOUT,
         LogLevel.INFO,
-        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: $scoutLabel${if (cfg.fastScalpEnabled) " • FAST SCALP ON" else ""}"
+        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: $scoutLabel • HARVEST ${cfg.harvestProfile.label.uppercase(Locale.US)}"
       )
       refreshBacktestTournamentSummary(cfg, force = false)
       if (!walletStore.jupiterApiKey().isNullOrBlank()) {
@@ -3152,7 +3152,7 @@ class AgentOrchestrator(
       cumulativeSoldPct = updated.cumulativeSoldPct,
       maxFavorableExcursionPct = updated.maxFavorableExcursionPct,
       holdDurationMillis = holdDurationMillis,
-      fastScalp = config.fastScalpEnabled
+      fastScalp = config.harvestProfile == com.example.domain.model.HarvestProfile.FAST_SCALP
     )
 
     when (val confirmation = exitConfirmationTracker.recordEvaluation(updated.id, rawExitPlan)) {
@@ -3230,7 +3230,8 @@ class AgentOrchestrator(
 
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
     val peakLearning = peakCaptureProfile(updated.isPaper)
-    val minHarvestSamples = if (config.fastScalpEnabled) 2 else 4
+    val fastScalpHarvest = config.harvestProfile == com.example.domain.model.HarvestProfile.FAST_SCALP
+    val minHarvestSamples = if (fastScalpHarvest) 2 else 4
     val harvest = if (config.canAutoHarvest() && exitFeatures.sampleCount >= minHarvestSamples && remainingGrossPnlPct != null) {
       DynamicHarvestPolicy.evaluate(
         pnlPct = remainingGrossPnlPct,
@@ -3243,7 +3244,7 @@ class AgentOrchestrator(
         cumulativeSoldPct = updated.cumulativeSoldPct,
         lastQuantSellTargetPct = updated.lastQuantSellTargetPct,
         learnedHarvestBiasPct = peakLearning.harvestBiasPct,
-        fastScalp = config.fastScalpEnabled
+        profile = config.harvestProfile
       )
     } else null
     if (harvest != null) {

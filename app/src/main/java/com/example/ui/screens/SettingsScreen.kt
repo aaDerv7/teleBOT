@@ -48,6 +48,7 @@ import java.math.BigDecimal
 import com.example.R
 import com.example.domain.model.AgentConfig
 import com.example.domain.model.KellyMode
+import com.example.domain.model.HarvestProfile
 import com.example.domain.model.ScoutDiscoveryMode
 import com.example.domain.model.TargetPool
 import com.example.ui.components.TerminalCard
@@ -116,7 +117,7 @@ fun SettingsScreen(
   var trailingStopPct by remember { mutableStateOf(formatNumberInput(config.trailingStopPct)) }
 
   var autoHarvest by remember { mutableStateOf(config.autoHarvestEnabled) }
-  var fastScalp by remember { mutableStateOf(config.fastScalpEnabled) }
+  var harvestProfile by remember { mutableStateOf(config.harvestProfile) }
   var sellPct by remember { mutableStateOf(formatNumberInput(config.sellPercentagePerSignal)) }
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
@@ -225,8 +226,8 @@ fun SettingsScreen(
     if (config.autoHarvestEnabled != prev.autoHarvestEnabled && autoHarvest == prev.autoHarvestEnabled) {
       autoHarvest = config.autoHarvestEnabled
     }
-    if (config.fastScalpEnabled != prev.fastScalpEnabled && fastScalp == prev.fastScalpEnabled) {
-      fastScalp = config.fastScalpEnabled
+    if (config.harvestProfile != prev.harvestProfile && harvestProfile == prev.harvestProfile) {
+      harvestProfile = config.harvestProfile
     }
     if (config.sellPercentagePerSignal != prev.sellPercentagePerSignal && sellPct == formatNumberInput(prev.sellPercentagePerSignal)) {
       sellPct = formatNumberInput(config.sellPercentagePerSignal)
@@ -266,9 +267,7 @@ fun SettingsScreen(
       item {
         AgentConfigSection(title = "TRADING MODE", accentColor = SniperTint) {
           TerminalSwitchRow(label = if (fullAutoMode) "FULL AUTO • Master automation" else "MANUAL • Individual controls", checked = fullAutoMode, onCheckedChange = { fullAutoMode = it })
-          Text(if (fullAutoMode) "Full Auto runs only the agents selected below. SCOUT, ANALYST, SNIPER and BANK remain independently configurable; RISK protection is always ON. Auto sizing and balance-aware position limits are managed automatically." else "Manual mode keeps agent choices independent and restores editable sizing/execution parameters. Choose Fast Scalp independently. RISK protection remains active in both modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalSwitchRow(label = "FAST SCALP • Optional accelerated entry", checked = fastScalp, onCheckedChange = { fastScalp = it }, enabled = true)
-          Text(if (fastScalp) "ON • Clean Info + Security snapshots may qualify without waiting for Kline. Earlier profit harvesting and 12% peak breakeven apply; all emergency RISK exits remain active." else "OFF • Standard Analyst verification and exit behavior. This preference is independent of Full Auto and is preserved when Full Auto is enabled.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text(if (fullAutoMode) "Full Auto runs only the agents selected below. SCOUT, ANALYST, SNIPER and BANK remain independently configurable; RISK protection is always ON. Auto sizing and balance-aware position limits are managed automatically." else "Manual mode keeps agent choices independent and restores editable sizing/execution parameters. RISK protection remains active in both modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
       }
 
@@ -539,8 +538,26 @@ fun SettingsScreen(
           Text(if (bankAuto) "ON • Bank may automate harvest and compounding according to the options below." else "OFF • Automatic harvest and compounding are disabled. RISK still executes protective exits and records every completed trade.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           val effectiveAutoHarvest = bankAuto && autoHarvest
           val effectiveAutoCompound = bankAuto && autoCompound
-          TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = effectiveAutoHarvest, onCheckedChange = { autoHarvest = it }, enabled = bankAuto)
-          Text(if (effectiveAutoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalSwitchRow(label = "AUTO HARVEST • QUANT Exit Strategy", checked = effectiveAutoHarvest, onCheckedChange = { autoHarvest = it }, enabled = bankAuto)
+          Text(if (effectiveAutoHarvest) "QUANT selects cumulative sell targets against the original token amount. RISK retains final authority over protective exits." else "OFF • Manual Take Profit and Sell % / Signal are used. RISK protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("HARVEST PROFILE", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+          HarvestProfile.entries.chunked(2).forEach { profileRow ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+              profileRow.forEach { profile ->
+                val selected = harvestProfile == profile
+                if (selected) {
+                  Button(onClick = { harvestProfile = profile }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) {
+                    Text(profile.label)
+                  }
+                } else {
+                  OutlinedButton(onClick = { harvestProfile = profile }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) {
+                    Text(profile.label)
+                  }
+                }
+              }
+            }
+          }
+          Text(harvestProfile.description + if (harvestProfile == HarvestProfile.ADAPTIVE) " Uses continuous math adjustments to avoid rapid strategy switching." else "", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !effectiveAutoHarvest, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -607,7 +624,7 @@ fun SettingsScreen(
                 maxDrawdownPct = maxDrawdownPct.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxDrawdownPct,
                 emergencyExitEnabled = fullAutoMode || emergencyExit,
                 autoHarvestEnabled = autoHarvest,
-                fastScalpEnabled = fastScalp,
+                harvestProfile = harvestProfile,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
                 autoCompoundEnabled = autoCompound,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct
