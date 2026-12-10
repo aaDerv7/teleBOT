@@ -133,10 +133,10 @@ class SettingsPreferencesRepository(private val context: Context) {
       trailingStopPct = prefs[Keys.TRAILING_STOP_PCT] ?: 15.0,
       maxDrawdownPct = prefs[Keys.MAX_DRAWDOWN_PCT] ?: 50.0,
       emergencyExitEnabled = fullAuto || (prefs[Keys.EMERGENCY_EXIT_ENABLED] ?: true),
-      autoHarvestEnabled = (prefs[Keys.BANK_AUTO_ENABLED] ?: true) && (prefs[Keys.AUTO_HARVEST_ENABLED] ?: true),
+      autoHarvestEnabled = prefs[Keys.AUTO_HARVEST_ENABLED] ?: true,
       fastScalpEnabled = prefs[Keys.FAST_SCALP_ENABLED] ?: false,
       sellPercentagePerSignal = prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] ?: 100.0,
-      autoCompoundEnabled = (prefs[Keys.BANK_AUTO_ENABLED] ?: true) && (prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true),
+      autoCompoundEnabled = prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true,
       profitReinvestRatePct = prefs[Keys.PROFIT_REINVEST_RATE_PCT] ?: 50.0,
     )
   }
