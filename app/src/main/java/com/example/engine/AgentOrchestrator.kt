@@ -2199,9 +2199,13 @@ class AgentOrchestrator(
     )
     if (sellDecision.state != RotationState.SELL_CONFIRMED) return@withLock false
 
+    val sellSettledAtMillis = System.currentTimeMillis()
     val (revalidatedCandidate, revalidationPassed) =
       verifyFirstEntryWithJupiter(freshCandidate, _currentConfig.value)
-    if (!revalidationPassed || revalidatedCandidate.decision != AnalystDecision.PASS ||
+    val postSellQuoteIsFresh = revalidatedCandidate.checkedAtMillis >= sellSettledAtMillis &&
+      System.currentTimeMillis() - revalidatedCandidate.checkedAtMillis in 0L..1_500L
+    if (!revalidationPassed || !postSellQuoteIsFresh ||
+      revalidatedCandidate.decision != AnalystDecision.PASS ||
       (revalidatedCandidate.liquidityUsd ?: 0.0) <= 0.0 ||
       (revalidatedCandidate.expectedNetReturnPct ?: 0.0) <= 0.0 ||
       exitConfirmationTracker.hasPendingDestructiveExit(latestHolding.id) ||
