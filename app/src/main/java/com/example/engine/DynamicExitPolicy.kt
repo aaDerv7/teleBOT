@@ -277,6 +277,11 @@ class ExitConfirmationTracker(
   }
 
   /** Resets streak on missing/stale quotes so non-adjacent glitches never stack. */
+  /** True while a destructive RISK trigger is awaiting its required consecutive ticks. */
+  @Synchronized
+  fun hasPendingDestructiveExit(positionId: Long): Boolean =
+    (destructiveStreaks[positionId] ?: 0) > 0
+
   @Synchronized
   fun resetOnInvalidQuote(positionId: Long) {
     destructiveStreaks.remove(positionId)
