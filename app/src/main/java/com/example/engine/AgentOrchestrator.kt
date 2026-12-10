@@ -3535,7 +3535,8 @@ class AgentOrchestrator(
     // Re-entry stays inside Sniper: use the last confirmed SELL snapshot as the
     // historical anchor, then refresh only current market conditions. No Analyst rerun.
     if (!stoppingInProgress && closed.status == "CLOSED" && closed.realizedPnlSol > 0.0 &&
-      !isTerminalReentryExit(reason) && !isMintBlockedFromEntry(closed.contractAddress, closed.isPaper)) {
+      !isTerminalReentryExit(reason) && !reason.equals("CAPITAL_ROTATION", ignoreCase = true) &&
+      !isMintBlockedFromEntry(closed.contractAddress, closed.isPaper)) {
       val latestConfig = _currentConfig.value
       if (latestConfig.engineEnabled && !stoppingInProgress) {
         // Let this RISK cycle finish; the next shared batch supplies the re-entry quote.
