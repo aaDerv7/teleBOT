@@ -2026,7 +2026,8 @@ class AgentOrchestrator(
   ): Boolean = capitalRotationMutex.withLock {
     val isPaper = !config.isLiveMode
     if (!config.automaticCapitalRotationEnabled || candidate.decision != AnalystDecision.PASS ||
-      candidate.isReentryQuant || candidate.mint.isBlank()) return@withLock false
+      candidate.isReentryQuant || candidate.mint.isBlank() ||
+      activePositions.any { it.contractAddress.equals(candidate.mint, ignoreCase = true) }) return@withLock false
 
     val (freshCandidate, candidateValid) = verifyFirstEntryWithJupiter(candidate, config)
     if (!candidateValid) return@withLock false
@@ -2241,10 +2242,16 @@ class AgentOrchestrator(
       .firstOrNull { it.contractAddress.equals(revalidatedCandidate.mint, ignoreCase = true) }
     if (opened != null) {
       val buyFee = estimatedSideFeeSol(config, opened.principalSol)
-      capitalRotationCoordinator.confirmBuy(opened.principalSol, buyFee)
-      repository.addLog(AgentType.SNIPER, LogLevel.PASS,
-        "CAPITAL ROTATION COMPLETE • ${latestHolding.symbol} → ${opened.symbol} • ${if (isPaper) "PAPER" else "LIVE"}",
-        opened.contractAddress)
+      val (buyDecision, _) = capitalRotationCoordinator.confirmBuy(opened.principalSol, buyFee)
+      if (buyDecision.state == RotationState.COMPLETE) {
+        repository.addLog(AgentType.SNIPER, LogLevel.PASS,
+          "CAPITAL ROTATION COMPLETE • ${latestHolding.symbol} → ${opened.symbol} • ${if (isPaper) "PAPER" else "LIVE"}",
+          opened.contractAddress)
+      } else {
+        repository.addLog(AgentType.RISK, LogLevel.ERROR,
+          "CAPITAL ROTATION BUY RECORDED BUT SETTLEMENT EXCEEDED RESERVED PROCEEDS • verify wallet/position ledger",
+          opened.contractAddress)
+      }
     } else {
       capitalRotationCoordinator.abort("Normal Sniper BUY did not open candidate; confirmed proceeds remain SOL")
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
