@@ -269,8 +269,8 @@ fun SettingsScreen(
 
       item {
         AgentConfigSection(title = "TRADING MODE", accentColor = SniperTint) {
-          TerminalSwitchRow(label = if (fullAutoMode) "FULL AUTO • All agents managed" else "MANUAL • Individual controls", checked = fullAutoMode, onCheckedChange = { fullAutoMode = it })
-          Text(if (fullAutoMode) "All five agents, auto sizing, balance-aware positions, auto-harvest, emergency exit and auto-compound are enabled. Fast Scalp follows its separate switch above. Automation-managed parameters are locked; safety limits and wallet reserve remain editable." else "Manual mode restores individual agent switches and editable sizing/execution parameters. Choose Fast Scalp independently before enabling Full Auto. Risk protections and hard limits remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalSwitchRow(label = if (fullAutoMode) "FULL AUTO • Master automation" else "MANUAL • Individual controls", checked = fullAutoMode, onCheckedChange = { fullAutoMode = it })
+          Text(if (fullAutoMode) "Full Auto runs only the agents selected below. SCOUT, ANALYST, SNIPER and BANK remain independently configurable; RISK protection is always ON. Auto sizing and balance-aware position limits are managed automatically." else "Manual mode keeps agent choices independent and restores editable sizing/execution parameters. Choose Fast Scalp independently. RISK protection remains active in both modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalSwitchRow(label = "FAST SCALP • Optional accelerated entry", checked = fastScalp, onCheckedChange = { fastScalp = it }, enabled = true)
           Text(if (fastScalp) "ON • Clean Info + Security snapshots may qualify without waiting for Kline. Earlier profit harvesting and 12% peak breakeven apply; all emergency RISK exits remain active." else "OFF • Standard Analyst verification and exit behavior. This preference is independent of Full Auto and is preserved when Full Auto is enabled.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
@@ -279,8 +279,8 @@ fun SettingsScreen(
       // 1. Scout — discovery only; no market filters here.
       item {
         AgentConfigSection(title = "1. Scout • Discovery", accentColor = ScoutTint) {
-          TerminalSwitchRow(label = "Auto Mode • Continuous Discovery", checked = fullAutoMode || scoutAuto, onCheckedChange = { scoutAuto = it }, enabled = !fullAutoMode)
-          Text("Scout Auto controls discovery behavior; already emitted signals are never blocked from downstream agents.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalSwitchRow(label = "AUTO DISCOVERY • Find new coins", checked = scoutAuto, onCheckedChange = { scoutAuto = it }, enabled = true)
+          Text(if (scoutAuto) "ON • PumpPortal migration feed and selected discovery sources can submit new candidates." else "OFF • New coin discovery is paused. Existing open positions remain protected by RISK.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Text("Discovery Source", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ScoutDiscoveryMode.entries.forEach { mode ->
@@ -308,8 +308,8 @@ fun SettingsScreen(
       // 2. Analyst
       item {
         AgentConfigSection(title = "2. Analyst • Contract Audit", accentColor = AnalystTint) {
-          TerminalSwitchRow(label = "Auto Mode • Security & Market Audit", checked = fullAutoMode || analystAuto, onCheckedChange = { analystAuto = it }, enabled = !fullAutoMode)
-          Text("Analyst Auto controls its own audit automation; completed PASS results are forwarded to Sniper regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalSwitchRow(label = "AUTO ANALYST • Security & Market Audit", checked = analystAuto, onCheckedChange = { analystAuto = it }, enabled = true)
+          Text(if (analystAuto) "ON • New Scout candidates are audited and eligible PASS results can continue to Sniper." else "OFF • New audits are paused. Existing positions remain under RISK protection; no new BUY can originate from a paused audit.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Maximum Market Cap ($)", value = maxMc, onValueChange = { maxMc = it }, enabled = !fullAutoMode && !analystAuto, modifier = Modifier.fillMaxWidth())
           Text("Liquidity is no longer filtered by a fixed dollar threshold. Sniper calculates the order size first, then checks estimated entry and exit impact against the reported pool liquidity.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -353,8 +353,8 @@ fun SettingsScreen(
       // 3. Sniper
       item {
         AgentConfigSection(title = "3. Sniper • Execution", accentColor = SniperTint) {
-          TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = fullAutoMode || sniperAuto, onCheckedChange = { sniperAuto = it }, enabled = !fullAutoMode)
-          Text("Sniper Auto is an execution preference; Analyst PASS routing remains active in both PAPER and LIVE modes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalSwitchRow(label = "AUTO BUY • Execute Analyst PASS", checked = sniperAuto, onCheckedChange = { sniperAuto = it }, enabled = true)
+          Text(if (sniperAuto) "ON • Eligible Analyst PASS signals may open new positions." else "OFF • New BUY and automatic re-entry are blocked. RISK continues managing every open position.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           val effectiveAutoSizing = fullAutoMode || autoSizing
           TerminalSwitchRow(label = "AUTO SIZING • Risk-based", checked = effectiveAutoSizing, onCheckedChange = { autoSizing = it }, enabled = !fullAutoMode)
           Text(if (effectiveAutoSizing) "Entry = (risk budget - fixed fees) ÷ (stop-loss % + variable round-trip cost %), capped at 25% of spendable balance, remaining portfolio open-risk budget, liquidity depth and max trade size." else "Fixed manual size; still validated against spendable balance, fee viability, single-position cap and portfolio risk budget.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -521,11 +521,14 @@ fun SettingsScreen(
       // 4. Risk
       item {
         AgentConfigSection(title = "4. Risk • Position Guardian", accentColor = RiskTint) {
-          TerminalSwitchRow(label = "Auto Mode • Position Protection", checked = fullAutoMode || riskAuto, onCheckedChange = { riskAuto = it }, enabled = !fullAutoMode)
-          Text("Risk Auto controls its own protection mode; position and exit events continue through the pipeline regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("POSITION PROTECTION • RISK", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
+            Text("LOCKED ON", color = ProfitGreen, style = MaterialTheme.typography.labelMedium)
+          }
+          Text("RISK cannot be disabled. Jupiter monitoring, stop loss, dynamic drawdown, trailing protection and emergency exits continue for all open positions, even when Full Auto or other agents are OFF.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.weight(1f))
-            TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it }, enabled = !fullAutoMode && !riskAuto, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, enabled = !fullAutoMode, modifier = Modifier.weight(1f))
+            TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it }, enabled = !fullAutoMode, modifier = Modifier.weight(1f))
           }
           TerminalNumberField(label = "Maximum Drawdown Hard Ceiling (%)", value = maxDrawdownPct, onValueChange = { maxDrawdownPct = it }, enabled = true, modifier = Modifier.fillMaxWidth())
           Text("QUANT dynamically selects a tighter or wider peak drawdown trigger using momentum, volatility, liquidity deterioration and confirmed harvested %. This setting is the absolute ceiling; it is never exceeded. Set 50% to allow a runner more room.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -536,33 +539,34 @@ fun SettingsScreen(
       // 5. Bank
       item {
         AgentConfigSection(title = "5. Bank • Treasury & Compounding", accentColor = BankTint) {
-          TerminalSwitchRow(label = "Auto Mode • Exit & Treasury", checked = fullAutoMode || bankAuto, onCheckedChange = { bankAuto = it }, enabled = !fullAutoMode)
-          Text("Bank Auto controls treasury automation; every completed exit is still recorded and handed to Bank regardless of this switch.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          val effectiveAutoHarvest = fullAutoMode || autoHarvest
-          TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = effectiveAutoHarvest, onCheckedChange = { autoHarvest = it }, enabled = !fullAutoMode)
+          TerminalSwitchRow(label = "BANK AUTO • Treasury & compounding", checked = bankAuto, onCheckedChange = { bankAuto = it }, enabled = true)
+          Text(if (bankAuto) "ON • Bank may automate harvest and compounding according to the options below." else "OFF • Automatic harvest and compounding are disabled. RISK still executes protective exits and records every completed trade.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          val effectiveAutoHarvest = bankAuto && autoHarvest
+          val effectiveAutoCompound = bankAuto && autoCompound
+          TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = effectiveAutoHarvest, onCheckedChange = { autoHarvest = it }, enabled = bankAuto)
           Text(if (effectiveAutoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !autoHarvest, modifier = Modifier.fillMaxWidth())
+          TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !effectiveAutoHarvest, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
               label = "Sell % / Signal",
               value = sellPct,
               onValueChange = { sellPct = it },
-              enabled = !fullAutoMode && !autoHarvest,
+              enabled = !fullAutoMode && !effectiveAutoHarvest,
               modifier = Modifier.weight(1f)
             )
             TerminalNumberField(
               label = "Reinvest Rate (%)",
               value = reinvestRate,
               onValueChange = { reinvestRate = it },
-              enabled = !fullAutoMode && !(fullAutoMode || autoCompound),
+              enabled = !fullAutoMode && !effectiveAutoCompound,
               modifier = Modifier.weight(1f)
             )
           }
           TerminalSwitchRow(
             label = "Enable Auto-Compound",
-            checked = fullAutoMode || autoCompound,
+            checked = effectiveAutoCompound,
             onCheckedChange = { autoCompound = it },
-            enabled = !fullAutoMode
+            enabled = bankAuto
           )
         }
       }
@@ -574,11 +578,11 @@ fun SettingsScreen(
             onClick = {
               val next = config.copy(
                 fullAutoModeEnabled = fullAutoMode,
-                scoutAutoEnabled = fullAutoMode || scoutAuto,
-                analystAutoEnabled = fullAutoMode || analystAuto,
-                riskAutoEnabled = fullAutoMode || riskAuto,
-                bankAutoEnabled = fullAutoMode || bankAuto,
-                sniperAutoEnabled = fullAutoMode || sniperAuto,
+                scoutAutoEnabled = scoutAuto,
+                analystAutoEnabled = analystAuto,
+                riskAutoEnabled = true,
+                bankAutoEnabled = bankAuto,
+                sniperAutoEnabled = sniperAuto,
                 scoutDiscoveryMode = scoutDiscoveryMode,
                 maxMarketCapUsd = maxMc.toDoubleOrNull()?.coerceAtLeast(100.0) ?: config.maxMarketCapUsd,
                 maxTop10HoldersPct = maxTop10.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxTop10HoldersPct,
@@ -606,10 +610,10 @@ fun SettingsScreen(
                 trailingStopPct = trailingStopPct.toDoubleOrNull()?.coerceIn(1.0, 95.0) ?: config.trailingStopPct,
                 maxDrawdownPct = maxDrawdownPct.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxDrawdownPct,
                 emergencyExitEnabled = fullAutoMode || emergencyExit,
-                autoHarvestEnabled = fullAutoMode || autoHarvest,
+                autoHarvestEnabled = autoHarvest,
                 fastScalpEnabled = fastScalp,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
-                autoCompoundEnabled = fullAutoMode || autoCompound,
+                autoCompoundEnabled = autoCompound,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct
               )
               onSaveSettings(next)
