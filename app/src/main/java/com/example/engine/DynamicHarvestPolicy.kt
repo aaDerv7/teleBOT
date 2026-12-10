@@ -62,11 +62,10 @@ object DynamicHarvestPolicy {
       HarvestProfile.FAST_SCALP -> if (pnlPct >= 12.0) 15.0 else 5.0
       HarvestProfile.MOMENTUM -> 0.0
       HarvestProfile.TREND_RIDE -> if (momentumPct >= 5.0 && liquidityDropPct < 10.0) -12.0 else -4.0
-      // Continuous adaptation avoids profile-flapping: no discrete mode switching per tick.
-      HarvestProfile.ADAPTIVE ->
-        (-momentumPct * 0.25).coerceIn(-8.0, 12.0) +
-          (volatilityPct * 0.08).coerceIn(0.0, 6.0) +
-          (liquidityDropPct * 0.12).coerceIn(0.0, 8.0)
+      // Adaptive uses the continuous momentum/volatility/liquidity terms below.
+      // Do not add a second adjustment here: that double-counts the same signals
+      // and changes the legacy cumulative-harvest baseline.
+      HarvestProfile.ADAPTIVE -> 0.0
     }
     val marketTarget = (45.0 + profileAdjustment + momentumRisk + volatilityRisk + liquidityRisk + profitProgress +
       learnedHarvestBiasPct.coerceIn(0.0, 15.0))
