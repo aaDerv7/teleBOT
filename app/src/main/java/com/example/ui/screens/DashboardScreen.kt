@@ -359,6 +359,7 @@ fun DashboardScreen(
             modifier = Modifier.testTag("agent_card_scout")
           )
           val analystSummary = when {
+            !cfg.analystAutoEnabled -> "PAUSED • new audits disabled"
             orch.activeSnapshotCount > 0 ->
               "AUDITING ${orch.activeSnapshotSymbol ?: ""} • ${orch.activeSnapshotProgressText ?: "Checking..."} (${orch.activeSnapshotCount}/4)"
             !orch.latestGmgnSummary.isNullOrBlank() ->
@@ -382,7 +383,7 @@ fun DashboardScreen(
           )
           AgentRowCard(
             title = stringResource(R.string.agent_sniper_title),
-            summary = if (cfg.autoSizingEnabled) "AUTO • adaptive entry sizing" else "MANUAL • ${formatTrimmed(cfg.tradeSizeSol)} SOL / trade • max ${cfg.maxConcurrentPositions} pos",
+            summary = if (!cfg.sniperAutoEnabled) "PAUSED • new BUY / re-entry disabled" else if (cfg.autoSizingEnabled) "AUTO • adaptive entry sizing" else "MANUAL • ${formatTrimmed(cfg.tradeSizeSol)} SOL / trade • max ${cfg.maxConcurrentPositions} pos",
             status = orch.sniperStatus,
             icon = Icons.Rounded.Bolt,
             iconTint = SniperTint,
@@ -424,7 +425,7 @@ fun DashboardScreen(
           )
           AgentRowCard(
             title = stringResource(R.string.agent_bank_title),
-            summary = if (cfg.bankAutoEnabled) "AUTO • treasury automation" else latestClosed?.let { "MANUAL • last realized ${String.format(Locale.US, "%+.3f SOL", it.pnlSol)} • ${String.format(Locale.US, "%+.1f%%", it.pnlPct)}" } ?: "MANUAL • sell ${cfg.sellPercentagePerSignal.toInt()}% • compound ${if (cfg.autoCompoundEnabled) "on" else "off"}",
+            summary = if (!cfg.bankAutoEnabled) "PAUSED • treasury automation off; RISK exits remain active" else "AUTO • treasury automation",
             status = orch.bankStatus,
             icon = Icons.Rounded.AccountBalance,
             iconTint = BankTint,

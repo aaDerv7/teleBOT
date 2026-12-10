@@ -301,7 +301,18 @@ class AgentOrchestrator(
       refreshBacktestTournamentSummary(initial, force = true)
       var lastModeIsLive: Boolean? = initial.isLiveMode
       preferences.agentConfigFlow.collect { updated ->
+        val previousConfig = _currentConfig.value
         _currentConfig.value = updated
+        if (_status.value.isRunning) {
+          val currentStatus = _status.value
+          _status.value = currentStatus.copy(
+            scoutStatus = if (!updated.scoutAutoEnabled) AgentStatus.IDLE else if (!previousConfig.scoutAutoEnabled) AgentStatus.WATCHING else currentStatus.scoutStatus,
+            analystStatus = if (!updated.analystAutoEnabled) AgentStatus.IDLE else if (!previousConfig.analystAutoEnabled) AgentStatus.READY else currentStatus.analystStatus,
+            sniperStatus = if (!updated.sniperAutoEnabled) AgentStatus.IDLE else if (!previousConfig.sniperAutoEnabled) AgentStatus.ARMED else currentStatus.sniperStatus,
+            riskStatus = AgentStatus.WATCHING,
+            bankStatus = if (!updated.bankAutoEnabled) AgentStatus.IDLE else if (!previousConfig.bankAutoEnabled) AgentStatus.READY else currentStatus.bankStatus
+          )
+        }
         if (lastModeIsLive != updated.isLiveMode) {
           lastModeIsLive = updated.isLiveMode
           refreshCalibrationSummaryFromDb(if (updated.isLiveMode) "LIVE" else "PAPER")
@@ -324,11 +335,11 @@ class AgentOrchestrator(
       isStopping = false,
       closingPositionsCount = 0,
       stopStatusMessage = null,
-      scoutStatus = AgentStatus.WATCHING,
-      analystStatus = AgentStatus.READY,
-      sniperStatus = AgentStatus.ARMED,
+      scoutStatus = if (cfg.scoutAutoEnabled) AgentStatus.WATCHING else AgentStatus.IDLE,
+      analystStatus = if (cfg.analystAutoEnabled) AgentStatus.READY else AgentStatus.IDLE,
+      sniperStatus = if (cfg.sniperAutoEnabled) AgentStatus.ARMED else AgentStatus.IDLE,
       riskStatus = AgentStatus.WATCHING,
-      bankStatus = AgentStatus.READY,
+      bankStatus = if (cfg.bankAutoEnabled) AgentStatus.READY else AgentStatus.IDLE,
       pendingAudits = 0
     )
 
@@ -773,7 +784,7 @@ class AgentOrchestrator(
     migration: PumpPortalNewPair,
     config: AgentConfig
   ) {
-    if (stoppingInProgress || !config.engineEnabled) return
+    if (stoppingInProgress || !config.engineEnabled || !config.canDiscoverCandidates()) return
     if (config.scoutDiscoveryMode == ScoutDiscoveryMode.GMGN_TRENDING) return
     val mintLower = migration.mint.lowercase(Locale.US)
     if (isMintBlockedFromEntry(migration.mint, isPaper = !config.isLiveMode)) return
@@ -812,7 +823,12 @@ class AgentOrchestrator(
   }
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig): Boolean {
-    if (stoppingInProgress || !config.engineEnabled) return false
+    if (stoppingInProgress || !config.engineEnabled || !config.canDiscoverCandidates()) return false
+    if (!config.analystAutoEnabled) {
+      repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+        "ANALYST PAUSED • ${signal.symbol} discovered but not queued for audit", signal.contractAddress)
+      return false
+    }
     if (activeSnapshotLabels.keys.any { it.equals(signal.contractAddress, ignoreCase = true) }) return false
     // Migration events identify tokens that have graduated to a DEX pool.
     // Analyst validates the actual pool and liquidity before any entry.
@@ -883,6 +899,10 @@ class AgentOrchestrator(
   private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
     if (stoppingInProgress || !config.engineEnabled) {
       recordGmgnSkipped(candidate, "Bot stopping or disabled before Analyst started")
+      return
+    }
+    if (!config.analystAutoEnabled || !_currentConfig.value.analystAutoEnabled) {
+      recordGmgnSkipped(candidate, "Analyst Auto is OFF; candidate audit skipped")
       return
     }
     if (isMintBlockedFromEntry(candidate.contractAddress, isPaper = !config.isLiveMode)) {
@@ -1354,6 +1374,13 @@ class AgentOrchestrator(
     marketRefresh: Deferred<JupiterRiskMarketData?>? = null,
   ) {
     if (stoppingInProgress || !inputConfig.engineEnabled) return
+    if (!inputConfig.canOpenPosition(initialReport.isReentryQuant) ||
+      !_currentConfig.value.canOpenPosition(initialReport.isReentryQuant)) {
+      val reason = if (!inputConfig.sniperAutoEnabled || !_currentConfig.value.sniperAutoEnabled) "Sniper Auto is OFF" else "Scout or Analyst Auto is OFF"
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "BUY BLOCKED • ${initialReport.symbol} • $reason; open positions remain under RISK", initialReport.mint)
+      return
+    }
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     val isPaper = !inputConfig.isLiveMode
     if (isMintBlockedFromEntry(initialReport.mint, isPaper)) {
@@ -3117,7 +3144,7 @@ class AgentOrchestrator(
       trailingStopPct = config.trailingStopPct,
       takeProfitPct = config.takeProfitPct,
       // Auto Harvest owns TP for new positions; when disabled, manual TP/SELL % is restored.
-      takeProfitAlreadyTaken = (config.autoHarvestEnabled && updated.initialTokenAmount != null) || updated.closeReason == "TP",
+      takeProfitAlreadyTaken = (config.canAutoHarvest() && updated.initialTokenAmount != null) || updated.closeReason == "TP",
       configuredTakeProfitSellPct = config.sellPercentagePerSignal,
       momentumPct = exitFeatures.momentumPct,
       volatilityPct = exitFeatures.volatilityPct,
@@ -3204,7 +3231,7 @@ class AgentOrchestrator(
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
     val peakLearning = peakCaptureProfile(updated.isPaper)
     val minHarvestSamples = if (config.fastScalpEnabled) 2 else 4
-    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= minHarvestSamples && remainingGrossPnlPct != null) {
+    val harvest = if (config.canAutoHarvest() && exitFeatures.sampleCount >= minHarvestSamples && remainingGrossPnlPct != null) {
       DynamicHarvestPolicy.evaluate(
         pnlPct = remainingGrossPnlPct,
         momentumPct = exitFeatures.momentumPct,
@@ -3404,7 +3431,7 @@ class AgentOrchestrator(
       closed.contractAddress
     )
 
-    if (config.autoCompoundEnabled && finalPnlSol > 0.0) {
+    if (config.canAutoCompound() && finalPnlSol > 0.0) {
       val reinvestRatio = (config.profitReinvestRatePct / 100.0).coerceIn(0.0, 1.0)
       val nextTradeSizeSol = config.tradeSizeSol + (finalPnlSol * reinvestRatio)
       preferences.updateTradeSizeSol(nextTradeSizeSol)

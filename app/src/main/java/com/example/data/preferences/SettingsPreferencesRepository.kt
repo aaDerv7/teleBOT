@@ -95,11 +95,12 @@ class SettingsPreferencesRepository(private val context: Context) {
       ScoutDiscoveryMode.valueOf(prefs[Keys.SCOUT_DISCOVERY_MODE] ?: ScoutDiscoveryMode.HYBRID.name)
     }.getOrDefault(ScoutDiscoveryMode.HYBRID)
     AgentConfig(
-      scoutAutoEnabled = fullAuto || (prefs[Keys.SCOUT_AUTO_ENABLED] ?: true),
-      analystAutoEnabled = fullAuto || (prefs[Keys.ANALYST_AUTO_ENABLED] ?: true),
-      riskAutoEnabled = fullAuto || (prefs[Keys.RISK_AUTO_ENABLED] ?: true),
-      bankAutoEnabled = fullAuto || (prefs[Keys.BANK_AUTO_ENABLED] ?: true),
-      sniperAutoEnabled = fullAuto || (prefs[Keys.SNIPER_AUTO_ENABLED] ?: true),
+      scoutAutoEnabled = prefs[Keys.SCOUT_AUTO_ENABLED] ?: true,
+      analystAutoEnabled = prefs[Keys.ANALYST_AUTO_ENABLED] ?: true,
+      // RISK is a mandatory guardian for every open position; it is never user-disableable.
+      riskAutoEnabled = true,
+      bankAutoEnabled = prefs[Keys.BANK_AUTO_ENABLED] ?: true,
+      sniperAutoEnabled = prefs[Keys.SNIPER_AUTO_ENABLED] ?: true,
       isLiveMode = prefs[Keys.IS_LIVE_MODE] ?: false,
       engineEnabled = prefs[Keys.ENGINE_ENABLED] ?: false,
       fullAutoModeEnabled = fullAuto,
@@ -132,10 +133,10 @@ class SettingsPreferencesRepository(private val context: Context) {
       trailingStopPct = prefs[Keys.TRAILING_STOP_PCT] ?: 15.0,
       maxDrawdownPct = prefs[Keys.MAX_DRAWDOWN_PCT] ?: 50.0,
       emergencyExitEnabled = fullAuto || (prefs[Keys.EMERGENCY_EXIT_ENABLED] ?: true),
-      autoHarvestEnabled = fullAuto || (prefs[Keys.AUTO_HARVEST_ENABLED] ?: true),
+      autoHarvestEnabled = prefs[Keys.AUTO_HARVEST_ENABLED] ?: true,
       fastScalpEnabled = prefs[Keys.FAST_SCALP_ENABLED] ?: false,
       sellPercentagePerSignal = prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] ?: 100.0,
-      autoCompoundEnabled = fullAuto || (prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true),
+      autoCompoundEnabled = prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true,
       profitReinvestRatePct = prefs[Keys.PROFIT_REINVEST_RATE_PCT] ?: 50.0,
     )
   }

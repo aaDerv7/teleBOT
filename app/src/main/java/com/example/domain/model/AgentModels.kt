@@ -115,6 +115,21 @@ data class AgentConfig(
   val autoCompoundEnabled: Boolean = true,
   val profitReinvestRatePct: Double = 50.0,
 ) {
+  /** Whether Scout may submit new discovery candidates. */
+  fun canDiscoverCandidates(): Boolean = scoutAutoEnabled
+
+  /** Whether new discovery candidates may enter the Analyst audit lane. */
+  fun canAuditCandidates(): Boolean = scoutAutoEnabled && analystAutoEnabled
+
+  /** Re-entry is a Sniper decision and does not require a fresh Scout/Analyst pass. */
+  fun canOpenPosition(isReentry: Boolean = false): Boolean =
+    sniperAutoEnabled && (isReentry || (scoutAutoEnabled && analystAutoEnabled))
+
+  /** Bank automation never overrides the mandatory RISK exit protections. */
+  fun canAutoHarvest(): Boolean = bankAutoEnabled && autoHarvestEnabled
+
+  fun canAutoCompound(): Boolean = bankAutoEnabled && autoCompoundEnabled
+
   fun effectiveAllowedPools(): Set<TargetPool> {
     val active = allowedPools.ifEmpty { setOf(targetPool) }
     return if (TargetPool.ALL in active) {
