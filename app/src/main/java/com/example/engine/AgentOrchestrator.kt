@@ -2660,6 +2660,7 @@ class AgentOrchestrator(
           }
           pendingLiveSellMeta.remove(position.id)
           repository.releasePositionSellClaim(position.id)
+          exitConfirmationTracker.clear(position.id)
           repository.addLog(AgentType.RISK, LogLevel.ERROR,
             "SELL FAILED ON-CHAIN • unlocked position for retry • ${signature.take(10)}…",
             position.contractAddress)
