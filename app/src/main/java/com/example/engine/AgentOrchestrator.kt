@@ -2683,7 +2683,10 @@ class AgentOrchestrator(
         }
       }
     } finally {
-      if (claimed && !transactionSubmitted) repository.releasePositionSellClaim(position.id)
+      if (claimed && !transactionSubmitted) {
+        repository.releasePositionSellClaim(position.id)
+        exitConfirmationTracker.clear(position.id)
+      }
       pendingLiveSells.remove(position.id)
     }
   }
@@ -3714,9 +3717,10 @@ class AgentOrchestrator(
       if (claimedHere) repository.releasePositionSellClaim(position.id)
       return
     }
+    // Any successfully settled SELL resolves the RISK exit reservation, including partial harvests.
+    exitConfirmationTracker.clear(closed.id)
 
     if (closed.status == "CLOSED") {
-      exitConfirmationTracker.clear(closed.id)
       if (closed.isPaper) cachedPaperPeakLearning = null else cachedLivePeakLearning = null
       val stillOpenSameMint = repository.findActiveByContract(closed.contractAddress, closed.isPaper) != null
       riskMintPool.removeOnExit(closed.contractAddress, stillOpenOnSameMint = stillOpenSameMint)
