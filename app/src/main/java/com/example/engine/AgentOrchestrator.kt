@@ -773,7 +773,7 @@ class AgentOrchestrator(
     migration: PumpPortalNewPair,
     config: AgentConfig
   ) {
-    if (stoppingInProgress || !config.engineEnabled) return
+    if (stoppingInProgress || !config.engineEnabled || !config.scoutAutoEnabled) return
     if (config.scoutDiscoveryMode == ScoutDiscoveryMode.GMGN_TRENDING) return
     val mintLower = migration.mint.lowercase(Locale.US)
     if (isMintBlockedFromEntry(migration.mint, isPaper = !config.isLiveMode)) return
@@ -812,7 +812,12 @@ class AgentOrchestrator(
   }
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig): Boolean {
-    if (stoppingInProgress || !config.engineEnabled) return false
+    if (stoppingInProgress || !config.engineEnabled || !config.scoutAutoEnabled) return false
+    if (!config.analystAutoEnabled) {
+      repository.addLog(AgentType.ANALYST, LogLevel.INFO,
+        "ANALYST PAUSED • ${signal.symbol} discovered but not queued for audit", signal.contractAddress)
+      return false
+    }
     if (activeSnapshotLabels.keys.any { it.equals(signal.contractAddress, ignoreCase = true) }) return false
     // Migration events identify tokens that have graduated to a DEX pool.
     // Analyst validates the actual pool and liquidity before any entry.
@@ -883,6 +888,10 @@ class AgentOrchestrator(
   private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
     if (stoppingInProgress || !config.engineEnabled) {
       recordGmgnSkipped(candidate, "Bot stopping or disabled before Analyst started")
+      return
+    }
+    if (!config.analystAutoEnabled || !_currentConfig.value.analystAutoEnabled) {
+      recordGmgnSkipped(candidate, "Analyst Auto is OFF; candidate audit skipped")
       return
     }
     if (isMintBlockedFromEntry(candidate.contractAddress, isPaper = !config.isLiveMode)) {
@@ -1354,6 +1363,11 @@ class AgentOrchestrator(
     marketRefresh: Deferred<JupiterRiskMarketData?>? = null,
   ) {
     if (stoppingInProgress || !inputConfig.engineEnabled) return
+    if (!inputConfig.sniperAutoEnabled || !_currentConfig.value.sniperAutoEnabled) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "BUY BLOCKED • ${initialReport.symbol} • Sniper Auto is OFF; open positions remain under RISK", initialReport.mint)
+      return
+    }
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
     val isPaper = !inputConfig.isLiveMode
     if (isMintBlockedFromEntry(initialReport.mint, isPaper)) {
@@ -3204,7 +3218,7 @@ class AgentOrchestrator(
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
     val peakLearning = peakCaptureProfile(updated.isPaper)
     val minHarvestSamples = if (config.fastScalpEnabled) 2 else 4
-    val harvest = if (config.autoHarvestEnabled && exitFeatures.sampleCount >= minHarvestSamples && remainingGrossPnlPct != null) {
+    val harvest = if (config.bankAutoEnabled && config.autoHarvestEnabled && exitFeatures.sampleCount >= minHarvestSamples && remainingGrossPnlPct != null) {
       DynamicHarvestPolicy.evaluate(
         pnlPct = remainingGrossPnlPct,
         momentumPct = exitFeatures.momentumPct,
@@ -3404,7 +3418,7 @@ class AgentOrchestrator(
       closed.contractAddress
     )
 
-    if (config.autoCompoundEnabled && finalPnlSol > 0.0) {
+    if (config.bankAutoEnabled && config.autoCompoundEnabled && finalPnlSol > 0.0) {
       val reinvestRatio = (config.profitReinvestRatePct / 100.0).coerceIn(0.0, 1.0)
       val nextTradeSizeSol = config.tradeSizeSol + (finalPnlSol * reinvestRatio)
       preferences.updateTradeSizeSol(nextTradeSizeSol)
