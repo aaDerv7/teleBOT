@@ -110,7 +110,7 @@ data class AgentConfig(
 
   // 5. Bank
   val autoHarvestEnabled: Boolean = true,
-  val fastScalpEnabled: Boolean = true,
+  val fastScalpEnabled: Boolean = false,
   val sellPercentagePerSignal: Double = 100.0,
   val autoCompoundEnabled: Boolean = true,
   val profitReinvestRatePct: Double = 50.0,
