@@ -7,6 +7,7 @@ import com.example.engine.ExitConfirmationDecision
 import com.example.engine.ExitConfirmationTracker
 import com.example.engine.LiquidityAwareExitEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,6 +39,28 @@ class DynamicExitPolicyTest {
     liquidityDropPct = liquidityDrop,
     cumulativeSoldPct = harvested
   )
+
+  @Test fun confirmedImmediateExitRemainsPendingUntilSettlementClearsIt() {
+    val tracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
+    val confirmed = tracker.recordEvaluation(
+      42L, DynamicExitPlan(DynamicExitTrigger.LIQUIDITY_COLLAPSE, 100)
+    )
+    assertTrue(confirmed is ExitConfirmationDecision.Confirmed)
+    assertTrue(tracker.hasPendingDestructiveExit(42L))
+    tracker.clear(42L)
+    assertFalse(tracker.hasPendingDestructiveExit(42L))
+  }
+
+  @Test fun awaitingDestructiveExitBlocksRotationUntilRiskSignalResolves() {
+    val tracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
+    val awaiting = tracker.recordEvaluation(
+      43L, DynamicExitPlan(DynamicExitTrigger.MAX_DRAWDOWN, 100)
+    )
+    assertTrue(awaiting is ExitConfirmationDecision.AwaitingConfirmation)
+    assertTrue(tracker.hasPendingDestructiveExit(43L))
+    tracker.recordEvaluation(43L, null)
+    assertFalse(tracker.hasPendingDestructiveExit(43L))
+  }
 
   @Test fun emergencyExitAlwaysSellsAllRemainingTokens() {
     assertEquals(100, evaluate(collapsed = true)?.sellPercent)

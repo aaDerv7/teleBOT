@@ -264,6 +264,8 @@ class AgentOrchestrator(
   private val trendingFeedClient = SolanaTrendingFeedClient()
   private val riskMintPool = RiskMintPool(maxPoolSize = JupiterRiskClient.MAX_MINTS_PER_BATCH)
   private val exitConfirmationTracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
+  private val capitalRotationCoordinator = AutomaticCapitalRotationCoordinator()
+  private val capitalRotationMutex = Mutex()
   private val lastRiskDataWarningAt = ConcurrentHashMap<String, Long>()
   private val panicSoldMintKeys = ConcurrentHashMap.newKeySet<String>()
   private val reentryRiskWatchlist = ConcurrentHashMap<String, ReentryRiskWatch>()
@@ -275,6 +277,7 @@ class AgentOrchestrator(
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
   private val reconcilingPendingSellIds = ConcurrentHashMap.newKeySet<Long>()
   private val pendingLiveSellMeta = ConcurrentHashMap<Long, PendingLiveSellMeta>()
+  private val capitalRotationLiveSettlements = ConcurrentHashMap<Long, Pair<Double, Double>>()
   private val lastPendingSellReconcileAt = ConcurrentHashMap<Long, Long>()
   // Reserves funds across parallel Analyst PASS events so each entry sizes against a distinct balance slice.
   private val liveEntryReservationMutex = Mutex()
@@ -1372,6 +1375,9 @@ class AgentOrchestrator(
     pool: String,
     inputConfig: AgentConfig,
     marketRefresh: Deferred<JupiterRiskMarketData?>? = null,
+    rotationSpendCapSol: Double? = null,
+    allowAutomaticRotation: Boolean = true,
+    rotationCapacityReleased: Boolean = false
   ) {
     if (stoppingInProgress || !inputConfig.engineEnabled) return
     if (!inputConfig.canOpenPosition(initialReport.isReentryQuant) ||
@@ -1401,9 +1407,12 @@ class AgentOrchestrator(
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
     val balanceForCapacity = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val effectiveMaxPositions = calculateMaxConcurrentPositions(balanceForCapacity, config)
-    if (effectiveMaxPositions <= 0 || active.size >= effectiveMaxPositions) {
-      if (effectiveMaxPositions > 0 && active.isNotEmpty() && !report.isReentryQuant) {
-        logCapitalOpportunityAtCapacity(report, active)
+    if (!rotationCapacityReleased &&
+      (effectiveMaxPositions <= 0 || active.size >= effectiveMaxPositions)) {
+      if (active.isNotEmpty() && !report.isReentryQuant) {
+        if (allowAutomaticRotation && config.automaticCapitalRotationEnabled &&
+          executeAutomaticCapitalRotation(report, active, config, marketRefresh)) return
+        if (effectiveMaxPositions > 0) logCapitalOpportunityAtCapacity(report, active)
       }
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "Skipped ${report.symbol}: active positions ${active.size}/${effectiveMaxPositions} (balance-aware capacity; ceiling ${config.maxConcurrentPositions})", report.mint)
@@ -1514,9 +1523,12 @@ class AgentOrchestrator(
           "PAPER BUY CANCELLED • engine stopping or mint terminal lock active", report.mint)
         return
       }
-      var entrySizeSol = minOf(calculatedSize, remainingMintExposure)
+      var entrySizeSol = minOf(
+        calculatedSize, remainingMintExposure,
+        rotationSpendCapSol ?: Double.POSITIVE_INFINITY
+      )
       if (entrySizeSol < 0.001) return
-      val executionQuote = AdaptiveExecutionPolicy.quote(
+      var executionQuote = AdaptiveExecutionPolicy.quote(
         configuredSlippagePct = config.slippagePct,
         configuredPriorityFeeSol = config.priorityFeeSol,
         orderSizeSol = entrySizeSol,
@@ -1526,6 +1538,21 @@ class AgentOrchestrator(
         networkCongestion = networkCongestionEstimate(),
         walletBalanceSol = walletBalanceSol
       )
+      if (rotationSpendCapSol != null) {
+        val rotationMaxAffordable = ((rotationSpendCapSol - executionQuote.feeBudgetSol) / 1.01).coerceAtLeast(0.0)
+        entrySizeSol = minOf(entrySizeSol, rotationMaxAffordable)
+        if (entrySizeSol < 0.001) return
+        executionQuote = AdaptiveExecutionPolicy.quote(
+          configuredSlippagePct = config.slippagePct,
+          configuredPriorityFeeSol = config.priorityFeeSol,
+          orderSizeSol = entrySizeSol,
+          liquidityUsd = report.liquidityUsd,
+          volatilityPct = report.volatilityPct ?: 0.0,
+          urgency = 0.35,
+          networkCongestion = networkCongestionEstimate(),
+          walletBalanceSol = walletBalanceSol
+        )
+      }
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "DYNAMIC EXECUTION • risk ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL • est. RT cost ${String.format(Locale.US, "%.2f", executionQuote.estimatedRoundTripCostPct)}%",
         report.mint)
@@ -1542,7 +1569,8 @@ class AgentOrchestrator(
       val executionConfig = effectiveConfig.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionQuote, executionConfig)) return
       val buyFeeEstimateSol = estimatedSideFeeSol(executionConfig, entrySizeSol)
-      if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve) {
+      if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve ||
+        (rotationSpendCapSol != null && entrySizeSol + buyFeeEstimateSol > rotationSpendCapSol)) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet cannot cover entry + estimated BUY fee", report.mint)
         return
@@ -1661,7 +1689,10 @@ class AgentOrchestrator(
           ) ?: return@withLock null
         }
       }
-      var entrySizeSol = minOf(calculatedSize, remainingMintExposure)
+      var entrySizeSol = minOf(
+        calculatedSize, remainingMintExposure,
+        rotationSpendCapSol ?: Double.POSITIVE_INFINITY
+      )
       if (entrySizeSol < 0.001) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • remaining coin exposure is below 0.001 SOL", report.mint)
@@ -1689,10 +1720,20 @@ class AgentOrchestrator(
           return@withLock null
         }
       }
+      if (rotationSpendCapSol != null) {
+        val rotationMaxAffordable = ((rotationSpendCapSol - executionQuote.priorityFeeSol - 0.002) / 1.01).coerceAtLeast(0.0)
+        entrySizeSol = minOf(entrySizeSol, rotationMaxAffordable)
+        if (entrySizeSol < 0.001) {
+          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+            "ROTATION BUY BLOCKED • confirmed SELL proceeds cannot cover BUY principal + execution fees", report.mint)
+          return@withLock null
+        }
+      }
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionQuote, executionConfig)) return@withLock null
       val feeBufferSol = executionQuote.priorityFeeSol + 0.002 + entrySizeSol * 0.01
-      if (entrySizeSol + feeBufferSol > spendableBeforeFees) {
+      val availableEntryBudget = minOf(spendableBeforeFees, rotationSpendCapSol ?: spendableBeforeFees)
+      if (entrySizeSol + feeBufferSol > availableEntryBudget) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet cannot cover entry + execution fee buffer after reserve", report.mint)
         return@withLock null
@@ -2006,6 +2047,273 @@ class AgentOrchestrator(
    * all slots are occupied. This is deliberately observational in v1: RISK does
    * not sell an existing position solely because another coin scores higher.
    */
+  private suspend fun executeAutomaticCapitalRotation(
+    candidate: AnalystAuditRecord,
+    activePositions: List<PositionEntity>,
+    config: AgentConfig,
+    marketRefresh: Deferred<JupiterRiskMarketData?>?
+  ): Boolean = capitalRotationMutex.withLock {
+    val isPaper = !config.isLiveMode
+    if (!config.automaticCapitalRotationEnabled || candidate.decision != AnalystDecision.PASS ||
+      candidate.isReentryQuant || candidate.mint.isBlank() ||
+      activePositions.any { it.contractAddress.equals(candidate.mint, ignoreCase = true) }) return@withLock false
+
+    val (freshCandidate, candidateValid) = verifyFirstEntryWithJupiter(candidate, config)
+    if (!candidateValid) return@withLock false
+    val candidateScore = CapitalOpportunityPolicy.scoreCandidate(
+      expectedNetReturnPct = freshCandidate.expectedNetReturnPct,
+      probabilityProfit = freshCandidate.probabilityProfit,
+      quantConfidence = freshCandidate.quantConfidence,
+      momentumPct = freshCandidate.momentumPct,
+      liquidityChangePct = freshCandidate.liquidityChangePct,
+      riskScore = freshCandidate.riskScore,
+      riskLevel = freshCandidate.riskLevel
+    ) ?: return@withLock false
+    val expectedReturn = freshCandidate.expectedNetReturnPct?.takeIf { it.isFinite() && it > 0.0 }
+      ?: return@withLock false
+    val probability = freshCandidate.probabilityProfit?.takeIf { it.isFinite() && it in 0.0..1.0 }
+      ?: return@withLock false
+    val expectedIncrementalValueSol = config.tradeSizeSol * expectedReturn / 100.0 * probability
+    if (!expectedIncrementalValueSol.isFinite() || expectedIncrementalValueSol <= 0.0) return@withLock false
+
+    suspend fun holdingSnapshot(position: PositionEntity): RotationHolding? {
+      val history = repository.getMarketTicks(position.contractAddress, 45)
+      val latest = history.lastOrNull() ?: return null
+      val now = System.currentTimeMillis()
+      if (now - latest.timestampMillis !in 0L..5_000L || !latest.source.startsWith("JUPITER_V3")) return null
+      val features = MarketIntelligenceEngine.analyze(history.map {
+        MarketTick(
+          timestampMillis = it.timestampMillis,
+          price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
+          liquidityUsd = it.liquidityUsd,
+          buyVolumeUsd = it.buyVolumeUsd,
+          sellVolumeUsd = it.sellVolumeUsd,
+          buyCount = it.buyCount,
+          sellCount = it.sellCount,
+          source = it.source
+        )
+      })
+      if (features.sampleCount < 2) return null
+      val score = CapitalOpportunityPolicy.scoreHeldPosition(
+        pnlPct = position.pnlPct,
+        momentumPct = features.momentumPct,
+        volatilityPct = features.volatilityPct,
+        liquidityChangePct = features.liquidityChangePct,
+        maxFavorableExcursionPct = position.maxFavorableExcursionPct,
+        holdDurationMillis = (now - position.openedAtMillis).coerceAtLeast(0L),
+        cumulativeSoldPct = position.cumulativeSoldPct
+      ) ?: return null
+      val pending = pendingLiveSells.contains(position.id) ||
+        reconcilingPendingSellIds.contains(position.id) ||
+        pendingLiveSellMeta.containsKey(position.id)
+      return RotationHolding(
+        positionId = position.id,
+        mint = position.contractAddress,
+        symbol = position.symbol,
+        score = score,
+        snapshotAtMillis = latest.timestampMillis,
+        hasPendingTransaction = pending,
+        hardRiskExitActive = exitConfirmationTracker.hasPendingDestructiveExit(position.id)
+      )
+    }
+
+    val eligiblePositions = activePositions.filter {
+      it.isPaper == isPaper &&
+        !it.contractAddress.equals(freshCandidate.mint, ignoreCase = true)
+    }
+    val ranked = eligiblePositions.mapNotNull { position ->
+      holdingSnapshot(position)?.let { snapshot -> position to snapshot }
+    }.minByOrNull { it.second.score } ?: return@withLock false
+
+    val now = System.currentTimeMillis()
+    val rotationCandidate = RotationCandidate(
+      mint = freshCandidate.mint,
+      symbol = freshCandidate.symbol,
+      score = candidateScore,
+      expectedNetReturnPct = expectedReturn,
+      expectedIncrementalValueSol = expectedIncrementalValueSol,
+      probabilityProfit = probability,
+      analystPass = true,
+      securityPass = true,
+      liquidityPass = (freshCandidate.liquidityUsd ?: 0.0) > 0.0,
+      snapshotAtMillis = freshCandidate.checkedAtMillis,
+      queuedAtMillis = now
+    )
+    if (!capitalRotationCoordinator.enqueue(rotationCandidate, now)) return@withLock false
+
+    val holding = ranked.first
+    val sellCost = estimatedSideFeeSol(config, holding.currentValueSol)
+    val buyCost = estimatedSideFeeSol(config, config.tradeSizeSol.coerceAtLeast(0.001))
+    val uncertaintyBuffer = maxOf(0.0001, holding.currentValueSol * 0.002)
+    var decision = capitalRotationCoordinator.compare(
+      ranked.second, now, sellCost, buyCost, uncertaintyBuffer,
+      riskAllowsSell = !ranked.second.hasPendingTransaction && !ranked.second.hardRiskExitActive
+    )
+    if (decision.state != RotationState.COMPARING) return@withLock false
+
+    delay(1_050L)
+    val latestHolding = repository.getActivePositionsOnce(isPaper)
+      .firstOrNull { it.id == holding.id } ?: return@withLock false
+    val secondSnapshot = holdingSnapshot(latestHolding) ?: return@withLock false
+    if (secondSnapshot.snapshotAtMillis <= ranked.second.snapshotAtMillis) {
+      capitalRotationCoordinator.abort("Waiting for a distinct fresh Jupiter RISK tick before confirming rotation")
+      return@withLock false
+    }
+    if (secondSnapshot.hasPendingTransaction || secondSnapshot.hardRiskExitActive) {
+      capitalRotationCoordinator.abort("RISK or pending transaction vetoed rotation before SELL")
+      return@withLock false
+    }
+    decision = capitalRotationCoordinator.compare(
+      secondSnapshot, System.currentTimeMillis(), sellCost, buyCost, uncertaintyBuffer,
+      riskAllowsSell = true
+    )
+    if (decision.state != RotationState.ROTATION_RESERVED) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+        "CAPITAL ROTATION WATCH • ${freshCandidate.symbol} • ${decision.reason}", freshCandidate.mint)
+      return@withLock false
+    }
+
+    val currentConfig = _currentConfig.value
+    if (!currentConfig.automaticCapitalRotationEnabled || currentConfig.isLiveMode != config.isLiveMode ||
+      stoppingInProgress || exitConfirmationTracker.hasPendingDestructiveExit(latestHolding.id) ||
+      pendingLiveSells.contains(latestHolding.id) || reconcilingPendingSellIds.contains(latestHolding.id)) {
+      capitalRotationCoordinator.abort("Mode changed, engine stopping, or RISK veto before SELL")
+      return@withLock false
+    }
+    capitalRotationCoordinator.markSellRequested(riskAllowsSell = true)
+    val walletBefore = repository.getWalletOnce(isPaper).solBalance
+    val estimatedSellFee = estimatedSideFeeSol(config, latestHolding.currentValueSol)
+    if (isPaper) {
+      processClosedPosition(
+        position = latestHolding,
+        exitPnlPct = latestHolding.pnlPct,
+        exitPnlSol = latestHolding.pnlSol,
+        sellFraction = 1.0,
+        reason = "CAPITAL_ROTATION",
+        config = config,
+        harvestSoldTokenAmount = latestHolding.remainingTokenAmount,
+        harvestTargetCumulativePct = 100.0,
+        harvestMarketCapUsd = latestHolding.currentMarketCapUsd
+      )
+    } else {
+      executeLiveSell(
+        position = latestHolding,
+        sellPercent = 100,
+        reason = "CAPITAL_ROTATION",
+        config = config,
+        harvestTargetCumulativePct = 100.0
+      )
+    }
+
+    val liveSettlement = if (isPaper) null else capitalRotationLiveSettlements.remove(latestHolding.id)
+    val remainingOldPosition = repository.getActivePositionsOnce(isPaper)
+      .any { it.id == latestHolding.id }
+    if (remainingOldPosition) {
+      capitalRotationCoordinator.abort("SELL not fully settled/closed; BUY prohibited")
+      repository.addLog(AgentType.RISK, LogLevel.WARN,
+        "CAPITAL ROTATION HALTED • ${latestHolding.symbol} SELL not confirmed and settled • no BUY submitted",
+        latestHolding.contractAddress)
+      return@withLock false
+    }
+    val walletAfter = repository.getWalletOnce(isPaper).solBalance
+    val netProceeds = if (isPaper) {
+      (walletAfter - walletBefore).takeIf { it.isFinite() && it > 0.0 }
+    } else {
+      liveSettlement?.first?.takeIf { it.isFinite() && it > 0.0 }
+    }
+    if (netProceeds == null) {
+      capitalRotationCoordinator.abort("Confirmed wallet settlement did not provide positive SELL proceeds")
+      repository.addLog(AgentType.RISK, LogLevel.ERROR,
+        "CAPITAL ROTATION HALTED • confirmed wallet proceeds unavailable • no BUY submitted",
+        latestHolding.contractAddress)
+      return@withLock false
+    }
+    val actualSellFee = if (isPaper) estimatedSellFee else
+      liveSettlement?.second?.takeIf { it.isFinite() && it >= 0.0 } ?: run {
+        capitalRotationCoordinator.abort("LIVE network fee unavailable from confirmed SELL settlement")
+        repository.addLog(AgentType.RISK, LogLevel.ERROR,
+          "CAPITAL ROTATION HALTED • LIVE SELL fee unavailable • no BUY submitted",
+          latestHolding.contractAddress)
+        return@withLock false
+      }
+    val grossProceeds = netProceeds + actualSellFee
+    val sellDecision = capitalRotationCoordinator.confirmSell(
+      proceedsSol = grossProceeds,
+      actualFeeSol = actualSellFee,
+      settlementConfirmed = true
+    )
+    if (sellDecision.state != RotationState.SELL_CONFIRMED) return@withLock false
+
+    val sellSettledAtMillis = System.currentTimeMillis()
+    val (revalidatedCandidate, revalidationPassed) =
+      verifyFirstEntryWithJupiter(freshCandidate, _currentConfig.value)
+    val postSellQuoteIsFresh = revalidatedCandidate.checkedAtMillis >= sellSettledAtMillis &&
+      System.currentTimeMillis() - revalidatedCandidate.checkedAtMillis in 0L..1_500L
+    if (!revalidationPassed || !postSellQuoteIsFresh ||
+      revalidatedCandidate.decision != AnalystDecision.PASS ||
+      (revalidatedCandidate.liquidityUsd ?: 0.0) <= 0.0 ||
+      (revalidatedCandidate.expectedNetReturnPct ?: 0.0) <= 0.0 ||
+      exitConfirmationTracker.hasPendingDestructiveExit(latestHolding.id) ||
+      !_currentConfig.value.automaticCapitalRotationEnabled ||
+      _currentConfig.value.isLiveMode != config.isLiveMode ||
+      !_currentConfig.value.engineEnabled || stoppingInProgress) {
+      capitalRotationCoordinator.abort("Candidate failed post-SELL validation; proceeds remain SOL")
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "CAPITAL ROTATION ABORTED • ${freshCandidate.symbol} failed post-SELL revalidation • SOL retained",
+        freshCandidate.mint)
+      return@withLock false
+    }
+    val revalidated = capitalRotationCoordinator.revalidateCandidate(
+      nowMillis = System.currentTimeMillis(),
+      freshSnapshotAtMillis = revalidatedCandidate.checkedAtMillis,
+      analystPass = revalidatedCandidate.decision == AnalystDecision.PASS,
+      securityPass = true,
+      liquidityPass = (revalidatedCandidate.liquidityUsd ?: 0.0) > 0.0,
+      riskAllowsBuy = true
+    )
+    if (revalidated.state != RotationState.CANDIDATE_REVALIDATED) return@withLock false
+
+    val spendCap = netProceeds
+    if (spendCap < 0.001) {
+      capitalRotationCoordinator.abort("Confirmed SELL proceeds cannot cover minimum BUY and fees; SOL retained")
+      return@withLock false
+    }
+    capitalRotationCoordinator.markBuyRequested(riskAllowsBuy = true)
+    repository.addLog(AgentType.SNIPER, LogLevel.PASS,
+      "CAPITAL ROTATION • SELL settled ${String.format(Locale.US, "%.6f", netProceeds)} SOL • revalidated ${revalidatedCandidate.symbol} • BUY capped to confirmed proceeds",
+      revalidatedCandidate.mint)
+    triggerSniperLocked(
+      initialReport = revalidatedCandidate,
+      pool = revalidatedCandidate.pool,
+      inputConfig = _currentConfig.value,
+      marketRefresh = marketRefresh,
+      rotationSpendCapSol = spendCap,
+      allowAutomaticRotation = false,
+      rotationCapacityReleased = true
+    )
+    val opened = repository.getActivePositionsOnce(isPaper)
+      .firstOrNull { it.contractAddress.equals(revalidatedCandidate.mint, ignoreCase = true) }
+    if (opened != null) {
+      val buyFee = estimatedSideFeeSol(config, opened.principalSol)
+      val (buyDecision, _) = capitalRotationCoordinator.confirmBuy(opened.principalSol, buyFee)
+      if (buyDecision.state == RotationState.COMPLETE) {
+        repository.addLog(AgentType.SNIPER, LogLevel.PASS,
+          "CAPITAL ROTATION COMPLETE • ${latestHolding.symbol} → ${opened.symbol} • ${if (isPaper) "PAPER" else "LIVE"}",
+          opened.contractAddress)
+      } else {
+        repository.addLog(AgentType.RISK, LogLevel.ERROR,
+          "CAPITAL ROTATION BUY RECORDED BUT SETTLEMENT EXCEEDED RESERVED PROCEEDS • verify wallet/position ledger",
+          opened.contractAddress)
+      }
+    } else {
+      capitalRotationCoordinator.abort("Normal Sniper BUY did not open candidate; confirmed proceeds remain SOL")
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "CAPITAL ROTATION STOPPED • BUY not opened • confirmed proceeds remain SOL",
+        revalidatedCandidate.mint)
+    }
+    true
+  }
+
   private suspend fun logCapitalOpportunityAtCapacity(
     candidate: AnalystAuditRecord,
     activePositions: List<PositionEntity>
@@ -2398,6 +2706,7 @@ class AgentOrchestrator(
           }
           pendingLiveSellMeta.remove(position.id)
           repository.releasePositionSellClaim(position.id)
+          exitConfirmationTracker.clear(position.id)
           repository.addLog(AgentType.RISK, LogLevel.ERROR,
             "SELL FAILED ON-CHAIN • unlocked position for retry • ${signature.take(10)}…",
             position.contractAddress)
@@ -2421,7 +2730,10 @@ class AgentOrchestrator(
         }
       }
     } finally {
-      if (claimed && !transactionSubmitted) repository.releasePositionSellClaim(position.id)
+      if (claimed && !transactionSubmitted) {
+        repository.releasePositionSellClaim(position.id)
+        exitConfirmationTracker.clear(position.id)
+      }
       pendingLiveSells.remove(position.id)
     }
   }
@@ -2556,6 +2868,9 @@ class AgentOrchestrator(
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
       "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
       position.contractAddress)
+    if (meta.reason.equals("CAPITAL_ROTATION", ignoreCase = true)) {
+      capitalRotationLiveSettlements[position.id] = netReceivedSol to settlement.networkFeeSol
+    }
     processClosedPosition(
       position, realizedNetPnlPct, realizedNetPnlSol, fraction, meta.reason, config,
       alreadyClaimed = true,
@@ -3452,9 +3767,10 @@ class AgentOrchestrator(
       if (claimedHere) repository.releasePositionSellClaim(position.id)
       return
     }
+    // Any successfully settled SELL resolves the RISK exit reservation, including partial harvests.
+    exitConfirmationTracker.clear(closed.id)
 
     if (closed.status == "CLOSED") {
-      exitConfirmationTracker.clear(closed.id)
       if (closed.isPaper) cachedPaperPeakLearning = null else cachedLivePeakLearning = null
       val stillOpenSameMint = repository.findActiveByContract(closed.contractAddress, closed.isPaper) != null
       riskMintPool.removeOnExit(closed.contractAddress, stillOpenOnSameMint = stillOpenSameMint)

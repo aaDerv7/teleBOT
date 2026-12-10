@@ -580,10 +580,15 @@ fun SettingsScreen(
             )
           }
           TerminalSwitchRow(
-            label = "AUTOMATIC CAPITAL ROTATION • integration pending", checked = false,
-            onCheckedChange = { automaticCapitalRotation = false }, enabled = false
+            label = "AUTOMATIC CAPITAL ROTATION",
+            checked = automaticCapitalRotation,
+            onCheckedChange = { automaticCapitalRotation = it },
+            enabled = true
           )
-          Text("Reserved setting only. Rotation is not active in this build until the RISK-owned SELL → confirmed settlement → candidate revalidation → BUY workflow is connected and verified. No automatic position will be sold by this switch yet.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text(
+            "ON: when Sniper reaches position capacity, QUANT compares a fresh Analyst PASS with the weakest eligible position. Requires two distinct Jupiter RISK ticks and no pending RISK exit. PAPER uses the simulated ledger; LIVE uses PumpPortal Lightning and waits for on-chain confirmation plus wallet settlement. The candidate is checked again after SELL, and normal Sniper BUY is capped by confirmed proceeds including execution fees. If any check fails, no BUY is sent and proceeds stay SOL. OFF by default.",
+            color = TextSecondary, style = MaterialTheme.typography.bodySmall
+          )
           TerminalSwitchRow(
             label = "Enable Auto-Compound",
             checked = effectiveAutoCompound,

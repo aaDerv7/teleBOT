@@ -242,6 +242,7 @@ class ExitConfirmationTracker(
   private val requiredDestructiveTicks: Int = 2
 ) {
   private val destructiveStreaks = mutableMapOf<Long, Int>()
+  private val confirmedExitRequests = mutableSetOf<Long>()
 
   @Synchronized
   fun recordEvaluation(positionId: Long, plan: DynamicExitPlan?): ExitConfirmationDecision {
@@ -253,6 +254,7 @@ class ExitConfirmationTracker(
       DynamicExitTrigger.LIQUIDITY_COLLAPSE,
       DynamicExitTrigger.TAKE_PROFIT -> {
         destructiveStreaks.remove(positionId)
+        confirmedExitRequests.add(positionId)
         ExitConfirmationDecision.Confirmed(plan = plan, confirmationTicks = 1)
       }
       DynamicExitTrigger.MAX_DRAWDOWN,
@@ -264,6 +266,7 @@ class ExitConfirmationTracker(
         destructiveStreaks[positionId] = next
         if (next >= requiredDestructiveTicks) {
           destructiveStreaks.remove(positionId)
+          confirmedExitRequests.add(positionId)
           ExitConfirmationDecision.Confirmed(plan = plan, confirmationTicks = next)
         } else {
           ExitConfirmationDecision.AwaitingConfirmation(
@@ -277,6 +280,11 @@ class ExitConfirmationTracker(
   }
 
   /** Resets streak on missing/stale quotes so non-adjacent glitches never stack. */
+  /** True while a destructive RISK trigger is awaiting its required consecutive ticks. */
+  @Synchronized
+  fun hasPendingDestructiveExit(positionId: Long): Boolean =
+    (destructiveStreaks[positionId] ?: 0) > 0 || confirmedExitRequests.contains(positionId)
+
   @Synchronized
   fun resetOnInvalidQuote(positionId: Long) {
     destructiveStreaks.remove(positionId)
@@ -285,11 +293,13 @@ class ExitConfirmationTracker(
   @Synchronized
   fun clear(positionId: Long) {
     destructiveStreaks.remove(positionId)
+    confirmedExitRequests.remove(positionId)
   }
 
   @Synchronized
   fun clearAll() {
     destructiveStreaks.clear()
+    confirmedExitRequests.clear()
   }
 }
 
