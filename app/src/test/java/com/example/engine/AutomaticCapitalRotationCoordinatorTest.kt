@@ -88,6 +88,18 @@ class AutomaticCapitalRotationCoordinatorTest {
     assertEquals(RotationState.ABORTED, coordinator.currentState())
   }
 
+  @Test fun liveRotationCannotAdvanceWithoutConfirmedWalletSettlement() {
+    val coordinator = AutomaticCapitalRotationCoordinator()
+    coordinator.enqueue(candidate(), 10_000L)
+    coordinator.compare(holding(), 10_000L, 0.01, 0.01, 0.01, true)
+    coordinator.compare(holding(10_100L), 10_100L, 0.01, 0.01, 0.01, true)
+    coordinator.markSellRequested(true)
+    val result = coordinator.confirmSell(0.50, 0.01, settlementConfirmed = false)
+    assertEquals(RotationState.ABORTED, result.state)
+    assertTrue(result.reason.contains("not fully settled"))
+    assertEquals(RotationState.ABORTED, coordinator.currentState())
+  }
+
   @Test fun riskVetoOnSellAbortsReservation() {
     val coordinator = AutomaticCapitalRotationCoordinator()
     coordinator.enqueue(candidate(), 10_000L)
