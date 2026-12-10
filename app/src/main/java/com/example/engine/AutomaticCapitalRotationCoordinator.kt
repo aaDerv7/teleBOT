@@ -3,7 +3,9 @@ package com.example.engine
 import java.util.Locale
 
 /**
- * Deterministic, exchange-agnostic coordinator for guarded PAPER capital rotation.
+ * Deterministic, exchange-agnostic state coordinator for guarded PAPER and LIVE capital rotation.
+ * PAPER/LIVE execution adapters must independently enforce mode, wallet, RISK, settlement,
+ * and reconciliation checks before advancing each state.
  * This class never submits transactions. The orchestrator remains responsible for
  * obtaining fresh snapshots, RISK approval, and simulated ledger settlement.
  */
