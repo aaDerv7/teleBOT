@@ -1528,7 +1528,7 @@ class AgentOrchestrator(
         rotationSpendCapSol ?: Double.POSITIVE_INFINITY
       )
       if (entrySizeSol < 0.001) return
-      val executionQuote = AdaptiveExecutionPolicy.quote(
+      var executionQuote = AdaptiveExecutionPolicy.quote(
         configuredSlippagePct = config.slippagePct,
         configuredPriorityFeeSol = config.priorityFeeSol,
         orderSizeSol = entrySizeSol,
@@ -1538,6 +1538,21 @@ class AgentOrchestrator(
         networkCongestion = networkCongestionEstimate(),
         walletBalanceSol = walletBalanceSol
       )
+      if (rotationSpendCapSol != null) {
+        val rotationMaxAffordable = ((rotationSpendCapSol - executionQuote.feeBudgetSol) / 1.01).coerceAtLeast(0.0)
+        entrySizeSol = minOf(entrySizeSol, rotationMaxAffordable)
+        if (entrySizeSol < 0.001) return
+        executionQuote = AdaptiveExecutionPolicy.quote(
+          configuredSlippagePct = config.slippagePct,
+          configuredPriorityFeeSol = config.priorityFeeSol,
+          orderSizeSol = entrySizeSol,
+          liquidityUsd = report.liquidityUsd,
+          volatilityPct = report.volatilityPct ?: 0.0,
+          urgency = 0.35,
+          networkCongestion = networkCongestionEstimate(),
+          walletBalanceSol = walletBalanceSol
+        )
+      }
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "DYNAMIC EXECUTION • risk ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}% • priority ${String.format(Locale.US, "%.6f", executionQuote.priorityFeeSol)} SOL • est. RT cost ${String.format(Locale.US, "%.2f", executionQuote.estimatedRoundTripCostPct)}%",
         report.mint)
@@ -1554,7 +1569,8 @@ class AgentOrchestrator(
       val executionConfig = effectiveConfig.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionQuote, executionConfig)) return
       val buyFeeEstimateSol = estimatedSideFeeSol(executionConfig, entrySizeSol)
-      if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve) {
+      if (entrySizeSol + buyFeeEstimateSol > spendableAfterReserve ||
+        (rotationSpendCapSol != null && entrySizeSol + buyFeeEstimateSol > rotationSpendCapSol)) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet cannot cover entry + estimated BUY fee", report.mint)
         return
@@ -1704,10 +1720,20 @@ class AgentOrchestrator(
           return@withLock null
         }
       }
+      if (rotationSpendCapSol != null) {
+        val rotationMaxAffordable = ((rotationSpendCapSol - executionQuote.priorityFeeSol - 0.002) / 1.01).coerceAtLeast(0.0)
+        entrySizeSol = minOf(entrySizeSol, rotationMaxAffordable)
+        if (entrySizeSol < 0.001) {
+          repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+            "ROTATION BUY BLOCKED • confirmed SELL proceeds cannot cover BUY principal + execution fees", report.mint)
+          return@withLock null
+        }
+      }
       val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
       if (!passesFeeBurdenCheck(report, entrySizeSol, executionQuote, executionConfig)) return@withLock null
       val feeBufferSol = executionQuote.priorityFeeSol + 0.002 + entrySizeSol * 0.01
-      if (entrySizeSol + feeBufferSol > spendableBeforeFees) {
+      val availableEntryBudget = minOf(spendableBeforeFees, rotationSpendCapSol ?: spendableBeforeFees)
+      if (entrySizeSol + feeBufferSol > availableEntryBudget) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY BLOCKED • wallet cannot cover entry + execution fee buffer after reserve", report.mint)
         return@withLock null
@@ -2247,8 +2273,7 @@ class AgentOrchestrator(
     )
     if (revalidated.state != RotationState.CANDIDATE_REVALIDATED) return@withLock false
 
-    val buyFeeBuffer = estimatedSideFeeSol(config, netProceeds)
-    val spendCap = (netProceeds - buyFeeBuffer).coerceAtLeast(0.0)
+    val spendCap = netProceeds
     if (spendCap < 0.001) {
       capitalRotationCoordinator.abort("Confirmed SELL proceeds cannot cover minimum BUY and fees; SOL retained")
       return@withLock false
