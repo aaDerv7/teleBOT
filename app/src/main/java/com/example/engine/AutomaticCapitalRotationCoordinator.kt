@@ -136,7 +136,7 @@ class AutomaticCapitalRotationCoordinator(
     selectedCandidate = candidate
     selectedHolding = holding
     state = RotationState.ROTATION_RESERVED
-    return decision(candidate, holding, gap, "PAPER rotation reserved; awaiting simulated SELL")
+    return decision(candidate, holding, gap, "Rotation reserved; awaiting mode-specific SELL")
   }
 
   @Synchronized
@@ -144,18 +144,23 @@ class AutomaticCapitalRotationCoordinator(
     if (state != RotationState.ROTATION_RESERVED) return decision(selectedCandidate, selectedHolding, null, "No rotation reservation")
     if (!riskAllowsSell) return abort("RISK vetoed SELL")
     state = RotationState.SELL_REQUESTED
-    return decision(selectedCandidate, selectedHolding, null, "SELL simulation requested")
+    return decision(selectedCandidate, selectedHolding, null, "SELL requested; awaiting confirmed settlement")
   }
 
   @Synchronized
-  fun confirmSell(proceedsSol: Double, actualFeeSol: Double): RotationDecision {
+  fun confirmSell(
+    proceedsSol: Double,
+    actualFeeSol: Double,
+    settlementConfirmed: Boolean = true
+  ): RotationDecision {
     if (state != RotationState.SELL_REQUESTED) return abort("SELL confirmation arrived in invalid state")
+    if (!settlementConfirmed) return abort("SELL is not fully settled; BUY prohibited and funds remain unavailable")
     if (!proceedsSol.isFinite() || proceedsSol <= 0.0 || !actualFeeSol.isFinite() || actualFeeSol < 0.0 ||
-      actualFeeSol >= proceedsSol) return abort("Invalid simulated SELL settlement")
+      actualFeeSol >= proceedsSol) return abort("Invalid SELL settlement")
     confirmedSellProceedsSol = proceedsSol
     confirmedSellFeeSol = actualFeeSol
     state = RotationState.SELL_CONFIRMED
-    return decision(selectedCandidate, selectedHolding, null, "SELL settled; revalidation required before BUY")
+    return decision(selectedCandidate, selectedHolding, null, "SELL settlement confirmed; revalidation required before BUY")
   }
 
   @Synchronized
@@ -183,7 +188,7 @@ class AutomaticCapitalRotationCoordinator(
     if (state != RotationState.CANDIDATE_REVALIDATED) return abort("BUY attempted before SELL confirmation/revalidation")
     if (!riskAllowsBuy) return abort("RISK vetoed BUY; proceeds remain SOL")
     state = RotationState.BUY_REQUESTED
-    return decision(selectedCandidate, selectedHolding, null, "PAPER BUY simulation requested")
+    return decision(selectedCandidate, selectedHolding, null, "BUY requested from confirmed net SELL proceeds")
   }
 
   @Synchronized
@@ -204,7 +209,7 @@ class AutomaticCapitalRotationCoordinator(
     state = RotationState.COMPLETE
     queue.remove(selectedCandidate?.mint)
     resetSelection()
-    return decision(null, null, null, "PAPER rotation complete") to settlement
+    return decision(null, null, null, "Capital rotation complete") to settlement
   }
 
   @Synchronized
