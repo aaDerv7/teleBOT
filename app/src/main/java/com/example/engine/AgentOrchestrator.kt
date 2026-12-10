@@ -1363,9 +1363,11 @@ class AgentOrchestrator(
     marketRefresh: Deferred<JupiterRiskMarketData?>? = null,
   ) {
     if (stoppingInProgress || !inputConfig.engineEnabled) return
-    if (!inputConfig.sniperAutoEnabled || !_currentConfig.value.sniperAutoEnabled) {
+    if (!inputConfig.sniperAutoEnabled || !_currentConfig.value.sniperAutoEnabled ||
+      (!initialReport.isReentryQuant && !_currentConfig.value.analystAutoEnabled)) {
+      val reason = if (!inputConfig.sniperAutoEnabled || !_currentConfig.value.sniperAutoEnabled) "Sniper Auto is OFF" else "Analyst Auto is OFF"
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-        "BUY BLOCKED • ${initialReport.symbol} • Sniper Auto is OFF; open positions remain under RISK", initialReport.mint)
+        "BUY BLOCKED • ${initialReport.symbol} • $reason; open positions remain under RISK", initialReport.mint)
       return
     }
     val mode = if (inputConfig.isLiveMode) "LIVE" else "PAPER"
