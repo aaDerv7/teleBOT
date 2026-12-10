@@ -539,9 +539,8 @@ fun SettingsScreen(
           val effectiveAutoHarvest = fullAutoMode || autoHarvest
           TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = effectiveAutoHarvest, onCheckedChange = { autoHarvest = it }, enabled = !fullAutoMode)
           Text(if (effectiveAutoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          val effectiveFastScalp = fullAutoMode || fastScalp
-          TerminalSwitchRow(label = "Fast Scalp • Quick Lock & 2m Time-Stop", checked = effectiveFastScalp, onCheckedChange = { fastScalp = it }, enabled = !fullAutoMode)
-          Text(if (effectiveFastScalp) "Qualifies clean Info + Security entries immediately, starts early 60% profit harvest at +12%, locks breakeven after +12% peak, and exits dead coins at 2 minutes." else "Standard swing timing: full Analyst verification, locks breakeven after +20% peak, and exits dead coins at 4 minutes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalSwitchRow(label = "Fast Scalp • Optional entry mode", checked = fastScalp, onCheckedChange = { fastScalp = it }, enabled = true)
+          Text(if (fastScalp) "ON • Eligible clean Info + Security snapshots may enter without waiting for the full Kline module. Fast Scalp uses earlier profit harvesting and a 12% peak breakeven trigger. No 2-minute time-stop; normal RISK protections remain active." else "OFF • Standard Analyst verification and standard exit behavior. This choice is independent of Full Auto and remains saved when Full Auto is enabled.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !autoHarvest, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -608,7 +607,7 @@ fun SettingsScreen(
                 maxDrawdownPct = maxDrawdownPct.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxDrawdownPct,
                 emergencyExitEnabled = fullAutoMode || emergencyExit,
                 autoHarvestEnabled = fullAutoMode || autoHarvest,
-                fastScalpEnabled = fullAutoMode || fastScalp,
+                fastScalpEnabled = fastScalp,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
                 autoCompoundEnabled = fullAutoMode || autoCompound,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct
