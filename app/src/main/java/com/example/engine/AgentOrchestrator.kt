@@ -2228,7 +2228,9 @@ class AgentOrchestrator(
       (revalidatedCandidate.liquidityUsd ?: 0.0) <= 0.0 ||
       (revalidatedCandidate.expectedNetReturnPct ?: 0.0) <= 0.0 ||
       exitConfirmationTracker.hasPendingDestructiveExit(latestHolding.id) ||
-      !_currentConfig.value.automaticCapitalRotationEnabled) {
+      !_currentConfig.value.automaticCapitalRotationEnabled ||
+      _currentConfig.value.isLiveMode != config.isLiveMode ||
+      !_currentConfig.value.engineEnabled || stoppingInProgress) {
       capitalRotationCoordinator.abort("Candidate failed post-SELL validation; proceeds remain SOL")
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "CAPITAL ROTATION ABORTED • ${freshCandidate.symbol} failed post-SELL revalidation • SOL retained",
