@@ -277,6 +277,7 @@ class AgentOrchestrator(
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
   private val reconcilingPendingSellIds = ConcurrentHashMap.newKeySet<Long>()
   private val pendingLiveSellMeta = ConcurrentHashMap<Long, PendingLiveSellMeta>()
+  private val capitalRotationLiveSettlements = ConcurrentHashMap<Long, Pair<Double, Double>>()
   private val lastPendingSellReconcileAt = ConcurrentHashMap<Long, Long>()
   // Reserves funds across parallel Analyst PASS events so each entry sizes against a distinct balance slice.
   private val liveEntryReservationMutex = Mutex()
@@ -2174,6 +2175,7 @@ class AgentOrchestrator(
       )
     }
 
+    val liveSettlement = if (isPaper) null else capitalRotationLiveSettlements.remove(latestHolding.id)
     val remainingOldPosition = repository.getActivePositionsOnce(isPaper)
       .any { it.id == latestHolding.id }
     if (remainingOldPosition) {
@@ -2184,17 +2186,30 @@ class AgentOrchestrator(
       return@withLock false
     }
     val walletAfter = repository.getWalletOnce(isPaper).solBalance
-    val netProceeds = (walletAfter - walletBefore).takeIf { it.isFinite() && it > 0.0 }
+    val netProceeds = if (isPaper) {
+      (walletAfter - walletBefore).takeIf { it.isFinite() && it > 0.0 }
+    } else {
+      liveSettlement?.first?.takeIf { it.isFinite() && it > 0.0 }
+    }
     if (netProceeds == null) {
-      capitalRotationCoordinator.abort("Wallet settlement did not show positive confirmed SELL proceeds")
+      capitalRotationCoordinator.abort("Confirmed wallet settlement did not provide positive SELL proceeds")
       repository.addLog(AgentType.RISK, LogLevel.ERROR,
-        "CAPITAL ROTATION HALTED • wallet proceeds unavailable • no BUY submitted", latestHolding.contractAddress)
+        "CAPITAL ROTATION HALTED • confirmed wallet proceeds unavailable • no BUY submitted",
+        latestHolding.contractAddress)
       return@withLock false
     }
-    val grossProceeds = netProceeds + estimatedSellFee
+    val actualSellFee = if (isPaper) estimatedSellFee else
+      liveSettlement?.second?.takeIf { it.isFinite() && it >= 0.0 } ?: run {
+        capitalRotationCoordinator.abort("LIVE network fee unavailable from confirmed SELL settlement")
+        repository.addLog(AgentType.RISK, LogLevel.ERROR,
+          "CAPITAL ROTATION HALTED • LIVE SELL fee unavailable • no BUY submitted",
+          latestHolding.contractAddress)
+        return@withLock false
+      }
+    val grossProceeds = netProceeds + actualSellFee
     val sellDecision = capitalRotationCoordinator.confirmSell(
       proceedsSol = grossProceeds,
-      actualFeeSol = estimatedSellFee,
+      actualFeeSol = actualSellFee,
       settlementConfirmed = true
     )
     if (sellDecision.state != RotationState.SELL_CONFIRMED) return@withLock false
@@ -2822,6 +2837,9 @@ class AgentOrchestrator(
     repository.addLog(AgentType.SNIPER, LogLevel.INFO,
       "LIVE SETTLEMENT • net received ${String.format(Locale.US, "%.6f", netReceivedSol)} SOL • network fee ${String.format(Locale.US, "%.6f", settlement.networkFeeSol)} SOL • net PnL ${formatSignedSol(realizedNetPnlSol)}",
       position.contractAddress)
+    if (meta.reason.equals("CAPITAL_ROTATION", ignoreCase = true)) {
+      capitalRotationLiveSettlements[position.id] = netReceivedSol to settlement.networkFeeSol
+    }
     processClosedPosition(
       position, realizedNetPnlPct, realizedNetPnlSol, fraction, meta.reason, config,
       alreadyClaimed = true,
