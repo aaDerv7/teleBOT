@@ -225,8 +225,31 @@ class DynamicExitPolicyTest {
     assertNull(stillHolding)
   }
 
-  @Test fun staleTimeStopClosesDeadCoinAfterFourMinutesWithoutKillngActiveRunners() {
-    val stale = DynamicExitPolicy.evaluate(
+  @Test fun adaptiveTimeStopReviewsAtTwoMinutesButNeverKillsByTimeAlone() {
+    assertTrue(DynamicExitPolicy.isTimeStopReviewDue(2L * 60_000L))
+    assertEquals(4L * 60_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(4.0, -2.0, 0.2, 0.0))
+
+    val atTwoMinutes = DynamicExitPolicy.evaluate(
+      pnlPct = -2.0,
+      drawdownFromPeakPct = 4.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.2,
+      volatilityPct = 2.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 0.0,
+      maxFavorableExcursionPct = 4.0,
+      holdDurationMillis = 2L * 60_000L + 1_000L
+    )
+    assertNull(atTwoMinutes)
+
+    val staleAtFourMinutes = DynamicExitPolicy.evaluate(
       pnlPct = -2.0,
       drawdownFromPeakPct = 4.0,
       peakAboveEntry = true,
@@ -244,8 +267,13 @@ class DynamicExitPolicyTest {
       maxFavorableExcursionPct = 4.0,
       holdDurationMillis = 4L * 60_000L + 5_000L
     )
-    assertEquals(DynamicExitTrigger.TIME_STOP, stale?.trigger)
-    assertEquals(100, stale?.sellPercent)
+    assertEquals(DynamicExitTrigger.TIME_STOP, staleAtFourMinutes?.trigger)
+    assertEquals(100, staleAtFourMinutes?.sellPercent)
+  }
+
+  @Test fun adaptiveTimeStopExtendsPositionsThatShowedProgress() {
+    assertEquals(6L * 60_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(18.0, 1.0, 0.2, 0.0))
+    assertEquals(8L * 60_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(18.0, 1.0, 12.0, 5.0))
 
     val activeMoonbag = DynamicExitPolicy.evaluate(
       pnlPct = 1.0,
@@ -266,6 +294,70 @@ class DynamicExitPolicyTest {
       holdDurationMillis = 5L * 60_000L
     )
     assertNull(activeMoonbag)
+
+    val staleRemainderAtSixMinutes = DynamicExitPolicy.evaluate(
+      pnlPct = 1.0,
+      drawdownFromPeakPct = 5.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.2,
+      volatilityPct = 2.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 25.0,
+      maxFavorableExcursionPct = 18.0,
+      holdDurationMillis = 6L * 60_000L
+    )
+    assertEquals(DynamicExitTrigger.TIME_STOP, staleRemainderAtSixMinutes?.trigger)
+  }
+
+  @Test fun fastScalpHasNoTwoMinuteKillButStillGetsAdaptiveStaleProtection() {
+    val heldBeyondTwoMinutes = DynamicExitPolicy.evaluate(
+      pnlPct = 0.8,
+      drawdownFromPeakPct = 2.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.5,
+      volatilityPct = 2.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 0.0,
+      maxFavorableExcursionPct = 4.0,
+      holdDurationMillis = 2L * 60_000L + 1_000L,
+      fastScalp = true
+    )
+    assertNull(heldBeyondTwoMinutes)
+
+    val staleFastScalp = DynamicExitPolicy.evaluate(
+      pnlPct = 0.8,
+      drawdownFromPeakPct = 2.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.5,
+      volatilityPct = 2.0,
+      liquidityDropPct = 0.0,
+      cumulativeSoldPct = 0.0,
+      maxFavorableExcursionPct = 4.0,
+      holdDurationMillis = 4L * 60_000L + 1_000L,
+      fastScalp = true
+    )
+    assertEquals(DynamicExitTrigger.TIME_STOP, staleFastScalp?.trigger)
   }
 
   @Test fun fastScalpKeepsBreakevenProtectionWithoutTimeStop() {
