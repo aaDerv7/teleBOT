@@ -37,8 +37,8 @@ class FastRestAnalystClient(
   companion object {
     private const val DEXSCREENER_TOKEN_URL = "https://api.dexscreener.com/tokens/v1/solana/"
     private const val RUGCHECK_REPORT_URL = "https://api.rugcheck.xyz/v1/tokens/"
-    // Keep ~10% headroom under 3 RPS (333ms) and 5 RPS (200ms) so parallel bursts don't hit 429 cooldowns.
-    const val RUGCHECK_KEYED_MIN_INTERVAL_MS = 360L
+    // 334ms spacing caps keyed traffic just under 3 RPS while avoiding boundary bursts.
+    const val RUGCHECK_KEYED_MIN_INTERVAL_MS = 334L
     const val RUGCHECK_PUBLIC_MIN_INTERVAL_MS = 850L
     const val DEXSCREENER_MIN_INTERVAL_MS = 220L
     private const val DEFAULT_429_COOLDOWN_MS = 10_000L

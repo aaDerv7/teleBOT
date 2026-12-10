@@ -34,7 +34,12 @@ data class JupiterBatchResponse(
   val httpCode: Int? = null,
   val missingApiKey: Boolean = false,
   val rateLimited: Boolean = false,
-  val errorMessage: String? = null
+  val errorMessage: String? = null,
+  val cfCacheStatus: String? = null,
+  val cacheAgeSeconds: Long? = null,
+  val responseDate: String? = null,
+  val rateLimitRemaining: Int? = null,
+  val rateLimitResetEpochSeconds: Long? = null
 )
 
 /**
@@ -83,8 +88,11 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
 
       val requested = batch.associateBy { it.lowercase() }
       val encodedIds = URLEncoder.encode(batch.joinToString(","), Charsets.UTF_8.name())
+      // Unique monotonic cache-buster: Cloudflare default cache keys include the query string.
+      // Keep the request batched; only add a distinct URL key for each poll.
+      val cacheBust = System.nanoTime() / 1_000_000L
       val request = Request.Builder()
-        .url("$PRICE_V3_BASE_URL?ids=$encodedIds")
+        .url("$PRICE_V3_BASE_URL?ids=$encodedIds&_cb=$cacheBust")
         .header("Accept", "application/json")
         .header("x-api-key", key)
         .build()
@@ -116,7 +124,15 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
             requestedByLowercase = requested,
             fetchedAtMillis = fetchedAt
           )
-          JupiterBatchResponse(snapshots = snapshots, httpCode = code)
+          JupiterBatchResponse(
+            snapshots = snapshots,
+            httpCode = code,
+            cfCacheStatus = response.header("CF-Cache-Status"),
+            cacheAgeSeconds = response.header("Age")?.toLongOrNull(),
+            responseDate = response.header("Date"),
+            rateLimitRemaining = response.header("x-ratelimit-remaining")?.toIntOrNull(),
+            rateLimitResetEpochSeconds = response.header("x-ratelimit-reset")?.toLongOrNull()
+          )
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
