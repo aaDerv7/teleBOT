@@ -784,7 +784,7 @@ class AgentOrchestrator(
     migration: PumpPortalNewPair,
     config: AgentConfig
   ) {
-    if (stoppingInProgress || !config.engineEnabled || !config.scoutAutoEnabled) return
+    if (stoppingInProgress || !config.engineEnabled || !config.canDiscoverCandidates()) return
     if (config.scoutDiscoveryMode == ScoutDiscoveryMode.GMGN_TRENDING) return
     val mintLower = migration.mint.lowercase(Locale.US)
     if (isMintBlockedFromEntry(migration.mint, isPaper = !config.isLiveMode)) return
@@ -823,7 +823,7 @@ class AgentOrchestrator(
   }
 
   private suspend fun processScoutSignal(signal: NewPairSignal, config: AgentConfig): Boolean {
-    if (stoppingInProgress || !config.engineEnabled || !config.scoutAutoEnabled) return false
+    if (stoppingInProgress || !config.engineEnabled || !config.canDiscoverCandidates()) return false
     if (!config.analystAutoEnabled) {
       repository.addLog(AgentType.ANALYST, LogLevel.INFO,
         "ANALYST PAUSED • ${signal.symbol} discovered but not queued for audit", signal.contractAddress)
@@ -1374,9 +1374,9 @@ class AgentOrchestrator(
     marketRefresh: Deferred<JupiterRiskMarketData?>? = null,
   ) {
     if (stoppingInProgress || !inputConfig.engineEnabled) return
-    if (!inputConfig.sniperAutoEnabled || !_currentConfig.value.sniperAutoEnabled ||
-      (!initialReport.isReentryQuant && !_currentConfig.value.analystAutoEnabled)) {
-      val reason = if (!inputConfig.sniperAutoEnabled || !_currentConfig.value.sniperAutoEnabled) "Sniper Auto is OFF" else "Analyst Auto is OFF"
+    if (!inputConfig.canOpenPosition(initialReport.isReentryQuant) ||
+      !_currentConfig.value.canOpenPosition(initialReport.isReentryQuant)) {
+      val reason = if (!inputConfig.sniperAutoEnabled || !_currentConfig.value.sniperAutoEnabled) "Sniper Auto is OFF" else "Scout or Analyst Auto is OFF"
       repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "BUY BLOCKED • ${initialReport.symbol} • $reason; open positions remain under RISK", initialReport.mint)
       return
@@ -3144,7 +3144,7 @@ class AgentOrchestrator(
       trailingStopPct = config.trailingStopPct,
       takeProfitPct = config.takeProfitPct,
       // Auto Harvest owns TP for new positions; when disabled, manual TP/SELL % is restored.
-      takeProfitAlreadyTaken = (config.bankAutoEnabled && config.autoHarvestEnabled && updated.initialTokenAmount != null) || updated.closeReason == "TP",
+      takeProfitAlreadyTaken = (config.canAutoHarvest() && updated.initialTokenAmount != null) || updated.closeReason == "TP",
       configuredTakeProfitSellPct = config.sellPercentagePerSignal,
       momentumPct = exitFeatures.momentumPct,
       volatilityPct = exitFeatures.volatilityPct,
@@ -3231,7 +3231,7 @@ class AgentOrchestrator(
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
     val peakLearning = peakCaptureProfile(updated.isPaper)
     val minHarvestSamples = if (config.fastScalpEnabled) 2 else 4
-    val harvest = if (config.bankAutoEnabled && config.autoHarvestEnabled && exitFeatures.sampleCount >= minHarvestSamples && remainingGrossPnlPct != null) {
+    val harvest = if (config.canAutoHarvest() && exitFeatures.sampleCount >= minHarvestSamples && remainingGrossPnlPct != null) {
       DynamicHarvestPolicy.evaluate(
         pnlPct = remainingGrossPnlPct,
         momentumPct = exitFeatures.momentumPct,
@@ -3431,7 +3431,7 @@ class AgentOrchestrator(
       closed.contractAddress
     )
 
-    if (config.bankAutoEnabled && config.autoCompoundEnabled && finalPnlSol > 0.0) {
+    if (config.canAutoCompound() && finalPnlSol > 0.0) {
       val reinvestRatio = (config.profitReinvestRatePct / 100.0).coerceIn(0.0, 1.0)
       val nextTradeSizeSol = config.tradeSizeSol + (finalPnlSol * reinvestRatio)
       preferences.updateTradeSizeSol(nextTradeSizeSol)
