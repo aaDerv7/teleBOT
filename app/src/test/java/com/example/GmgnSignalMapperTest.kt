@@ -234,6 +234,42 @@ class GmgnSignalMapperTest {
   }
 
   @Test
+  fun fullAutoDoesNotEnableFastScalpWhenPreferenceIsOff() {
+    val base = completeCleanResult().copy(
+      kline = MarketKline(),
+      traders = emptyList(),
+      snapshotStatus = SnapshotStatus.TIMEOUT_PARTIAL,
+      snapshotCompletedModules = 2
+    )
+    val statuses = completeStatuses(base.contractAddress).map { st ->
+      if (st.key == "kline") st.copy(ok = false, hasData = false, httpStatus = 0) else st
+    }
+    val outcome = SnapshotOutcome(
+      mint = base.contractAddress,
+      result = base,
+      isTimeout = true,
+      didError = false,
+      elapsedMs = 4_200L,
+      completedModules = 2,
+      totalModules = 3,
+      endpointStatuses = statuses
+    )
+    val config = AgentConfig(fullAutoModeEnabled = true)
+
+    assertFalse(config.fastScalpEnabled)
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = base.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = config
+    )
+
+    assertEquals(AnalystDecision.PENDING, mapped.decision)
+    assertEquals("SKIP", mapped.signalAction)
+  }
+
+  @Test
   fun thinLiquidityWithPositiveMomentumStillPassesWithoutFixedDollarFloor() {
     val base = completeCleanResult()
     val thin = base.copy(

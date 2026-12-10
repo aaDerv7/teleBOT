@@ -270,7 +270,9 @@ fun SettingsScreen(
       item {
         AgentConfigSection(title = "TRADING MODE", accentColor = SniperTint) {
           TerminalSwitchRow(label = if (fullAutoMode) "FULL AUTO • All agents managed" else "MANUAL • Individual controls", checked = fullAutoMode, onCheckedChange = { fullAutoMode = it })
-          Text(if (fullAutoMode) "All five agents, auto sizing, balance-aware positions, auto-harvest, emergency exit and auto-compound are enabled. Automation-managed parameters are locked; safety limits and wallet reserve remain editable." else "Manual mode restores individual agent switches and editable sizing/execution parameters. Risk protections and hard limits remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text(if (fullAutoMode) "All five agents, auto sizing, balance-aware positions, auto-harvest, emergency exit and auto-compound are enabled. Fast Scalp follows its separate switch above. Automation-managed parameters are locked; safety limits and wallet reserve remain editable." else "Manual mode restores individual agent switches and editable sizing/execution parameters. Choose Fast Scalp independently before enabling Full Auto. Risk protections and hard limits remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalSwitchRow(label = "FAST SCALP • Optional accelerated entry", checked = fastScalp, onCheckedChange = { fastScalp = it }, enabled = true)
+          Text(if (fastScalp) "ON • Clean Info + Security snapshots may qualify without waiting for Kline. Earlier profit harvesting and 12% peak breakeven apply; all emergency RISK exits remain active." else "OFF • Standard Analyst verification and exit behavior. This preference is independent of Full Auto and is preserved when Full Auto is enabled.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
       }
 
@@ -539,9 +541,6 @@ fun SettingsScreen(
           val effectiveAutoHarvest = fullAutoMode || autoHarvest
           TerminalSwitchRow(label = "Auto Harvest • QUANT Dynamic Cumulative Sell", checked = effectiveAutoHarvest, onCheckedChange = { autoHarvest = it }, enabled = !fullAutoMode)
           Text(if (effectiveAutoHarvest) "QUANT controls cumulative sell targets against the original token amount. Manual Take Profit and Sell % / Signal are locked; RISK protections remain active." else "Manual harvest mode: configured Take Profit and Sell % / Signal control the one-shot take-profit exit. Stop Loss, trailing stop and emergency protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          val effectiveFastScalp = fullAutoMode || fastScalp
-          TerminalSwitchRow(label = "Fast Scalp • Quick Lock & 2m Time-Stop", checked = effectiveFastScalp, onCheckedChange = { fastScalp = it }, enabled = !fullAutoMode)
-          Text(if (effectiveFastScalp) "Qualifies clean Info + Security entries immediately, starts early 60% profit harvest at +12%, locks breakeven after +12% peak, and exits dead coins at 2 minutes." else "Standard swing timing: full Analyst verification, locks breakeven after +20% peak, and exits dead coins at 4 minutes.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalNumberField(label = "Take Profit (%)", value = takeProfitPct, onValueChange = { takeProfitPct = it }, enabled = !fullAutoMode && !autoHarvest, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TerminalNumberField(
@@ -608,7 +607,7 @@ fun SettingsScreen(
                 maxDrawdownPct = maxDrawdownPct.toDoubleOrNull()?.coerceIn(1.0, 100.0) ?: config.maxDrawdownPct,
                 emergencyExitEnabled = fullAutoMode || emergencyExit,
                 autoHarvestEnabled = fullAutoMode || autoHarvest,
-                fastScalpEnabled = fullAutoMode || fastScalp,
+                fastScalpEnabled = fastScalp,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
                 autoCompoundEnabled = fullAutoMode || autoCompound,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct
@@ -672,7 +671,7 @@ fun SettingsScreen(
         AgentConfigSection(title = "RUGCHECK API KEY • OPTIONAL 3 RPS", accentColor = AnalystTint) {
           Text(
             text = if (rugCheckApiKeySaved) {
-              "RugCheck X-API-KEY saved securely • Fast REST security paced at ~2.77 RPS"
+              "RugCheck X-API-KEY saved securely • Fast REST security paced at ~2.99 RPS"
             } else {
               "Using public RugCheck rate (~1.1 req/s) • Save your RugCheck API key to unlock 3 RPS speed"
             },
