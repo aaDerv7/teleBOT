@@ -3131,7 +3131,7 @@ class AgentOrchestrator(
       trailingStopPct = config.trailingStopPct,
       takeProfitPct = config.takeProfitPct,
       // Auto Harvest owns TP for new positions; when disabled, manual TP/SELL % is restored.
-      takeProfitAlreadyTaken = (config.autoHarvestEnabled && updated.initialTokenAmount != null) || updated.closeReason == "TP",
+      takeProfitAlreadyTaken = (config.bankAutoEnabled && config.autoHarvestEnabled && updated.initialTokenAmount != null) || updated.closeReason == "TP",
       configuredTakeProfitSellPct = config.sellPercentagePerSignal,
       momentumPct = exitFeatures.momentumPct,
       volatilityPct = exitFeatures.volatilityPct,
