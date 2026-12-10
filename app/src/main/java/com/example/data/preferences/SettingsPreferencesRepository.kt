@@ -77,6 +77,7 @@ class SettingsPreferencesRepository(private val context: Context) {
     val SELL_PERCENTAGE_PER_SIGNAL = doublePreferencesKey("bank_sell_pct_per_signal")
     val AUTO_COMPOUND_ENABLED = booleanPreferencesKey("bank_auto_compound_enabled")
     val PROFIT_REINVEST_RATE_PCT = doublePreferencesKey("bank_profit_reinvest_rate_pct")
+    val AUTOMATIC_CAPITAL_ROTATION_ENABLED = booleanPreferencesKey("bank_automatic_capital_rotation_enabled")
   }
 
   val agentConfigFlow: Flow<AgentConfig> = context.dataStore.data.map { prefs ->
@@ -146,6 +147,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       sellPercentagePerSignal = prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] ?: 100.0,
       autoCompoundEnabled = prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true,
       profitReinvestRatePct = prefs[Keys.PROFIT_REINVEST_RATE_PCT] ?: 50.0,
+      automaticCapitalRotationEnabled = prefs[Keys.AUTOMATIC_CAPITAL_ROTATION_ENABLED] ?: false,
     )
   }
 
@@ -217,6 +219,7 @@ class SettingsPreferencesRepository(private val context: Context) {
       prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] = config.sellPercentagePerSignal
       prefs[Keys.AUTO_COMPOUND_ENABLED] = config.autoCompoundEnabled
       prefs[Keys.PROFIT_REINVEST_RATE_PCT] = config.profitReinvestRatePct
+      prefs[Keys.AUTOMATIC_CAPITAL_ROTATION_ENABLED] = config.automaticCapitalRotationEnabled
     }
   }
 

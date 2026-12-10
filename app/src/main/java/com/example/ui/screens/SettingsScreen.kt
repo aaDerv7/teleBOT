@@ -120,6 +120,7 @@ fun SettingsScreen(
   var harvestProfile by remember { mutableStateOf(config.harvestProfile) }
   var sellPct by remember { mutableStateOf(formatNumberInput(config.sellPercentagePerSignal)) }
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
+  var automaticCapitalRotation by remember { mutableStateOf(config.automaticCapitalRotationEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
   var jupiterApiKeyInput by remember { mutableStateOf("") }
   var rugCheckApiKeyInput by remember { mutableStateOf("") }
@@ -234,6 +235,9 @@ fun SettingsScreen(
     }
     if (config.autoCompoundEnabled != prev.autoCompoundEnabled && autoCompound == prev.autoCompoundEnabled) {
       autoCompound = config.autoCompoundEnabled
+    }
+    if (config.automaticCapitalRotationEnabled != prev.automaticCapitalRotationEnabled && automaticCapitalRotation == prev.automaticCapitalRotationEnabled) {
+      automaticCapitalRotation = config.automaticCapitalRotationEnabled
     }
     if (config.profitReinvestRatePct != prev.profitReinvestRatePct && reinvestRate == formatNumberInput(prev.profitReinvestRatePct)) {
       reinvestRate = formatNumberInput(config.profitReinvestRatePct)
@@ -576,6 +580,11 @@ fun SettingsScreen(
             )
           }
           TerminalSwitchRow(
+            label = "AUTOMATIC CAPITAL ROTATION • integration pending", checked = false,
+            onCheckedChange = { automaticCapitalRotation = false }, enabled = false
+          )
+          Text("Reserved setting only. Rotation is not active in this build until the RISK-owned SELL → confirmed settlement → candidate revalidation → BUY workflow is connected and verified. No automatic position will be sold by this switch yet.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          TerminalSwitchRow(
             label = "Enable Auto-Compound",
             checked = effectiveAutoCompound,
             onCheckedChange = { autoCompound = it },
@@ -627,6 +636,7 @@ fun SettingsScreen(
                 harvestProfile = harvestProfile,
                 sellPercentagePerSignal = sellPct.toDoubleOrNull()?.coerceIn(5.0, 100.0) ?: config.sellPercentagePerSignal,
                 autoCompoundEnabled = autoCompound,
+                automaticCapitalRotationEnabled = automaticCapitalRotation,
                 profitReinvestRatePct = reinvestRate.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: config.profitReinvestRatePct
               )
               onSaveSettings(next)

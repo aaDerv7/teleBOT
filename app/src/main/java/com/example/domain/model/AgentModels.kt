@@ -123,6 +123,8 @@ data class AgentConfig(
   val sellPercentagePerSignal: Double = 100.0,
   val autoCompoundEnabled: Boolean = true,
   val profitReinvestRatePct: Double = 50.0,
+  // Automatic rotation is opt-in; the orchestrator must still enforce RISK and mode gates.
+  val automaticCapitalRotationEnabled: Boolean = false,
 ) {
   /** Whether Scout may submit new discovery candidates. */
   fun canDiscoverCandidates(): Boolean = scoutAutoEnabled
