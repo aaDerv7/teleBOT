@@ -301,7 +301,18 @@ class AgentOrchestrator(
       refreshBacktestTournamentSummary(initial, force = true)
       var lastModeIsLive: Boolean? = initial.isLiveMode
       preferences.agentConfigFlow.collect { updated ->
+        val previousConfig = _currentConfig.value
         _currentConfig.value = updated
+        if (_status.value.isRunning) {
+          val currentStatus = _status.value
+          _status.value = currentStatus.copy(
+            scoutStatus = if (!updated.scoutAutoEnabled) AgentStatus.IDLE else if (!previousConfig.scoutAutoEnabled) AgentStatus.WATCHING else currentStatus.scoutStatus,
+            analystStatus = if (!updated.analystAutoEnabled) AgentStatus.IDLE else if (!previousConfig.analystAutoEnabled) AgentStatus.READY else currentStatus.analystStatus,
+            sniperStatus = if (!updated.sniperAutoEnabled) AgentStatus.IDLE else if (!previousConfig.sniperAutoEnabled) AgentStatus.ARMED else currentStatus.sniperStatus,
+            riskStatus = AgentStatus.WATCHING,
+            bankStatus = if (!updated.bankAutoEnabled) AgentStatus.IDLE else if (!previousConfig.bankAutoEnabled) AgentStatus.READY else currentStatus.bankStatus
+          )
+        }
         if (lastModeIsLive != updated.isLiveMode) {
           lastModeIsLive = updated.isLiveMode
           refreshCalibrationSummaryFromDb(if (updated.isLiveMode) "LIVE" else "PAPER")
@@ -324,11 +335,11 @@ class AgentOrchestrator(
       isStopping = false,
       closingPositionsCount = 0,
       stopStatusMessage = null,
-      scoutStatus = AgentStatus.WATCHING,
-      analystStatus = AgentStatus.READY,
-      sniperStatus = AgentStatus.ARMED,
+      scoutStatus = if (cfg.scoutAutoEnabled) AgentStatus.WATCHING else AgentStatus.IDLE,
+      analystStatus = if (cfg.analystAutoEnabled) AgentStatus.READY else AgentStatus.IDLE,
+      sniperStatus = if (cfg.sniperAutoEnabled) AgentStatus.ARMED else AgentStatus.IDLE,
       riskStatus = AgentStatus.WATCHING,
-      bankStatus = AgentStatus.READY,
+      bankStatus = if (cfg.bankAutoEnabled) AgentStatus.READY else AgentStatus.IDLE,
       pendingAudits = 0
     )
 
