@@ -352,7 +352,7 @@ class AgentOrchestrator(
       repository.addLog(
         AgentType.SCOUT,
         LogLevel.INFO,
-        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: $scoutLabel${" • HARVEST ${cfg.harvestProfile.label.uppercase(Locale.US)}"}"
+        "Orchestrator armed in ${if (cfg.isLiveMode) "LIVE" else "PAPER"} mode • Scout: $scoutLabel • HARVEST ${cfg.harvestProfile.label.uppercase(Locale.US)}"
       )
       refreshBacktestTournamentSummary(cfg, force = false)
       if (!walletStore.jupiterApiKey().isNullOrBlank()) {
