@@ -7,6 +7,7 @@ import com.example.engine.ExitConfirmationDecision
 import com.example.engine.ExitConfirmationTracker
 import com.example.engine.LiquidityAwareExitEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
