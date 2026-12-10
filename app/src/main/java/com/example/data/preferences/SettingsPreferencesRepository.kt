@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AgentConfig
 import com.example.domain.model.KellyMode
+import com.example.domain.model.HarvestProfile
 import com.example.domain.model.ScoutDiscoveryMode
 import com.example.domain.model.TargetPool
 import kotlinx.coroutines.flow.Flow
@@ -72,6 +73,7 @@ class SettingsPreferencesRepository(private val context: Context) {
     // Bank
     val AUTO_HARVEST_ENABLED = booleanPreferencesKey("bank_auto_harvest_enabled")
     val FAST_SCALP_ENABLED = booleanPreferencesKey("bank_fast_scalp_enabled")
+    val HARVEST_PROFILE = stringPreferencesKey("bank_harvest_profile")
     val SELL_PERCENTAGE_PER_SIGNAL = doublePreferencesKey("bank_sell_pct_per_signal")
     val AUTO_COMPOUND_ENABLED = booleanPreferencesKey("bank_auto_compound_enabled")
     val PROFIT_REINVEST_RATE_PCT = doublePreferencesKey("bank_profit_reinvest_rate_pct")
@@ -134,6 +136,12 @@ class SettingsPreferencesRepository(private val context: Context) {
       maxDrawdownPct = prefs[Keys.MAX_DRAWDOWN_PCT] ?: 50.0,
       emergencyExitEnabled = fullAuto || (prefs[Keys.EMERGENCY_EXIT_ENABLED] ?: true),
       autoHarvestEnabled = prefs[Keys.AUTO_HARVEST_ENABLED] ?: true,
+      harvestProfile = runCatching {
+        HarvestProfile.valueOf(
+          prefs[Keys.HARVEST_PROFILE]
+            ?: if (prefs[Keys.FAST_SCALP_ENABLED] == true) HarvestProfile.FAST_SCALP.name else HarvestProfile.ADAPTIVE.name
+        )
+      }.getOrDefault(HarvestProfile.ADAPTIVE),
       fastScalpEnabled = prefs[Keys.FAST_SCALP_ENABLED] ?: false,
       sellPercentagePerSignal = prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] ?: 100.0,
       autoCompoundEnabled = prefs[Keys.AUTO_COMPOUND_ENABLED] ?: true,
@@ -205,6 +213,7 @@ class SettingsPreferencesRepository(private val context: Context) {
 
       prefs[Keys.AUTO_HARVEST_ENABLED] = config.autoHarvestEnabled
       prefs[Keys.FAST_SCALP_ENABLED] = config.fastScalpEnabled
+      prefs[Keys.HARVEST_PROFILE] = config.harvestProfile.name
       prefs[Keys.SELL_PERCENTAGE_PER_SIGNAL] = config.sellPercentagePerSignal
       prefs[Keys.AUTO_COMPOUND_ENABLED] = config.autoCompoundEnabled
       prefs[Keys.PROFIT_REINVEST_RATE_PCT] = config.profitReinvestRatePct
