@@ -1375,7 +1375,8 @@ class AgentOrchestrator(
     inputConfig: AgentConfig,
     marketRefresh: Deferred<JupiterRiskMarketData?>? = null,
     rotationSpendCapSol: Double? = null,
-    allowAutomaticRotation: Boolean = true
+    allowAutomaticRotation: Boolean = true,
+    rotationCapacityReleased: Boolean = false
   ) {
     if (stoppingInProgress || !inputConfig.engineEnabled) return
     if (!inputConfig.canOpenPosition(initialReport.isReentryQuant) ||
@@ -1405,11 +1406,12 @@ class AgentOrchestrator(
     val active = repository.getActivePositionsOnce(isPaper = isPaper)
     val balanceForCapacity = repository.getWalletOnce(isPaper = isPaper).solBalance.coerceAtLeast(0.0)
     val effectiveMaxPositions = calculateMaxConcurrentPositions(balanceForCapacity, config)
-    if (effectiveMaxPositions <= 0 || active.size >= effectiveMaxPositions) {
-      if (effectiveMaxPositions > 0 && active.isNotEmpty() && !report.isReentryQuant) {
+    if (!rotationCapacityReleased &&
+      (effectiveMaxPositions <= 0 || active.size >= effectiveMaxPositions)) {
+      if (active.isNotEmpty() && !report.isReentryQuant) {
         if (allowAutomaticRotation && config.automaticCapitalRotationEnabled &&
           executeAutomaticCapitalRotation(report, active, config, marketRefresh)) return
-        logCapitalOpportunityAtCapacity(report, active)
+        if (effectiveMaxPositions > 0) logCapitalOpportunityAtCapacity(report, active)
       }
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "Skipped ${report.symbol}: active positions ${active.size}/${effectiveMaxPositions} (balance-aware capacity; ceiling ${config.maxConcurrentPositions})", report.mint)
@@ -2236,7 +2238,8 @@ class AgentOrchestrator(
       inputConfig = _currentConfig.value,
       marketRefresh = marketRefresh,
       rotationSpendCapSol = spendCap,
-      allowAutomaticRotation = false
+      allowAutomaticRotation = false,
+      rotationCapacityReleased = true
     )
     val opened = repository.getActivePositionsOnce(isPaper)
       .firstOrNull { it.contractAddress.equals(revalidatedCandidate.mint, ignoreCase = true) }
