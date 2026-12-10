@@ -580,10 +580,10 @@ fun SettingsScreen(
             )
           }
           TerminalSwitchRow(
-            label = "AUTOMATIC CAPITAL ROTATION • opt-in", checked = bankAuto && automaticCapitalRotation,
-            onCheckedChange = { automaticCapitalRotation = it }, enabled = bankAuto
+            label = "AUTOMATIC CAPITAL ROTATION • integration pending", checked = false,
+            onCheckedChange = { automaticCapitalRotation = false }, enabled = false
           )
-          Text("When connected to the guarded execution workflow, rotation may replace the weakest eligible holding only after fresh candidate validation, RISK approval and confirmed SELL settlement. Setting is OFF by default; LIVE execution must pass the same safeguards.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("Reserved setting only. Rotation is not active in this build until the RISK-owned SELL → confirmed settlement → candidate revalidation → BUY workflow is connected and verified. No automatic position will be sold by this switch yet.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           TerminalSwitchRow(
             label = "Enable Auto-Compound",
             checked = effectiveAutoCompound,
