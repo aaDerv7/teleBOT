@@ -149,7 +149,7 @@ class TradingMathAndStopTest {
     ).getOrThrow()
     repository.initializePositionHarvest(opened.id, initialTokenAmount = 1_000.0)
 
-    fun usedRisk(positions: List<com.example.data.local.PositionEntity>): Double =
+    fun riskBudget(positions: List<com.example.data.local.PositionEntity>) =
       PortfolioRiskBudgetPolicy.calculate(
         activePositions = positions,
         portfolioEquitySol = 1.0,
@@ -157,13 +157,14 @@ class TradingMathAndStopTest {
         riskPerTradePct = 1.0,
         stopLossPct = 30.0,
         estimatedSideFeeSol = { 0.0 }
-      ).usedRiskSol
+      )
 
     // A submitted/pending SELL has not settled: the full exposure must remain reserved.
     assertTrue(repository.claimPositionForSell(opened.id))
     val pending = repository.getActivePositionsOnce(isPaper = true).single()
     assertEquals("PENDING_SELL", pending.status)
-    assertEquals(0.03, usedRisk(listOf(pending)), 1e-9)
+    assertEquals(0.03, riskBudget(listOf(pending)).usedRiskSol, 1e-9)
+    assertEquals(0.01, riskBudget(listOf(pending)).remainingRiskSol, 1e-9)
 
     // Once 50% of the remaining tokens are confirmed sold, the ledger reduces
     // investedSol/principalSol atomically and only the remaining exposure is reserved.
@@ -182,7 +183,8 @@ class TradingMathAndStopTest {
     assertEquals(500.0, remaining.remainingTokenAmount!!, 1e-9)
     assertEquals(0.05, remaining.investedSol, 1e-9)
     assertEquals(0.05, remaining.principalSol, 1e-9)
-    assertEquals(0.015, usedRisk(listOf(remaining)), 1e-9)
+    assertEquals(0.015, riskBudget(listOf(remaining)).usedRiskSol, 1e-9)
+    assertEquals(0.025, riskBudget(listOf(remaining)).remainingRiskSol, 1e-9)
   }
 
   @Test
