@@ -142,10 +142,10 @@ class TradingMathAndStopTest {
       symbol = "RISK",
       pool = "PumpSwap",
       entryMarketCapUsd = 50_000.0,
-      investedSol = 0.10,
+      investedSol = 0.02,
       isPaper = true,
       solPriceUsd = 150.0,
-      principalSol = 0.10
+      principalSol = 0.02
     ).getOrThrow()
     repository.initializePositionHarvest(opened.id, initialTokenAmount = 1_000.0)
 
@@ -163,8 +163,8 @@ class TradingMathAndStopTest {
     assertTrue(repository.claimPositionForSell(opened.id))
     val pending = repository.getActivePositionsOnce(isPaper = true).single()
     assertEquals("PENDING_SELL", pending.status)
-    assertEquals(0.03, riskBudget(listOf(pending)).usedRiskSol, 1e-9)
-    assertEquals(0.01, riskBudget(listOf(pending)).remainingRiskSol, 1e-9)
+    assertEquals(0.006, riskBudget(listOf(pending)).usedRiskSol, 1e-9)
+    assertEquals(0.034, riskBudget(listOf(pending)).remainingRiskSol, 1e-9)
 
     // Once 50% of the remaining tokens are confirmed sold, the ledger reduces
     // investedSol/principalSol atomically and only the remaining exposure is reserved.
@@ -181,10 +181,10 @@ class TradingMathAndStopTest {
     val remaining = repository.getActivePositionsOnce(isPaper = true).single()
     assertEquals("OPEN", remaining.status)
     assertEquals(500.0, remaining.remainingTokenAmount!!, 1e-9)
-    assertEquals(0.05, remaining.investedSol, 1e-9)
-    assertEquals(0.05, remaining.principalSol, 1e-9)
-    assertEquals(0.015, riskBudget(listOf(remaining)).usedRiskSol, 1e-9)
-    assertEquals(0.025, riskBudget(listOf(remaining)).remainingRiskSol, 1e-9)
+    assertEquals(0.01, remaining.investedSol, 1e-9)
+    assertEquals(0.01, remaining.principalSol, 1e-9)
+    assertEquals(0.003, riskBudget(listOf(remaining)).usedRiskSol, 1e-9)
+    assertEquals(0.037, riskBudget(listOf(remaining)).remainingRiskSol, 1e-9)
   }
 
   @Test
