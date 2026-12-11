@@ -15,6 +15,7 @@ import com.example.engine.LightningWalletStore
 import com.example.engine.NewPairSignal
 import com.example.engine.PumpPortalLightningClient
 import com.example.engine.PumpPortalWebSocketClient
+import com.example.engine.PortfolioRiskBudgetPolicy
 import com.example.engine.UnifiedRiskExecutionEngine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -132,6 +133,58 @@ class TradingMathAndStopTest {
     )
     assertEquals(0.0, exhaustedPortfolioCap.riskSizedSol, 0.0)
     assertNotNull(exhaustedPortfolioCap.rejectedReason)
+  }
+
+  @Test
+  fun partialHarvestFreesPortfolioRiskOnlyAfterSettlementIsCommitted() = runBlocking {
+    val opened = repository.openPosition(
+      contractAddress = "RiskHarvestMint111111111111111111111111111",
+      symbol = "RISK",
+      pool = "PumpSwap",
+      entryMarketCapUsd = 50_000.0,
+      investedSol = 0.02,
+      isPaper = true,
+      solPriceUsd = 150.0,
+      principalSol = 0.02
+    ).getOrThrow()
+    repository.initializePositionHarvest(opened.id, initialTokenAmount = 1_000.0)
+
+    fun riskBudget(positions: List<com.example.data.local.PositionEntity>) =
+      PortfolioRiskBudgetPolicy.calculate(
+        activePositions = positions,
+        portfolioEquitySol = 1.0,
+        effectiveMaxPositions = 4,
+        riskPerTradePct = 1.0,
+        stopLossPct = 30.0,
+        estimatedSideFeeSol = { 0.0 }
+      )
+
+    // A submitted/pending SELL has not settled: the full exposure must remain reserved.
+    assertTrue(repository.claimPositionForSell(opened.id))
+    val pending = repository.getActivePositionsOnce(isPaper = true).single()
+    assertEquals("PENDING_SELL", pending.status)
+    assertEquals(0.006, riskBudget(listOf(pending)).usedRiskSol, 1e-9)
+    assertEquals(0.034, riskBudget(listOf(pending)).remainingRiskSol, 1e-9)
+
+    // Once 50% of the remaining tokens are confirmed sold, the ledger reduces
+    // investedSol/principalSol atomically and only the remaining exposure is reserved.
+    repository.releasePositionSellClaim(opened.id)
+    val partiallyHarvested = repository.closePosition(
+      positionId = opened.id,
+      sellFraction = 0.5,
+      reason = "PARTIAL_HARVEST",
+      solPriceUsd = 150.0,
+      harvestSoldTokenAmount = 500.0,
+      harvestTargetCumulativePct = 50.0
+    )
+    assertNotNull(partiallyHarvested)
+    val remaining = repository.getActivePositionsOnce(isPaper = true).single()
+    assertEquals("OPEN", remaining.status)
+    assertEquals(500.0, remaining.remainingTokenAmount!!, 1e-9)
+    assertEquals(0.01, remaining.investedSol, 1e-9)
+    assertEquals(0.01, remaining.principalSol, 1e-9)
+    assertEquals(0.003, riskBudget(listOf(remaining)).usedRiskSol, 1e-9)
+    assertEquals(0.037, riskBudget(listOf(remaining)).remainingRiskSol, 1e-9)
   }
 
   @Test
