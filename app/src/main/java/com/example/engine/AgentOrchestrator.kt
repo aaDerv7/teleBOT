@@ -2399,20 +2399,16 @@ class AgentOrchestrator(
     portfolioEquitySol: Double,
     effectiveMaxPositions: Int,
     config: AgentConfig
-  ): Double {
-    if (!portfolioEquitySol.isFinite() || portfolioEquitySol <= 0.0) return 0.0
-    val stopFraction = (config.stopLossPct / 100.0).coerceIn(0.01, 1.0)
-    val totalPortfolioCapPct = minOf(
-      config.riskPerTradePct.coerceIn(0.1, 10.0) * effectiveMaxPositions.coerceIn(1, 20),
-      15.0
-    )
-    val totalPortfolioRiskCapSol = portfolioEquitySol * (totalPortfolioCapPct / 100.0)
-    val usedRiskSol = activePositions.sumOf { pos ->
-      val worstCaseLossToSl = (pos.investedSol.coerceAtLeast(0.0) * stopFraction) + estimatedSideFeeSol(config, pos.principalSol)
-      worstCaseLossToSl.coerceAtLeast(0.0)
+  ): Double = PortfolioRiskBudgetPolicy.calculate(
+    activePositions = activePositions,
+    portfolioEquitySol = portfolioEquitySol,
+    effectiveMaxPositions = effectiveMaxPositions,
+    riskPerTradePct = config.riskPerTradePct,
+    stopLossPct = config.stopLossPct,
+    estimatedSideFeeSol = { position ->
+      estimatedSideFeeSol(config, position.principalSol)
     }
-    return (totalPortfolioRiskCapSol - usedRiskSol).coerceAtLeast(0.0)
-  }
+  ).remainingRiskSol
 
   private fun calculateMaxConcurrentPositions(walletBalanceSol: Double, config: AgentConfig): Int {
     val ceiling = config.maxConcurrentPositions.coerceIn(1, 20)
