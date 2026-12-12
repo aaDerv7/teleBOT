@@ -3551,7 +3551,8 @@ class AgentOrchestrator(
       cumulativeSoldPct = updated.cumulativeSoldPct,
       maxFavorableExcursionPct = updated.maxFavorableExcursionPct,
       holdDurationMillis = holdDurationMillis,
-      fastScalp = config.harvestProfile == com.example.domain.model.HarvestProfile.FAST_SCALP
+      exitProfile = config.harvestProfile,
+      autoHarvestEnabled = config.canAutoHarvest()
     )
 
     when (val confirmation = exitConfirmationTracker.recordEvaluation(updated.id, rawExitPlan)) {
