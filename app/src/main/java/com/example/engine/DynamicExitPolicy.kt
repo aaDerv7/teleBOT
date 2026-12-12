@@ -49,7 +49,9 @@ object DynamicExitPolicy {
     cumulativeSoldPct: Double = 0.0,
     maxFavorableExcursionPct: Double = 0.0,
     holdDurationMillis: Long = 0L,
-    fastScalp: Boolean = false
+    fastScalp: Boolean = false,
+    exitProfile: HarvestProfile? = null,
+    autoHarvestEnabled: Boolean = true
   ): DynamicExitPlan? {
     if (liquidityCollapsed) return DynamicExitPlan(DynamicExitTrigger.LIQUIDITY_COLLAPSE, 100)
 
@@ -67,8 +69,19 @@ object DynamicExitPolicy {
     }
     if (pnlPct <= -stopLossPct) return DynamicExitPlan(DynamicExitTrigger.STOP_LOSS, 100)
 
-    val breakevenActivationMfe = if (fastScalp) FAST_SCALP_BREAKEVEN_MFE_PCT else BREAKEVEN_ACTIVATION_MFE_PCT
-    val breakevenFloorPnl = if (fastScalp) FAST_SCALP_BREAKEVEN_FLOOR_PNL_PCT else BREAKEVEN_FLOOR_PNL_PCT
+    // The selected exit profile remains active independently of Auto Harvest.
+    // Auto Harvest controls cumulative QUANT harvesting, not protective exit behavior.
+    val selectedProfile = exitProfile ?: if (fastScalp) HarvestProfile.FAST_SCALP else HarvestProfile.ADAPTIVE
+    val breakevenActivationMfe = when (selectedProfile) {
+      HarvestProfile.FAST_SCALP -> FAST_SCALP_BREAKEVEN_MFE_PCT
+      HarvestProfile.MOMENTUM, HarvestProfile.ADAPTIVE -> BREAKEVEN_ACTIVATION_MFE_PCT
+      HarvestProfile.TREND_RIDE -> 25.0
+    }
+    val breakevenFloorPnl = when (selectedProfile) {
+      HarvestProfile.FAST_SCALP -> FAST_SCALP_BREAKEVEN_FLOOR_PNL_PCT
+      HarvestProfile.MOMENTUM, HarvestProfile.ADAPTIVE -> BREAKEVEN_FLOOR_PNL_PCT
+      HarvestProfile.TREND_RIDE -> 0.25
+    }
     if (maxFavorableExcursionPct.isFinite() &&
       maxFavorableExcursionPct >= breakevenActivationMfe &&
       pnlPct <= breakevenFloorPnl
@@ -76,9 +89,22 @@ object DynamicExitPolicy {
       return DynamicExitPlan(DynamicExitTrigger.BREAKEVEN_STOP, 100)
     }
 
-    val trailingThreshold = dynamicTrailingThreshold(
+    val baseTrailingThreshold = dynamicTrailingThreshold(
       trailingStopPct, maxDrawdownPct, volatilityPct, momentumPct
     )
+    val profileTrailingMultiplier = when (selectedProfile) {
+      HarvestProfile.FAST_SCALP -> 0.80
+      HarvestProfile.MOMENTUM -> when {
+        momentumPct >= 5.0 -> 1.15
+        momentumPct <= -10.0 -> 0.85
+        else -> 1.0
+      }
+      HarvestProfile.TREND_RIDE -> 1.25
+      HarvestProfile.ADAPTIVE -> 1.0
+    }
+    val trailingHardCeiling = maxDrawdownPct.takeIf { it.isFinite() && it > 0.0 } ?: baseTrailingThreshold
+    val trailingThreshold = (baseTrailingThreshold * profileTrailingMultiplier)
+      .coerceIn(3.0, trailingHardCeiling.coerceAtLeast(3.0))
     if (peakAboveEntry && drawdownFromPeakPct >= trailingThreshold) {
       return DynamicExitPlan(DynamicExitTrigger.TRAILING_STOP, 100)
     }
@@ -106,9 +132,14 @@ object DynamicExitPolicy {
     if (!takeProfitAlreadyTaken && pnlPct >= takeProfitPct) {
       return DynamicExitPlan(
         DynamicExitTrigger.TAKE_PROFIT,
-        dynamicTakeProfitSellPercent(
-          configuredTakeProfitSellPct, momentumPct, volatilityPct, liquidityDropPct
-        )
+        if (autoHarvestEnabled) {
+          dynamicTakeProfitSellPercent(
+            configuredTakeProfitSellPct, momentumPct, volatilityPct, liquidityDropPct
+          )
+        } else {
+          // Manual mode must honor the user's exact Sell % / Signal setting.
+          configuredTakeProfitSellPct.takeIf { it.isFinite() }?.roundToInt()?.coerceIn(1, 100) ?: 100
+        }
       )
     }
     return null
