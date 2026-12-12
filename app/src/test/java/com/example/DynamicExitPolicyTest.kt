@@ -26,7 +26,8 @@ class DynamicExitPolicyTest {
     ceiling: Double = 25.0,
     sellPct: Double = 50.0,
     autoHarvestEnabled: Boolean = true,
-    exitProfile: HarvestProfile? = null
+    exitProfile: HarvestProfile? = null,
+    mfe: Double = 0.0
   ) = DynamicExitPolicy.evaluate(
     pnlPct = pnl,
     drawdownFromPeakPct = drawdown,
@@ -42,6 +43,7 @@ class DynamicExitPolicyTest {
     volatilityPct = volatility,
     liquidityDropPct = liquidityDrop,
     cumulativeSoldPct = harvested,
+    maxFavorableExcursionPct = mfe,
     autoHarvestEnabled = autoHarvestEnabled,
     exitProfile = exitProfile
   )
@@ -129,7 +131,7 @@ class DynamicExitPolicyTest {
   @Test fun fastScalpExitProfileRemainsActiveWhenAutoHarvestIsOff() {
     val fast = evaluate(
       pnl = 0.9, drawdown = 10.0, momentum = -2.0,
-      autoHarvestEnabled = false, exitProfile = HarvestProfile.FAST_SCALP
+      autoHarvestEnabled = false, exitProfile = HarvestProfile.FAST_SCALP, mfe = 12.5
     )
     assertEquals(DynamicExitTrigger.BREAKEVEN_STOP, fast?.trigger)
   }
