@@ -6,6 +6,7 @@ import com.example.engine.DynamicExitTrigger
 import com.example.engine.ExitConfirmationDecision
 import com.example.engine.ExitConfirmationTracker
 import com.example.engine.LiquidityAwareExitEngine
+import com.example.domain.model.HarvestProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -22,7 +23,11 @@ class DynamicExitPolicyTest {
     volatility: Double = 0.0,
     liquidityDrop: Double = 0.0,
     harvested: Double = 0.0,
-    ceiling: Double = 25.0
+    ceiling: Double = 25.0,
+    sellPct: Double = 50.0,
+    autoHarvestEnabled: Boolean = true,
+    exitProfile: HarvestProfile? = null,
+    mfe: Double = 0.0
   ) = DynamicExitPolicy.evaluate(
     pnlPct = pnl,
     drawdownFromPeakPct = drawdown,
@@ -33,11 +38,14 @@ class DynamicExitPolicyTest {
     trailingStopPct = 25.0,
     takeProfitPct = 100.0,
     takeProfitAlreadyTaken = tpTaken,
-    configuredTakeProfitSellPct = 50.0,
+    configuredTakeProfitSellPct = sellPct,
     momentumPct = momentum,
     volatilityPct = volatility,
     liquidityDropPct = liquidityDrop,
-    cumulativeSoldPct = harvested
+    cumulativeSoldPct = harvested,
+    maxFavorableExcursionPct = mfe,
+    autoHarvestEnabled = autoHarvestEnabled,
+    exitProfile = exitProfile
   )
 
   @Test fun confirmedImmediateExitRemainsPendingUntilSettlementClearsIt() {
@@ -111,6 +119,34 @@ class DynamicExitPolicyTest {
     assertEquals(DynamicExitTrigger.TAKE_PROFIT, first?.trigger)
     assertEquals(50, first?.sellPercent)
     assertNull(evaluate(pnl = 120.0, tpTaken = true))
+  }
+
+
+  @Test fun manualTakeProfitHonorsConfiguredSellPercentWhenAutoHarvestIsOff() {
+    val manual = evaluate(pnl = 100.0, momentum = 25.0, sellPct = 65.0, autoHarvestEnabled = false)
+    assertEquals(DynamicExitTrigger.TAKE_PROFIT, manual?.trigger)
+    assertEquals(65, manual?.sellPercent)
+  }
+
+  @Test fun fastScalpExitProfileRemainsActiveWhenAutoHarvestIsOff() {
+    val fast = evaluate(
+      pnl = 0.9, drawdown = 10.0, momentum = -2.0,
+      autoHarvestEnabled = false, exitProfile = HarvestProfile.FAST_SCALP, mfe = 12.5
+    )
+    assertEquals(DynamicExitTrigger.BREAKEVEN_STOP, fast?.trigger)
+  }
+
+  @Test fun trendRideAllowsMoreTrailingRoomThanFastScalp() {
+    val fast = evaluate(
+      pnl = 8.0, drawdown = 22.0, momentum = 0.0,
+      autoHarvestEnabled = false, exitProfile = HarvestProfile.FAST_SCALP
+    )
+    val trend = evaluate(
+      pnl = 8.0, drawdown = 22.0, momentum = 0.0,
+      autoHarvestEnabled = false, exitProfile = HarvestProfile.TREND_RIDE
+    )
+    assertEquals(DynamicExitTrigger.TRAILING_STOP, fast?.trigger)
+    assertNull(trend)
   }
 
   @Test fun takeProfitAdaptsToMomentumAndLiquidity() {

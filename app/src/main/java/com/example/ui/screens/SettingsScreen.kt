@@ -543,8 +543,8 @@ fun SettingsScreen(
           val effectiveAutoHarvest = bankAuto && autoHarvest
           val effectiveAutoCompound = bankAuto && autoCompound
           TerminalSwitchRow(label = "AUTO HARVEST • QUANT Exit Strategy", checked = effectiveAutoHarvest, onCheckedChange = { autoHarvest = it }, enabled = bankAuto)
-          Text(if (effectiveAutoHarvest) "QUANT selects cumulative sell targets against the original token amount. RISK retains final authority over protective exits." else "OFF • Manual Take Profit and Sell % / Signal are used. RISK protections remain active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-          Text("HARVEST PROFILE", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+          Text(if (effectiveAutoHarvest) "ON • QUANT selects cumulative harvest targets. Exit Profile shapes position management; RISK retains final authority." else "OFF • QUANT cumulative harvesting is disabled. Exit Profile still shapes protective exits; manual Take Profit and Sell % / Signal remain in control. RISK protections stay active.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("EXIT PROFILE", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
           HarvestProfile.entries.chunked(2).forEach { profileRow ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
               profileRow.forEach { profile ->
