@@ -1,5 +1,8 @@
 package com.example.engine
 
+import com.example.domain.model.HarvestProfile
+import kotlin.math.roundToInt
+
 enum class DynamicExitTrigger {
   LIQUIDITY_COLLAPSE,
   MAX_DRAWDOWN,
