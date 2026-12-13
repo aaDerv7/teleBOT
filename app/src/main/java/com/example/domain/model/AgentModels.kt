@@ -36,10 +36,10 @@ enum class AgentStatus(val label: String) {
 }
 
 enum class HarvestProfile(val label: String, val description: String) {
-  FAST_SCALP("Fast Scalp", "Secure profit earlier; keep emergency protection active."),
-  MOMENTUM("Momentum", "Scale out as momentum weakens."),
-  TREND_RIDE("Trend Ride", "Give strong trends more room before harvesting."),
-  ADAPTIVE("Adaptive", "QUANT adjusts harvest aggressiveness to market conditions.")
+  FAST_SCALP("Fast Scalp", "Tighter breakeven and trailing protection; manual TP and sell size stay unchanged."),
+  MOMENTUM("Momentum", "Widens protection in strong momentum and tightens it when momentum weakens."),
+  TREND_RIDE("Trend Ride", "Allows more room for strong trends before protective trailing exits."),
+  ADAPTIVE("Adaptive", "Balances volatility, momentum and liquidity when managing protective exits.")
 }
 
 enum class PositionStatus {
