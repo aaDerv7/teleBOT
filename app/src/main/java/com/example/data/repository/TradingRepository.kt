@@ -277,10 +277,10 @@ class TradingRepository(private val database: AppDatabase) {
     tokenImageUrl: String? = null,
     maxEntriesPerMint: Int = 3,
     maxExposurePerMintSol: Double = 1.5,
-    recoveryApproved: Boolean = false,
     principalSol: Double = investedSol,
     predictionId: String? = null,
-    totalSupply: Double? = null
+    totalSupply: Double? = null,
+    recoveryApproved: Boolean = false
   ): Result<PositionEntity> {
     return database.withTransaction {
       val activeForMint = positionDao.countActiveByContract(contractAddress, isPaper)
