@@ -1448,10 +1448,14 @@ class AgentOrchestrator(
       }
       if (previous.pnlSol <= 0.0) {
         val recovery = SequentialEntryRecoveryPolicy.evaluate(
-          previousClosedAtMillis = previous.closedAtMillis,
           closeReason = previous.closeReason,
-          netEvPct = report.expectedNetReturnPct,
-          nowMillis = System.currentTimeMillis()
+          marketRegime = report.marketRegime,
+          momentumPct = report.momentumPct,
+          volatilityPct = report.volatilityPct,
+          liquidityChangePct = report.liquidityChangePct,
+          probabilityProfit = report.probabilityProfit,
+          probabilityLoss = report.probabilityLoss,
+          netEvPct = report.expectedNetReturnPct
         )
         if (!recovery.allowed) {
           repository.addLog(AgentType.SNIPER, LogLevel.INFO,
