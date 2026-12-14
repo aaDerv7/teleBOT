@@ -252,6 +252,8 @@ class AgentOrchestrator(
   @Volatile private var gmgnSnapshotAnalyzer: GmgnSnapshotAnalyzer? = null
   @Volatile private var gmgnHostContainer: ViewGroup? = null
   private val gmgnScoutCooldowns = ConcurrentHashMap<String, Long>()
+  // Runtime deduplication for the REST trending lane only; PumpPortal → GMGN is intentionally untouched.
+  private val restScoutSeenMints = ConcurrentHashMap.newKeySet<String>()
 
   private val _status = MutableStateFlow(OrchestratorStatus())
   val status: StateFlow<OrchestratorStatus> = _status.asStateFlow()
@@ -553,12 +555,14 @@ class AgentOrchestrator(
             val mint = item.signal.contractAddress
             val mintLower = mint.lowercase(Locale.US)
             if (mintLower in activeMints || mintLower in recentAudits || mintLower in activeSnapshots) continue
+            if (mintLower in restScoutSeenMints) continue
             if (analystIntakeQueue.containsMint(mint)) continue
             val lastSeen = gmgnScoutCooldowns[mintLower]
             if (lastSeen != null && nowMs - lastSeen < GMGN_SCOUT_COOLDOWN_MS) continue
             if (isMintBlockedFromEntry(mint, isPaper = isPaper)) continue
 
             if (processScoutSignal(item.signal, cfg)) {
+              restScoutSeenMints.add(mintLower)
               gmgnScoutCooldowns[mintLower] = nowMs
               submitted++
             }
@@ -791,15 +795,8 @@ class AgentOrchestrator(
     if (config.scoutDiscoveryMode == ScoutDiscoveryMode.GMGN_TRENDING) return
     val mintLower = migration.mint.lowercase(Locale.US)
     if (isMintBlockedFromEntry(migration.mint, isPaper = !config.isLiveMode)) return
-    val nowMs = System.currentTimeMillis()
-    val lastDiscoveryAt = gmgnScoutCooldowns[mintLower]
-    val alreadyQueued = analystIntakeQueue.containsMint(migration.mint)
-    if (lastDiscoveryAt != null && nowMs - lastDiscoveryAt < GMGN_SCOUT_COOLDOWN_MS && !alreadyQueued) return
+    gmgnScoutCooldowns[mintLower] = System.currentTimeMillis()
     if (activeSnapshotLabels.keys.any { it.equals(migration.mint, ignoreCase = true) }) return
-    val alreadyAudited = synchronized(analystAuditsLock) {
-      _analystAudits.value.any { it.mint.equals(migration.mint, ignoreCase = true) }
-    }
-    if (alreadyAudited && !alreadyQueued) return
     val pool = when {
       migration.pool.contains("raydium", true) -> "Raydium"
       migration.pool.contains("pumpswap", true) || migration.pool.contains("pump_swap", true) || migration.pool.contains("pump-amm", true) -> "PumpSwap"
@@ -821,10 +818,8 @@ class AgentOrchestrator(
       poolAddressHint = migration.pool.takeIf { it.isNotBlank() && !it.equals("PumpSwap", true) && !it.equals("Raydium", true) },
       isPumpPortalMigration = true
     )
-    // Record cooldown only after successful intake; duplicate migration events are ignored above.
-    if (processScoutSignal(signal, config)) {
-      gmgnScoutCooldowns[mintLower] = nowMs
-    }
+    // Publish the pair to the UI/Analyst queue before writing non-critical log rows.
+    processScoutSignal(signal, config)
     repository.addLog(
       AgentType.SCOUT,
       LogLevel.INFO,
@@ -842,13 +837,6 @@ class AgentOrchestrator(
       return false
     }
     if (activeSnapshotLabels.keys.any { it.equals(signal.contractAddress, ignoreCase = true) }) return false
-    val isMigrationSignal = signal.isPumpPortalMigration || signal.migrationSignature != null
-    val alreadyQueued = analystIntakeQueue.containsMint(signal.contractAddress)
-    if (alreadyQueued && !isMigrationSignal) return false
-    val alreadyAudited = synchronized(analystAuditsLock) {
-      _analystAudits.value.any { it.mint.equals(signal.contractAddress, ignoreCase = true) }
-    }
-    if (alreadyAudited && !alreadyQueued) return false
     // Migration events identify tokens that have graduated to a DEX pool.
     // Analyst validates the actual pool and liquidity before any entry.
 
