@@ -6,55 +6,60 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SequentialEntryRecoveryPolicyTest {
-  @Test
-  fun lossCannotReenterBeforeCooldown() {
-    val decision = SequentialEntryRecoveryPolicy.evaluate(
-      previousClosedAtMillis = 100_000L,
-      closeReason = "TP",
-      netEvPct = 2.0,
-      nowMillis = 159_999L
-    )
-    assertFalse(decision.allowed)
+  private fun evaluate(
+    closeReason: String? = "ORDINARY_LOSS",
+    regime: String? = "BULLISH_MOMENTUM",
+    momentum: Double? = 2.0,
+    volatility: Double? = 3.0,
+    liquidity: Double? = 1.0,
+    pWin: Double? = 0.65,
+    pLoss: Double? = 0.20,
+    ev: Double? = 1.25
+  ) = SequentialEntryRecoveryPolicy.evaluate(
+    closeReason, regime, momentum, volatility, liquidity, pWin, pLoss, ev
+  )
+
+  @Test fun bullishHealthyMarketWithPositiveNetEvCanRecover() {
+    assertTrue(evaluate().allowed)
   }
 
-  @Test
-  fun ordinaryLossCanRecoverAfterCooldownWithPositiveNetEv() {
-    val decision = SequentialEntryRecoveryPolicy.evaluate(
-      previousClosedAtMillis = 100_000L,
-      closeReason = "TP",
-      netEvPct = 0.25,
-      nowMillis = 160_000L
-    )
-    assertTrue(decision.allowed)
+  @Test fun sidewaysOrBearishMarketCannotRecover() {
+    assertFalse(evaluate(regime = "SIDEWAYS").allowed)
+    assertFalse(evaluate(regime = "BEARISH_MOMENTUM").allowed)
   }
 
-  @Test
-  fun zeroOrNegativeNetEvCannotRecover() {
-    listOf(0.0, -0.1).forEach { ev ->
-      val decision = SequentialEntryRecoveryPolicy.evaluate(
-        previousClosedAtMillis = 100_000L,
-        closeReason = "TP",
-        netEvPct = ev,
-        nowMillis = 200_000L
-      )
-      assertFalse(decision.allowed)
-    }
+  @Test fun momentumMustReachExistingBullishThreshold() {
+    assertFalse(evaluate(momentum = 1.49).allowed)
   }
 
-  @Test
-  fun terminalRiskExitCannotRecoverEvenAfterCooldown() {
-    val decision = SequentialEntryRecoveryPolicy.evaluate(
-      previousClosedAtMillis = 100_000L,
-      closeReason = "LIQUIDITY_COLLAPSE",
-      netEvPct = 5.0,
-      nowMillis = 200_000L
-    )
-    assertFalse(decision.allowed)
+  @Test fun highVolatilityBlocksRecovery() {
+    assertFalse(evaluate(volatility = 8.0).allowed)
   }
 
-  @Test
-  fun missingTimestampOrNetEvFailsClosed() {
-    assertFalse(SequentialEntryRecoveryPolicy.evaluate(null, "TP", 1.0, 200_000L).allowed)
-    assertFalse(SequentialEntryRecoveryPolicy.evaluate(100_000L, "TP", null, 200_000L).allowed)
+  @Test fun decliningLiquidityBlocksRecovery() {
+    assertFalse(evaluate(liquidity = -0.01).allowed)
+  }
+
+  @Test fun profitProbabilityMustExceedLossProbability() {
+    assertFalse(evaluate(pWin = 0.40, pLoss = 0.45).allowed)
+  }
+
+  @Test fun zeroOrNegativeNetEvCannotRecover() {
+    assertFalse(evaluate(ev = 0.0).allowed)
+    assertFalse(evaluate(ev = -0.1).allowed)
+  }
+
+  @Test fun terminalRiskExitCannotRecoverEvenWithStrongSignals() {
+    assertFalse(evaluate(closeReason = "LIQUIDITY_COLLAPSE").allowed)
+    assertFalse(evaluate(closeReason = "BOT_STOP").allowed)
+  }
+
+  @Test fun missingOrInvalidMarketEvidenceFailsClosed() {
+    assertFalse(evaluate(regime = null).allowed)
+    assertFalse(evaluate(momentum = null).allowed)
+    assertFalse(evaluate(volatility = Double.NaN).allowed)
+    assertFalse(evaluate(liquidity = null).allowed)
+    assertFalse(evaluate(pWin = null).allowed)
+    assertFalse(evaluate(ev = null).allowed)
   }
 }
