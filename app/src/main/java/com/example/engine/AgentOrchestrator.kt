@@ -252,6 +252,8 @@ class AgentOrchestrator(
   @Volatile private var gmgnSnapshotAnalyzer: GmgnSnapshotAnalyzer? = null
   @Volatile private var gmgnHostContainer: ViewGroup? = null
   private val gmgnScoutCooldowns = ConcurrentHashMap<String, Long>()
+  // Runtime deduplication for the REST trending lane only; PumpPortal → GMGN is intentionally untouched.
+  private val restScoutSeenMints = ConcurrentHashMap.newKeySet<String>()
 
   private val _status = MutableStateFlow(OrchestratorStatus())
   val status: StateFlow<OrchestratorStatus> = _status.asStateFlow()
@@ -553,12 +555,14 @@ class AgentOrchestrator(
             val mint = item.signal.contractAddress
             val mintLower = mint.lowercase(Locale.US)
             if (mintLower in activeMints || mintLower in recentAudits || mintLower in activeSnapshots) continue
+            if (mintLower in restScoutSeenMints) continue
             if (analystIntakeQueue.containsMint(mint)) continue
             val lastSeen = gmgnScoutCooldowns[mintLower]
             if (lastSeen != null && nowMs - lastSeen < GMGN_SCOUT_COOLDOWN_MS) continue
             if (isMintBlockedFromEntry(mint, isPaper = isPaper)) continue
 
             if (processScoutSignal(item.signal, cfg)) {
+              restScoutSeenMints.add(mintLower)
               gmgnScoutCooldowns[mintLower] = nowMs
               submitted++
             }
