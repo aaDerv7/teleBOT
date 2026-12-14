@@ -297,8 +297,7 @@ class AgentOrchestrator(
 
   init {
     scope.launch {
-      val initial = preferences.agentConfigFlow.first()
-      _currentConfig.value = initial
+      val initial = preferences.agentConfigFlow.first()      _currentConfig.value = initial
       repository.ensureInitialized(initial.solPriceUsd)
       refreshCalibrationSummaryFromDb(if (initial.isLiveMode) "LIVE" else "PAPER")
       refreshBacktestTournamentSummary(initial, force = true)
@@ -597,7 +596,6 @@ class AgentOrchestrator(
         delay(nextDelayMs)
       }
     }
-
     intakeAndDiscoveryJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, gmgnMigrationDispatcherJob, restScoutDispatcherJob, gmgnScoutJob)
     pipelineJobs = intakeAndDiscoveryJobs + riskPollJob
   }
@@ -791,8 +789,15 @@ class AgentOrchestrator(
     if (config.scoutDiscoveryMode == ScoutDiscoveryMode.GMGN_TRENDING) return
     val mintLower = migration.mint.lowercase(Locale.US)
     if (isMintBlockedFromEntry(migration.mint, isPaper = !config.isLiveMode)) return
-    gmgnScoutCooldowns[mintLower] = System.currentTimeMillis()
+    val nowMs = System.currentTimeMillis()
+    val lastDiscoveryAt = gmgnScoutCooldowns[mintLower]
+    if (lastDiscoveryAt != null && nowMs - lastDiscoveryAt < GMGN_SCOUT_COOLDOWN_MS) return
+    if (analystIntakeQueue.containsMint(migration.mint)) return
     if (activeSnapshotLabels.keys.any { it.equals(migration.mint, ignoreCase = true) }) return
+    val alreadyAudited = synchronized(analystAuditsLock) {
+      _analystAudits.value.any { it.mint.equals(migration.mint, ignoreCase = true) }
+    }
+    if (alreadyAudited) return
     val pool = when {
       migration.pool.contains("raydium", true) -> "Raydium"
       migration.pool.contains("pumpswap", true) || migration.pool.contains("pump_swap", true) || migration.pool.contains("pump-amm", true) -> "PumpSwap"
@@ -814,8 +819,10 @@ class AgentOrchestrator(
       poolAddressHint = migration.pool.takeIf { it.isNotBlank() && !it.equals("PumpSwap", true) && !it.equals("Raydium", true) },
       isPumpPortalMigration = true
     )
-    // Publish the pair to the UI/Analyst queue before writing non-critical log rows.
-    processScoutSignal(signal, config)
+    // Record cooldown only after successful intake; duplicate migration events are ignored above.
+    if (processScoutSignal(signal, config)) {
+      gmgnScoutCooldowns[mintLower] = nowMs
+    }
     repository.addLog(
       AgentType.SCOUT,
       LogLevel.INFO,
@@ -833,6 +840,11 @@ class AgentOrchestrator(
       return false
     }
     if (activeSnapshotLabels.keys.any { it.equals(signal.contractAddress, ignoreCase = true) }) return false
+    if (analystIntakeQueue.containsMint(signal.contractAddress)) return false
+    val alreadyAudited = synchronized(analystAuditsLock) {
+      _analystAudits.value.any { it.mint.equals(signal.contractAddress, ignoreCase = true) }
+    }
+    if (alreadyAudited) return false
     // Migration events identify tokens that have graduated to a DEX pool.
     // Analyst validates the actual pool and liquidity before any entry.
 
@@ -898,7 +910,6 @@ class AgentOrchestrator(
       latestGmgnSummary = latestGmgnSummaryText
     )
   }
-
   private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
     if (stoppingInProgress || !config.engineEnabled) {
       recordGmgnSkipped(candidate, "Bot stopping or disabled before Analyst started")
@@ -1197,8 +1208,7 @@ class AgentOrchestrator(
     val auditSource = rug?.source ?: "Analyst"
     val analysisSourceLabel = if (auditSource.equals("RugCheck", ignoreCase = true) ||
       (mapped.klineCandleCount == 0 && mapped.completedModuleNames.size <= 2)
-    ) {
-      "Fast REST"
+    ) {      "Fast REST"
     } else {
       "GMGN"
     }
@@ -1497,8 +1507,7 @@ class AgentOrchestrator(
       report.mint
     )
     if (remainingMintExposure < 0.001) {
-      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "BUY BLOCKED • " + report.symbol + " max exposure reached (" + String.format(Locale.US, "%.3f", currentMintExposure) + "/" + String.format(Locale.US, "%.3f", exposureLimit) + " SOL)", report.mint)
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,        "BUY BLOCKED • " + report.symbol + " max exposure reached (" + String.format(Locale.US, "%.3f", currentMintExposure) + "/" + String.format(Locale.US, "%.3f", exposureLimit) + " SOL)", report.mint)
       return
     }
 
@@ -1797,8 +1806,7 @@ class AgentOrchestrator(
         return
       }
       val settlement = lightningClient.getWalletSettlement(signature, allocation.walletAddress, report.mint)
-      val actualSpendSol = settlement?.walletDeltaSol?.let { (-it).takeIf { spent -> spent > 0.0 } }
-      val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config.copy(priorityFeeSol = allocation.priorityFeeSol), allocation.entrySizeSol))
+      val actualSpendSol = settlement?.walletDeltaSol?.let { (-it).takeIf { spent -> spent > 0.0 } }      val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config.copy(priorityFeeSol = allocation.priorityFeeSol), allocation.entrySizeSol))
       if (settlement == null) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY SETTLEMENT UNAVAILABLE • using conservative estimated cost; verify transaction • ${signature.take(10)}…",
@@ -2097,8 +2105,7 @@ class AgentOrchestrator(
     val expectedIncrementalValueSol = config.tradeSizeSol * expectedReturn / 100.0 * probability
     if (!expectedIncrementalValueSol.isFinite() || expectedIncrementalValueSol <= 0.0) return@withLock false
 
-    suspend fun holdingSnapshot(position: PositionEntity): RotationHolding? {
-      val history = repository.getMarketTicks(position.contractAddress, 45)
+    suspend fun holdingSnapshot(position: PositionEntity): RotationHolding? {      val history = repository.getMarketTicks(position.contractAddress, 45)
       val latest = history.lastOrNull() ?: return null
       val now = System.currentTimeMillis()
       if (now - latest.timestampMillis !in 0L..5_000L || !latest.source.startsWith("JUPITER_V3")) return null
@@ -2397,8 +2404,7 @@ class AgentOrchestrator(
     }
 
     val weakest = heldScores.minByOrNull { it.second }
-    if (weakest == null) {
-      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+    if (weakest == null) {      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "CAPITAL OPPORTUNITY • ${candidate.symbol} score ${String.format(Locale.US, "%.1f", candidateScore)} • comparison unavailable (no fresh Jupiter RISK snapshot for held positions)",
         candidate.mint)
       return
@@ -2697,8 +2703,7 @@ class AgentOrchestrator(
       ))
       val submittedRow = repository.findPendingSellExecution(position.id)
         ?: if (submittedExecutionId > 0L) TradeExecutionEntity(
-          id = submittedExecutionId,
-          positionId = position.id,
+          id = submittedExecutionId,          positionId = position.id,
           contractAddress = position.contractAddress,
           symbol = position.symbol,
           side = "SELL",
@@ -2997,8 +3002,7 @@ class AgentOrchestrator(
             val chainBal = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
             if (chainBal != null && chainBal > 1e-9) {
               repository.updateExecution(pendingExec.copy(status = "FAILED", notes = "SELL transaction expired/dropped; tokens still in wallet."))
-              pendingLiveSellMeta.remove(position.id)
-              lastPendingSellReconcileAt.remove(position.id)
+              pendingLiveSellMeta.remove(position.id)              lastPendingSellReconcileAt.remove(position.id)
               repository.releasePositionSellClaim(position.id)
               repository.addLog(AgentType.RISK, LogLevel.WARN,
                 "PENDING SELL unlocked • tx expired and tokens remain on-chain", position.contractAddress)
@@ -3297,8 +3301,7 @@ class AgentOrchestrator(
           )
         }
       } else {
-        _status.value = _status.value.copy(
-          riskPoolCount = 0,
+        _status.value = _status.value.copy(          riskPoolCount = 0,
           riskLastError = if (walletStore.jupiterApiKey().isNullOrBlank()) "Missing Jupiter API key" else null
         )
       }
@@ -3597,8 +3600,7 @@ class AgentOrchestrator(
           DynamicExitTrigger.TIME_STOP -> "TIME_STOP"
           DynamicExitTrigger.TAKE_PROFIT -> "TP"
         }
-        val sellPercent = exitPlan.sellPercent
-        val fraction = sellPercent / 100.0
+        val sellPercent = exitPlan.sellPercent        val fraction = sellPercent / 100.0
         val exitLabel = if (sellPercent >= 100) "full exit 100%" else "partial TP exit $sellPercent%"
         val targetCumulativePct = updated.initialTokenAmount?.let {
           if (sellPercent >= 100) 100.0
@@ -3897,8 +3899,7 @@ class AgentOrchestrator(
     val sellAnchor = repository.getLatestLifecycleSnapshot(position.contractAddress, mode, "SELL")
     if (sellAnchor == null) {
       repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "RE-ENTRY BLOCKED • ${position.symbol} • last SELL snapshot unavailable", position.contractAddress)
-      return
+        "RE-ENTRY BLOCKED • ${position.symbol} • last SELL snapshot unavailable", position.contractAddress)      return
     }
 
     // Start a low-priority Jupiter refresh immediately, but never await it here.
@@ -4197,8 +4198,7 @@ class AgentOrchestrator(
       .put("profitCaptureEfficiencyPct", profitCaptureEfficiencyPct ?: JSONObject.NULL)
       .put("missedUpsideSol", missedUpsideSol ?: JSONObject.NULL)
       .put("marketContextSource", marketContextSource)
-      .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")
-    repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
+      .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")    repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
       positionId = positionId, mint = mint, symbol = symbol, mode = mode,
       eventType = eventType, timestampMillis = capturedAt,
       executionPriceSolPerToken = executionPriceSolPerToken,
