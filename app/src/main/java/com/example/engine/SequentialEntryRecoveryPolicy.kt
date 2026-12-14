@@ -33,15 +33,14 @@ internal object SequentialEntryRecoveryPolicy {
 
     val momentum = momentumPct?.takeIf { it.isFinite() }
       ?: return Decision(false, "recovery momentum unavailable")
-    if (momentum < MarketIntelligenceEngine.MOMENTUM_THRESHOLD_PCT) {
-      return Decision(false, "momentum below bullish threshold")
+    if (momentum <= 0.0) {
+      return Decision(false, "momentum has not turned positive")
     }
 
     val volatility = volatilityPct?.takeIf { it.isFinite() && it >= 0.0 }
       ?: return Decision(false, "recovery volatility unavailable")
-    if (volatility >= MarketIntelligenceEngine.HIGH_VOLATILITY_THRESHOLD_PCT) {
-      return Decision(false, "volatility remains in high-risk regime")
-    }
+    // The marketRegime above already applies MarketIntelligenceEngine's existing
+    // high-volatility boundary; this field is checked for valid evidence only.
 
     val liquidityChange = liquidityChangePct?.takeIf { it.isFinite() }
       ?: return Decision(false, "liquidity trend unavailable")
