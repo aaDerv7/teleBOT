@@ -279,7 +279,8 @@ class TradingRepository(private val database: AppDatabase) {
     maxExposurePerMintSol: Double = 1.5,
     principalSol: Double = investedSol,
     predictionId: String? = null,
-    totalSupply: Double? = null
+    totalSupply: Double? = null,
+    recoveryApproved: Boolean = false
   ): Result<PositionEntity> {
     return database.withTransaction {
       val activeForMint = positionDao.countActiveByContract(contractAddress, isPaper)
@@ -296,8 +297,11 @@ class TradingRepository(private val database: AppDatabase) {
       }
       if (completedEntries > 0) {
         val previous = positionDao.getLatestByContract(contractAddress, isPaper)
-        if (previous == null || previous.status != PositionStatus.CLOSED.name || previous.pnlSol <= 0.0) {
-          return@withTransaction Result.failure(IllegalStateException("Previous entry must be fully closed in net profit"))
+        if (previous == null || previous.status != PositionStatus.CLOSED.name) {
+          return@withTransaction Result.failure(IllegalStateException("Previous entry is not fully closed"))
+        }
+        if (previous.pnlSol <= 0.0 && !recoveryApproved) {
+          return@withTransaction Result.failure(IllegalStateException("Previous losing entry requires QUANT recovery approval"))
         }
       }
       val currentExposure = positionDao.sumActiveExposureByContract(contractAddress, isPaper)

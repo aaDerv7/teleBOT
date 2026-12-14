@@ -1438,12 +1438,31 @@ class AgentOrchestrator(
         "SEQUENCE HALTED • ${report.symbol} • previous terminal exit (STOP_LOSS / MAX_DRAWDOWN / LIQUIDITY_COLLAPSE / PANIC_SELL / BOT_STOP)", report.mint)
       return
     }
+    var recoveryApproved = false
     if (completedEntries > 0) {
       val previous = repository.getLatestEntryForMint(report.mint, isPaper)
-      if (previous == null || previous.status != "CLOSED" || previous.pnlSol <= 0.0) {
+      if (previous == null || previous.status != "CLOSED") {
         repository.addLog(AgentType.SNIPER, LogLevel.INFO,
-          "SEQUENTIAL ENTRY WAIT • ${report.symbol} • previous entry must close in net profit", report.mint)
+          "SEQUENTIAL ENTRY WAIT • ${report.symbol} • previous entry is not fully closed", report.mint)
         return
+      }
+      if (previous.pnlSol <= 0.0) {
+        val recovery = SequentialEntryRecoveryPolicy.evaluate(
+          closeReason = previous.closeReason,
+          marketRegime = report.marketRegime,
+          momentumPct = report.momentumPct,
+          volatilityPct = report.volatilityPct,
+          liquidityChangePct = report.liquidityChangePct,
+          probabilityProfit = report.probabilityProfit,
+          probabilityLoss = report.probabilityLoss,
+          netEvPct = report.expectedNetReturnPct
+        )
+        if (!recovery.allowed) {
+          repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+            "SEQUENTIAL ENTRY RECOVERY WAIT • ${report.symbol} • ${recovery.reason}", report.mint)
+          return
+        }
+        recoveryApproved = true
       }
     }
 
@@ -1587,6 +1606,7 @@ class AgentOrchestrator(
         solPriceUsd = effectiveConfig.solPriceUsd, tokenName = report.tokenName, tokenImageUrl = report.imageUrl,
         maxEntriesPerMint = effectiveConfig.maxEntriesPerMint,
         maxExposurePerMintSol = exposureLimit,
+        recoveryApproved = recoveryApproved,
         principalSol = entrySizeSol,
         predictionId = report.predictionId,
         totalSupply = entrySupply
@@ -1791,6 +1811,7 @@ class AgentOrchestrator(
         report.mint, report.symbol, pool, entryMc, recordedCostSol, false,
         effectiveConfig.solPriceUsd, report.tokenName, report.imageUrl, effectiveConfig.maxEntriesPerMint,
         exposureLimit, allocation.entrySizeSol,
+        recoveryApproved = recoveryApproved,
         predictionId = report.predictionId,
         totalSupply = entrySupply
       )
