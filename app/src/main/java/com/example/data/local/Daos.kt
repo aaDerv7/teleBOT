@@ -27,16 +27,16 @@ interface PositionDao {
   @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")
   suspend fun countActiveByContract(ca: String, isPaper: Boolean): Int
 
-  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND openedAtMillis > CASE WHEN :isPaper THEN COALESCE((SELECT MAX(closedAtMillis) FROM positions WHERE isPaper = 1 AND closeReason = 'PAPER_RESET'), 0) ELSE 0 END")
+  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper")
   suspend fun countAllByContract(ca: String, isPaper: Boolean): Int
 
   @Query("SELECT COUNT(*) FROM positions WHERE isPaper = :isPaper")
   suspend fun countAllForMode(isPaper: Boolean): Int
 
-  @Query("SELECT * FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND openedAtMillis > CASE WHEN :isPaper THEN COALESCE((SELECT MAX(closedAtMillis) FROM positions WHERE isPaper = 1 AND closeReason = 'PAPER_RESET'), 0) ELSE 0 END ORDER BY openedAtMillis DESC, id DESC LIMIT 1")
+  @Query("SELECT * FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper ORDER BY openedAtMillis DESC, id DESC LIMIT 1")
   suspend fun getLatestByContract(ca: String, isPaper: Boolean): PositionEntity?
 
-  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND UPPER(COALESCE(closeReason, '')) IN ('SL', 'STOP_LOSS', 'MAX_DRAWDOWN', 'LIQUIDITY_COLLAPSE', 'PANIC_SELL', 'BOT_STOP') AND openedAtMillis > CASE WHEN :isPaper THEN COALESCE((SELECT MAX(closedAtMillis) FROM positions WHERE isPaper = 1 AND closeReason = 'PAPER_RESET'), 0) ELSE 0 END")
+  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND UPPER(COALESCE(closeReason, '')) IN ('SL', 'STOP_LOSS', 'MAX_DRAWDOWN', 'LIQUIDITY_COLLAPSE', 'PANIC_SELL', 'BOT_STOP')")
   suspend fun countTerminalExitByContract(ca: String, isPaper: Boolean): Int
 
   @Query("SELECT COALESCE(SUM(principalSol), 0) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")
