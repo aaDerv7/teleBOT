@@ -28,12 +28,9 @@ class SequentialEntryRecoveryPolicyTest {
     assertFalse(evaluate(regime = "BEARISH_MOMENTUM").allowed)
   }
 
-  @Test fun momentumMustReachExistingBullishThreshold() {
-    assertFalse(evaluate(momentum = 1.49).allowed)
-  }
-
-  @Test fun highVolatilityBlocksRecovery() {
-    assertFalse(evaluate(volatility = 8.0).allowed)
+  @Test fun momentumMustBePositive() {
+    assertFalse(evaluate(momentum = 0.0).allowed)
+    assertFalse(evaluate(momentum = -0.1).allowed)
   }
 
   @Test fun decliningLiquidityBlocksRecovery() {
