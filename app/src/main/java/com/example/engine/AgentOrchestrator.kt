@@ -297,7 +297,9 @@ class AgentOrchestrator(
 
   init {
     scope.launch {
-      val initial = preferences.agentConfigFlow.first()      _currentConfig.value = initial      repository.ensureInitialized(initial.solPriceUsd)
+      val initial = preferences.agentConfigFlow.first()
+      _currentConfig.value = initial
+      repository.ensureInitialized(initial.solPriceUsd)
       refreshCalibrationSummaryFromDb(if (initial.isLiveMode) "LIVE" else "PAPER")
       refreshBacktestTournamentSummary(initial, force = true)
       var lastModeIsLive: Boolean? = initial.isLiveMode
@@ -595,8 +597,10 @@ class AgentOrchestrator(
         delay(nextDelayMs)
       }
     }
+
     intakeAndDiscoveryJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, gmgnMigrationDispatcherJob, restScoutDispatcherJob, gmgnScoutJob)
-    pipelineJobs = intakeAndDiscoveryJobs + riskPollJob  }
+    pipelineJobs = intakeAndDiscoveryJobs + riskPollJob
+  }
 
   fun stop() {
     scope.launch {
@@ -897,7 +901,8 @@ class AgentOrchestrator(
   private fun refreshSnapshotStatusBanner(
     activeSymbol: String? = null,
     progressText: String? = null
-  ) {    val activeCount = activeGmgnCounter.get().coerceAtLeast(0) + activeRestCounter.get().coerceAtLeast(0)
+  ) {
+    val activeCount = activeGmgnCounter.get().coerceAtLeast(0) + activeRestCounter.get().coerceAtLeast(0)
     val queuedCount = queuedGmgnCounter.get().coerceAtLeast(0) + queuedRestCounter.get().coerceAtLeast(0)
     val fallbackLabel = activeSnapshotLabels.values.firstOrNull()
     _status.value = _status.value.copy(
@@ -909,6 +914,7 @@ class AgentOrchestrator(
       latestGmgnSummary = latestGmgnSummaryText
     )
   }
+
   private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
     if (stoppingInProgress || !config.engineEnabled) {
       recordGmgnSkipped(candidate, "Bot stopping or disabled before Analyst started")
@@ -1197,6 +1203,7 @@ class AgentOrchestrator(
     val riskLevel = rug?.riskLevel ?: if (!mapped.snapshotComplete) "Incomplete" else "Checking"
     val decision = mapped.decision
     val reasons = mapped.reasons
+
     val resolvedTotalSupply = market.totalSupply
       ?: if (market.marketCapUsd > 0.0 && market.priceUsd > 0.0) {
         market.marketCapUsd / market.priceUsd
@@ -1206,7 +1213,8 @@ class AgentOrchestrator(
     val auditSource = rug?.source ?: "Analyst"
     val analysisSourceLabel = if (auditSource.equals("RugCheck", ignoreCase = true) ||
       (mapped.klineCandleCount == 0 && mapped.completedModuleNames.size <= 2)
-    ) {      "Fast REST"
+    ) {
+      "Fast REST"
     } else {
       "GMGN"
     }
@@ -1495,7 +1503,8 @@ class AgentOrchestrator(
     // is dynamically reduced to the largest pool-supported amount under Max Price Impact.
     val exposureCeiling = effectiveConfig.maxExposurePerMintSol.coerceIn(0.001, 100.0)
     val exposureLimit = minOf(
-      exposureCeiling,      capEntryByMaxPriceImpact(report, exposureCeiling, effectiveConfig)
+      exposureCeiling,
+      capEntryByMaxPriceImpact(report, exposureCeiling, effectiveConfig)
     )
     val remainingMintExposure = (exposureLimit - currentMintExposure).coerceAtLeast(0.0)
     repository.addLog(
@@ -1504,7 +1513,8 @@ class AgentOrchestrator(
       report.mint
     )
     if (remainingMintExposure < 0.001) {
-      repository.addLog(AgentType.SNIPER, LogLevel.WARN,        "BUY BLOCKED • " + report.symbol + " max exposure reached (" + String.format(Locale.US, "%.3f", currentMintExposure) + "/" + String.format(Locale.US, "%.3f", exposureLimit) + " SOL)", report.mint)
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "BUY BLOCKED • " + report.symbol + " max exposure reached (" + String.format(Locale.US, "%.3f", currentMintExposure) + "/" + String.format(Locale.US, "%.3f", exposureLimit) + " SOL)", report.mint)
       return
     }
 
@@ -1794,7 +1804,8 @@ class AgentOrchestrator(
       val buyConfirmed = lightningClient.awaitConfirmation(signature)
       recentConfirmationLatencyMs = (System.currentTimeMillis() - submissionStartedAt).coerceAtLeast(0L)
       if (!buyConfirmed) {
-        // The transaction may have landed despite a confirmation timeout. Keep its        // reservation for this process session rather than risk double-spending.
+        // The transaction may have landed despite a confirmation timeout. Keep its
+        // reservation for this process session rather than risk double-spending.
         releaseReservation = false
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY confirmation timeout; funds remain reserved until app restart/reconciliation • ${signature.take(10)}…",
@@ -1802,7 +1813,8 @@ class AgentOrchestrator(
         return
       }
       val settlement = lightningClient.getWalletSettlement(signature, allocation.walletAddress, report.mint)
-      val actualSpendSol = settlement?.walletDeltaSol?.let { (-it).takeIf { spent -> spent > 0.0 } }      val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config.copy(priorityFeeSol = allocation.priorityFeeSol), allocation.entrySizeSol))
+      val actualSpendSol = settlement?.walletDeltaSol?.let { (-it).takeIf { spent -> spent > 0.0 } }
+      val recordedCostSol = actualSpendSol ?: (allocation.entrySizeSol + estimatedSideFeeSol(config.copy(priorityFeeSol = allocation.priorityFeeSol), allocation.entrySizeSol))
       if (settlement == null) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY SETTLEMENT UNAVAILABLE • using conservative estimated cost; verify transaction • ${signature.take(10)}…",
@@ -2093,14 +2105,16 @@ class AgentOrchestrator(
       liquidityChangePct = freshCandidate.liquidityChangePct,
       riskScore = freshCandidate.riskScore,
       riskLevel = freshCandidate.riskLevel
-    ) ?: return@withLock false    val expectedReturn = freshCandidate.expectedNetReturnPct?.takeIf { it.isFinite() && it > 0.0 }
+    ) ?: return@withLock false
+    val expectedReturn = freshCandidate.expectedNetReturnPct?.takeIf { it.isFinite() && it > 0.0 }
       ?: return@withLock false
     val probability = freshCandidate.probabilityProfit?.takeIf { it.isFinite() && it in 0.0..1.0 }
       ?: return@withLock false
     val expectedIncrementalValueSol = config.tradeSizeSol * expectedReturn / 100.0 * probability
     if (!expectedIncrementalValueSol.isFinite() || expectedIncrementalValueSol <= 0.0) return@withLock false
 
-    suspend fun holdingSnapshot(position: PositionEntity): RotationHolding? {      val history = repository.getMarketTicks(position.contractAddress, 45)
+    suspend fun holdingSnapshot(position: PositionEntity): RotationHolding? {
+      val history = repository.getMarketTicks(position.contractAddress, 45)
       val latest = history.lastOrNull() ?: return null
       val now = System.currentTimeMillis()
       if (now - latest.timestampMillis !in 0L..5_000L || !latest.source.startsWith("JUPITER_V3")) return null
@@ -2392,13 +2406,15 @@ class AgentOrchestrator(
         volatilityPct = features.volatilityPct,
         liquidityChangePct = features.liquidityChangePct,
         maxFavorableExcursionPct = position.maxFavorableExcursionPct,
-        holdDurationMillis = (now - position.openedAtMillis).coerceAtLeast(0L),        cumulativeSoldPct = position.cumulativeSoldPct
+        holdDurationMillis = (now - position.openedAtMillis).coerceAtLeast(0L),
+        cumulativeSoldPct = position.cumulativeSoldPct
       ) ?: return@mapNotNull null
       position to score
     }
 
     val weakest = heldScores.minByOrNull { it.second }
-    if (weakest == null) {      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
+    if (weakest == null) {
+      repository.addLog(AgentType.SNIPER, LogLevel.INFO,
         "CAPITAL OPPORTUNITY • ${candidate.symbol} score ${String.format(Locale.US, "%.1f", candidateScore)} • comparison unavailable (no fresh Jupiter RISK snapshot for held positions)",
         candidate.mint)
       return
@@ -2691,12 +2707,14 @@ class AgentOrchestrator(
         requestedSlippagePct = executionQuote.slippagePct,
         requestedPriorityFeeSol = executionQuote.priorityFeeSol,
         estimatedPriceImpactPct = estimatePriceImpactPct(sellLiquidityUsd, position.principalSol * percent / 100.0, config),
-        liquiditySnapshotUsd = sellLiquidityUsd,        transactionSignature = signature,
+        liquiditySnapshotUsd = sellLiquidityUsd,
+        transactionSignature = signature,
         notes = "SELL $percent% ($reason) submitted; awaiting confirmation."
       ))
       val submittedRow = repository.findPendingSellExecution(position.id)
         ?: if (submittedExecutionId > 0L) TradeExecutionEntity(
-          id = submittedExecutionId,          positionId = position.id,
+          id = submittedExecutionId,
+          positionId = position.id,
           contractAddress = position.contractAddress,
           symbol = position.symbol,
           side = "SELL",
@@ -2990,11 +3008,13 @@ class AgentOrchestrator(
         }
         SignatureChainState.PENDING, SignatureChainState.UNKNOWN -> {
           val ageMs = nowMs - pendingExec.timestampMillis
-          val expired = ageMs > 90_000L || (manualTrigger && chainState == SignatureChainState.UNKNOWN && ageMs > 25_000L)          if (expired) {
+          val expired = ageMs > 90_000L || (manualTrigger && chainState == SignatureChainState.UNKNOWN && ageMs > 25_000L)
+          if (expired) {
             val chainBal = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
             if (chainBal != null && chainBal > 1e-9) {
               repository.updateExecution(pendingExec.copy(status = "FAILED", notes = "SELL transaction expired/dropped; tokens still in wallet."))
-              pendingLiveSellMeta.remove(position.id)              lastPendingSellReconcileAt.remove(position.id)
+              pendingLiveSellMeta.remove(position.id)
+              lastPendingSellReconcileAt.remove(position.id)
               repository.releasePositionSellClaim(position.id)
               repository.addLog(AgentType.RISK, LogLevel.WARN,
                 "PENDING SELL unlocked • tx expired and tokens remain on-chain", position.contractAddress)
@@ -3289,10 +3309,12 @@ class AgentOrchestrator(
         } else {
           _status.value = _status.value.copy(
             riskPoolCount = 0,
-            riskLastError = solBatch.errorMessage          )
+            riskLastError = solBatch.errorMessage
+          )
         }
       } else {
-        _status.value = _status.value.copy(          riskPoolCount = 0,
+        _status.value = _status.value.copy(
+          riskPoolCount = 0,
           riskLastError = if (walletStore.jupiterApiKey().isNullOrBlank()) "Missing Jupiter API key" else null
         )
       }
@@ -3588,9 +3610,11 @@ class AgentOrchestrator(
           DynamicExitTrigger.STOP_LOSS -> "SL"
           DynamicExitTrigger.BREAKEVEN_STOP -> "BREAKEVEN_STOP"
           DynamicExitTrigger.TRAILING_STOP -> "TRAILING_STOP"
-          DynamicExitTrigger.TIME_STOP -> "TIME_STOP"          DynamicExitTrigger.TAKE_PROFIT -> "TP"
+          DynamicExitTrigger.TIME_STOP -> "TIME_STOP"
+          DynamicExitTrigger.TAKE_PROFIT -> "TP"
         }
-        val sellPercent = exitPlan.sellPercent        val fraction = sellPercent / 100.0
+        val sellPercent = exitPlan.sellPercent
+        val fraction = sellPercent / 100.0
         val exitLabel = if (sellPercent >= 100) "full exit 100%" else "partial TP exit $sellPercent%"
         val targetCumulativePct = updated.initialTokenAmount?.let {
           if (sellPercent >= 100) 100.0
@@ -3887,8 +3911,10 @@ class AgentOrchestrator(
     }
     val mode = if (position.isPaper) "PAPER" else "LIVE"
     val sellAnchor = repository.getLatestLifecycleSnapshot(position.contractAddress, mode, "SELL")
-    if (sellAnchor == null) {      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-        "RE-ENTRY BLOCKED • ${position.symbol} • last SELL snapshot unavailable", position.contractAddress)      return
+    if (sellAnchor == null) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "RE-ENTRY BLOCKED • ${position.symbol} • last SELL snapshot unavailable", position.contractAddress)
+      return
     }
 
     // Start a low-priority Jupiter refresh immediately, but never await it here.
@@ -4186,7 +4212,9 @@ class AgentOrchestrator(
       .put("peakMarketCapUsd", peakMarketCapUsd ?: JSONObject.NULL)
       .put("profitCaptureEfficiencyPct", profitCaptureEfficiencyPct ?: JSONObject.NULL)
       .put("missedUpsideSol", missedUpsideSol ?: JSONObject.NULL)
-      .put("marketContextSource", marketContextSource)      .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")    repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
+      .put("marketContextSource", marketContextSource)
+      .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")
+    repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
       positionId = positionId, mint = mint, symbol = symbol, mode = mode,
       eventType = eventType, timestampMillis = capturedAt,
       executionPriceSolPerToken = executionPriceSolPerToken,
