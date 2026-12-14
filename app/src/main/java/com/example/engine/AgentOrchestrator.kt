@@ -297,8 +297,7 @@ class AgentOrchestrator(
 
   init {
     scope.launch {
-      val initial = preferences.agentConfigFlow.first()      _currentConfig.value = initial
-      repository.ensureInitialized(initial.solPriceUsd)
+      val initial = preferences.agentConfigFlow.first()      _currentConfig.value = initial      repository.ensureInitialized(initial.solPriceUsd)
       refreshCalibrationSummaryFromDb(if (initial.isLiveMode) "LIVE" else "PAPER")
       refreshBacktestTournamentSummary(initial, force = true)
       var lastModeIsLive: Boolean? = initial.isLiveMode
@@ -597,8 +596,7 @@ class AgentOrchestrator(
       }
     }
     intakeAndDiscoveryJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, gmgnMigrationDispatcherJob, restScoutDispatcherJob, gmgnScoutJob)
-    pipelineJobs = intakeAndDiscoveryJobs + riskPollJob
-  }
+    pipelineJobs = intakeAndDiscoveryJobs + riskPollJob  }
 
   fun stop() {
     scope.launch {
@@ -791,13 +789,13 @@ class AgentOrchestrator(
     if (isMintBlockedFromEntry(migration.mint, isPaper = !config.isLiveMode)) return
     val nowMs = System.currentTimeMillis()
     val lastDiscoveryAt = gmgnScoutCooldowns[mintLower]
-    if (lastDiscoveryAt != null && nowMs - lastDiscoveryAt < GMGN_SCOUT_COOLDOWN_MS) return
-    if (analystIntakeQueue.containsMint(migration.mint)) return
+    val alreadyQueued = analystIntakeQueue.containsMint(migration.mint)
+    if (lastDiscoveryAt != null && nowMs - lastDiscoveryAt < GMGN_SCOUT_COOLDOWN_MS && !alreadyQueued) return
     if (activeSnapshotLabels.keys.any { it.equals(migration.mint, ignoreCase = true) }) return
     val alreadyAudited = synchronized(analystAuditsLock) {
       _analystAudits.value.any { it.mint.equals(migration.mint, ignoreCase = true) }
     }
-    if (alreadyAudited) return
+    if (alreadyAudited && !alreadyQueued) return
     val pool = when {
       migration.pool.contains("raydium", true) -> "Raydium"
       migration.pool.contains("pumpswap", true) || migration.pool.contains("pump_swap", true) || migration.pool.contains("pump-amm", true) -> "PumpSwap"
@@ -840,11 +838,13 @@ class AgentOrchestrator(
       return false
     }
     if (activeSnapshotLabels.keys.any { it.equals(signal.contractAddress, ignoreCase = true) }) return false
-    if (analystIntakeQueue.containsMint(signal.contractAddress)) return false
+    val isMigrationSignal = signal.isPumpPortalMigration || signal.migrationSignature != null
+    val alreadyQueued = analystIntakeQueue.containsMint(signal.contractAddress)
+    if (alreadyQueued && !isMigrationSignal) return false
     val alreadyAudited = synchronized(analystAuditsLock) {
       _analystAudits.value.any { it.mint.equals(signal.contractAddress, ignoreCase = true) }
     }
-    if (alreadyAudited) return false
+    if (alreadyAudited && !alreadyQueued) return false
     // Migration events identify tokens that have graduated to a DEX pool.
     // Analyst validates the actual pool and liquidity before any entry.
 
@@ -897,8 +897,7 @@ class AgentOrchestrator(
   private fun refreshSnapshotStatusBanner(
     activeSymbol: String? = null,
     progressText: String? = null
-  ) {
-    val activeCount = activeGmgnCounter.get().coerceAtLeast(0) + activeRestCounter.get().coerceAtLeast(0)
+  ) {    val activeCount = activeGmgnCounter.get().coerceAtLeast(0) + activeRestCounter.get().coerceAtLeast(0)
     val queuedCount = queuedGmgnCounter.get().coerceAtLeast(0) + queuedRestCounter.get().coerceAtLeast(0)
     val fallbackLabel = activeSnapshotLabels.values.firstOrNull()
     _status.value = _status.value.copy(
@@ -1198,7 +1197,6 @@ class AgentOrchestrator(
     val riskLevel = rug?.riskLevel ?: if (!mapped.snapshotComplete) "Incomplete" else "Checking"
     val decision = mapped.decision
     val reasons = mapped.reasons
-
     val resolvedTotalSupply = market.totalSupply
       ?: if (market.marketCapUsd > 0.0 && market.priceUsd > 0.0) {
         market.marketCapUsd / market.priceUsd
@@ -1497,8 +1495,7 @@ class AgentOrchestrator(
     // is dynamically reduced to the largest pool-supported amount under Max Price Impact.
     val exposureCeiling = effectiveConfig.maxExposurePerMintSol.coerceIn(0.001, 100.0)
     val exposureLimit = minOf(
-      exposureCeiling,
-      capEntryByMaxPriceImpact(report, exposureCeiling, effectiveConfig)
+      exposureCeiling,      capEntryByMaxPriceImpact(report, exposureCeiling, effectiveConfig)
     )
     val remainingMintExposure = (exposureLimit - currentMintExposure).coerceAtLeast(0.0)
     repository.addLog(
@@ -1797,8 +1794,7 @@ class AgentOrchestrator(
       val buyConfirmed = lightningClient.awaitConfirmation(signature)
       recentConfirmationLatencyMs = (System.currentTimeMillis() - submissionStartedAt).coerceAtLeast(0L)
       if (!buyConfirmed) {
-        // The transaction may have landed despite a confirmation timeout. Keep its
-        // reservation for this process session rather than risk double-spending.
+        // The transaction may have landed despite a confirmation timeout. Keep its        // reservation for this process session rather than risk double-spending.
         releaseReservation = false
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
           "BUY confirmation timeout; funds remain reserved until app restart/reconciliation • ${signature.take(10)}…",
@@ -2097,8 +2093,7 @@ class AgentOrchestrator(
       liquidityChangePct = freshCandidate.liquidityChangePct,
       riskScore = freshCandidate.riskScore,
       riskLevel = freshCandidate.riskLevel
-    ) ?: return@withLock false
-    val expectedReturn = freshCandidate.expectedNetReturnPct?.takeIf { it.isFinite() && it > 0.0 }
+    ) ?: return@withLock false    val expectedReturn = freshCandidate.expectedNetReturnPct?.takeIf { it.isFinite() && it > 0.0 }
       ?: return@withLock false
     val probability = freshCandidate.probabilityProfit?.takeIf { it.isFinite() && it in 0.0..1.0 }
       ?: return@withLock false
@@ -2397,8 +2392,7 @@ class AgentOrchestrator(
         volatilityPct = features.volatilityPct,
         liquidityChangePct = features.liquidityChangePct,
         maxFavorableExcursionPct = position.maxFavorableExcursionPct,
-        holdDurationMillis = (now - position.openedAtMillis).coerceAtLeast(0L),
-        cumulativeSoldPct = position.cumulativeSoldPct
+        holdDurationMillis = (now - position.openedAtMillis).coerceAtLeast(0L),        cumulativeSoldPct = position.cumulativeSoldPct
       ) ?: return@mapNotNull null
       position to score
     }
@@ -2697,8 +2691,7 @@ class AgentOrchestrator(
         requestedSlippagePct = executionQuote.slippagePct,
         requestedPriorityFeeSol = executionQuote.priorityFeeSol,
         estimatedPriceImpactPct = estimatePriceImpactPct(sellLiquidityUsd, position.principalSol * percent / 100.0, config),
-        liquiditySnapshotUsd = sellLiquidityUsd,
-        transactionSignature = signature,
+        liquiditySnapshotUsd = sellLiquidityUsd,        transactionSignature = signature,
         notes = "SELL $percent% ($reason) submitted; awaiting confirmation."
       ))
       val submittedRow = repository.findPendingSellExecution(position.id)
@@ -2997,8 +2990,7 @@ class AgentOrchestrator(
         }
         SignatureChainState.PENDING, SignatureChainState.UNKNOWN -> {
           val ageMs = nowMs - pendingExec.timestampMillis
-          val expired = ageMs > 90_000L || (manualTrigger && chainState == SignatureChainState.UNKNOWN && ageMs > 25_000L)
-          if (expired) {
+          val expired = ageMs > 90_000L || (manualTrigger && chainState == SignatureChainState.UNKNOWN && ageMs > 25_000L)          if (expired) {
             val chainBal = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
             if (chainBal != null && chainBal > 1e-9) {
               repository.updateExecution(pendingExec.copy(status = "FAILED", notes = "SELL transaction expired/dropped; tokens still in wallet."))
@@ -3297,8 +3289,7 @@ class AgentOrchestrator(
         } else {
           _status.value = _status.value.copy(
             riskPoolCount = 0,
-            riskLastError = solBatch.errorMessage
-          )
+            riskLastError = solBatch.errorMessage          )
         }
       } else {
         _status.value = _status.value.copy(          riskPoolCount = 0,
@@ -3597,8 +3588,7 @@ class AgentOrchestrator(
           DynamicExitTrigger.STOP_LOSS -> "SL"
           DynamicExitTrigger.BREAKEVEN_STOP -> "BREAKEVEN_STOP"
           DynamicExitTrigger.TRAILING_STOP -> "TRAILING_STOP"
-          DynamicExitTrigger.TIME_STOP -> "TIME_STOP"
-          DynamicExitTrigger.TAKE_PROFIT -> "TP"
+          DynamicExitTrigger.TIME_STOP -> "TIME_STOP"          DynamicExitTrigger.TAKE_PROFIT -> "TP"
         }
         val sellPercent = exitPlan.sellPercent        val fraction = sellPercent / 100.0
         val exitLabel = if (sellPercent >= 100) "full exit 100%" else "partial TP exit $sellPercent%"
@@ -3897,8 +3887,7 @@ class AgentOrchestrator(
     }
     val mode = if (position.isPaper) "PAPER" else "LIVE"
     val sellAnchor = repository.getLatestLifecycleSnapshot(position.contractAddress, mode, "SELL")
-    if (sellAnchor == null) {
-      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+    if (sellAnchor == null) {      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
         "RE-ENTRY BLOCKED • ${position.symbol} • last SELL snapshot unavailable", position.contractAddress)      return
     }
 
@@ -4197,8 +4186,7 @@ class AgentOrchestrator(
       .put("peakMarketCapUsd", peakMarketCapUsd ?: JSONObject.NULL)
       .put("profitCaptureEfficiencyPct", profitCaptureEfficiencyPct ?: JSONObject.NULL)
       .put("missedUpsideSol", missedUpsideSol ?: JSONObject.NULL)
-      .put("marketContextSource", marketContextSource)
-      .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")    repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
+      .put("marketContextSource", marketContextSource)      .put("executionSource", if (mode == "LIVE") "confirmed Solana transaction settlement" else "paper simulation")    repository.recordLifecycleSnapshot(TradeLifecycleSnapshotEntity(
       positionId = positionId, mint = mint, symbol = symbol, mode = mode,
       eventType = eventType, timestampMillis = capturedAt,
       executionPriceSolPerToken = executionPriceSolPerToken,
