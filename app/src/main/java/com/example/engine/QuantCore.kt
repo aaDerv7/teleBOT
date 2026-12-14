@@ -45,8 +45,8 @@ object MarketIntelligenceEngine {
   const val DEFAULT_WINDOW_MILLIS = 15_000L
   const val MIN_WINDOW_MILLIS = 5_000L
   private const val MIN_SAMPLES = 4
-  private const val HIGH_VOLATILITY_THRESHOLD_PCT = 8.0
-  private const val MOMENTUM_THRESHOLD_PCT = 1.5
+  const val HIGH_VOLATILITY_THRESHOLD_PCT = 8.0
+  const val MOMENTUM_THRESHOLD_PCT = 1.5
 
   fun analyze(
     ticks: List<MarketTick>,
