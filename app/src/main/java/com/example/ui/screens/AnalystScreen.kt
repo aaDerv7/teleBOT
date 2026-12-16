@@ -74,8 +74,8 @@ fun AnalystScreen(
       horizontalArrangement = Arrangement.SpaceBetween
     ) {
       Column {
-        Text("HYBRID ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-        Text("Fast REST (DexScreener + RugCheck) • GMGN PumpPortal", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("GMGN ANALYST", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+        Text("GMGN Direct HTTPS • 1 Coin = 1 Request (~3 RPS)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
       }
       Surface(
         color = TerminalSurface,
@@ -92,7 +92,7 @@ fun AnalystScreen(
       }
     }
     Spacer(Modifier.height(10.dp))
-    // Live Semaphore(2) GMGN Snapshot Status Banner
+    // Live Semaphore(1) GMGN Analyst Status Banner
     Surface(
       color = TerminalSurface,
       shape = RoundedCornerShape(10.dp),
@@ -116,7 +116,7 @@ fun AnalystScreen(
             fontWeight = FontWeight.SemiBold
           )
           Text(
-            text = "Workers: ${orchestratorStatus.activeSnapshotCount}/4 active • ${orchestratorStatus.queuedSnapshotCount} queued",
+            text = "Worker: ${orchestratorStatus.activeSnapshotCount}/1 active • ${orchestratorStatus.queuedSnapshotCount} queued",
             color = TextSecondary,
             style = MaterialTheme.typography.labelSmall
           )
@@ -250,13 +250,10 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Liquidity", audit.liquidityUsd?.let { "$${compact(it)}" } ?: "—")
         Metric("Market Cap", audit.marketCapUsd?.let { "$${compact(it)}" } ?: "—")
+        val change1m = audit.priceChange1mPct ?: audit.momentumPct
         Metric(
-          if (audit.klineCandleCount > 0) "1m Kline" else "5m Change",
-          when {
-            audit.klineCandleCount > 0 -> "${audit.klineCandleCount} bars (${audit.klineMomentumPct?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"})"
-            audit.momentumPct != null -> String.format(Locale.US, "%+.1f%%", audit.momentumPct)
-            else -> "—"
-          }
+          "1m Change",
+          change1m?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"
         )
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

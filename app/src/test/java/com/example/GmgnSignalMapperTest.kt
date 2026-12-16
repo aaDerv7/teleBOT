@@ -10,8 +10,10 @@ import org.junit.Test
 
 class GmgnSignalMapperTest {
 
-  private fun completeCleanResult(mint: String = "So11111111111111111111111111111111111111112"): TokenAnalysisResult {
-    val now = 1_700_000_000_000L
+  private fun completeCleanResult(
+    mint: String = "So11111111111111111111111111111111111111112",
+    priceChange1mPct: Double? = 14.5
+  ): TokenAnalysisResult {
     return TokenAnalysisResult(
       contractAddress = mint,
       info = TokenInfo(
@@ -25,7 +27,8 @@ class GmgnSignalMapperTest {
         sellsCount = 60,
         holderCount = 420,
         devAddress = "DevWallet1111111111111111111111111111111111",
-        devHoldingPercent = 1.5
+        devHoldingPercent = 1.5,
+        priceChange1mPct = priceChange1mPct
       ),
       pool = TokenPool(
         poolAddress = "PoolAddr1111111111111111111111111111111111",
@@ -41,19 +44,6 @@ class GmgnSignalMapperTest {
         isMintable = false,
         isFreezable = false,
         isLpBurned = true
-      ),
-      kline = MarketKline(
-        candles = (0 until 6).map { i ->
-          val base = 0.0000500 + i * 0.0000004
-          Candle(
-            timestamp = now + i * 60_000L,
-            open = base,
-            high = base * 1.008,
-            low = base * 0.998,
-            close = base * 1.005,
-            volume = 4_000.0 + i * 500.0
-          )
-        }
       ),
       signals = listOf(
         MarketSignal(
@@ -73,18 +63,18 @@ class GmgnSignalMapperTest {
         TokenTrader(address = "Trader1111111111111111111111111111111111111", realizedPnl = 1_200.0, unrealizedPnl = 800.0, isSmartMoney = true, txCount = 4),
         TokenTrader(address = "Trader2222222222222222222222222222222222222", realizedPnl = 300.0, unrealizedPnl = 100.0, isSmartMoney = false, txCount = 2)
       ),
+      analysisSource = "GMGN_DIRECT",
       snapshotStatus = SnapshotStatus.DONE,
-      snapshotCompletedModules = 3,
-      snapshotTotalModules = 3,
-      snapshotElapsedMs = 2_400L,
-      completedModuleNames = setOf("TokenInfo & Pool", "Security", "Kline 1m")
+      snapshotCompletedModules = 2,
+      snapshotTotalModules = 2,
+      snapshotElapsedMs = 340L,
+      completedModuleNames = setOf("TokenInfo & Pool", "Security")
     )
   }
 
   private fun completeStatuses(mint: String) = listOf(
-    EndpointFetchStatus("info", "TokenInfo & Pool", "https://gmgn.ai", 200, ok = true, hasData = true, contractAddress = mint),
-    EndpointFetchStatus("security", "Security", "https://gmgn.ai", 200, ok = true, hasData = true, contractAddress = mint),
-    EndpointFetchStatus("kline", "Kline 1m", "https://gmgn.ai", 200, ok = true, hasData = true, contractAddress = mint)
+    EndpointFetchStatus("info", "GMGN Info & Pool", "https://gmgn.ai/api/v1/token_info/sol/$mint", 200, ok = true, hasData = true, contractAddress = mint),
+    EndpointFetchStatus("security", "GMGN Security", "https://gmgn.ai/api/v1/token_info/sol/$mint", 200, ok = true, hasData = true, contractAddress = mint)
   )
 
   @Test
@@ -95,9 +85,9 @@ class GmgnSignalMapperTest {
       result = result,
       isTimeout = false,
       didError = false,
-      elapsedMs = 2_400L,
-      completedModules = 3,
-      totalModules = 3,
+      elapsedMs = 340L,
+      completedModules = 2,
+      totalModules = 2,
       endpointStatuses = completeStatuses(result.contractAddress)
     )
     val config = AgentConfig(targetPool = TargetPool.PUMPSWAP, maxMarketCapUsd = 100_000.0)
@@ -113,8 +103,7 @@ class GmgnSignalMapperTest {
     assertEquals(AnalystDecision.PASS, mapped.decision)
     assertEquals("BUY", mapped.signalAction)
     assertTrue(mapped.snapshotComplete)
-    assertEquals(6, mapped.klineCandleCount)
-    assertTrue((mapped.klineMomentumPct ?: 0.0) > 0.0)
+    assertEquals(14.5, mapped.priceChange1mPct ?: 0.0, 0.01)
     assertEquals(MarketRegime.BULLISH_MOMENTUM, mapped.marketFeatures.regime)
     assertEquals(0, mapped.topTradersCount)
     assertEquals(null, mapped.topTradersNetPnlUsd)
@@ -125,7 +114,7 @@ class GmgnSignalMapperTest {
   }
 
   @Test
-  fun legacyHoldersSniperAndBundlerDataDoesNotGateThreeModuleSnapshot() {
+  fun legacyHoldersSniperAndBundlerDataDoesNotGateTwoModuleSnapshot() {
     val base = completeCleanResult()
     val holders = (1..7).map { i ->
       TokenHolder(
@@ -141,9 +130,9 @@ class GmgnSignalMapperTest {
       result = risky,
       isTimeout = false,
       didError = false,
-      elapsedMs = 3_100L,
-      completedModules = 3,
-      totalModules = 3,
+      elapsedMs = 310L,
+      completedModules = 2,
+      totalModules = 2,
       endpointStatuses = completeStatuses(risky.contractAddress)
     )
 
@@ -162,24 +151,25 @@ class GmgnSignalMapperTest {
   }
 
   @Test
-  fun timeoutPartialSnapshotBlocksAutoEntry() {
+  fun partialSnapshotBlocksAutoEntry() {
     val base = completeCleanResult().copy(
-      kline = MarketKline(),
+      security = TokenSecurity(),
       traders = emptyList(),
       snapshotStatus = SnapshotStatus.TIMEOUT_PARTIAL,
-      snapshotCompletedModules = 3
+      snapshotCompletedModules = 1,
+      completedModuleNames = setOf("TokenInfo & Pool")
     )
     val statuses = completeStatuses(base.contractAddress).map { st ->
-      if (st.key == "kline") st.copy(ok = false, hasData = false, httpStatus = 0) else st
+      if (st.key == "security") st.copy(ok = false, hasData = false, httpStatus = 200) else st
     }
     val outcome = SnapshotOutcome(
       mint = base.contractAddress,
       result = base,
       isTimeout = true,
       didError = false,
-      elapsedMs = 10_000L,
-      completedModules = 2,
-      totalModules = 3,
+      elapsedMs = 2_000L,
+      completedModules = 1,
+      totalModules = 2,
       endpointStatuses = statuses
     )
 
@@ -198,25 +188,21 @@ class GmgnSignalMapperTest {
   }
 
   @Test
-  fun fastScalpQualifiesCleanInfoAndSecurityWhenKlineTimesOut() {
+  fun fastScalpQualifiesCleanInfoAndSecurityWhenFlaggedTimeoutPartial() {
     val base = completeCleanResult().copy(
-      kline = MarketKline(),
       traders = emptyList(),
       snapshotStatus = SnapshotStatus.TIMEOUT_PARTIAL,
       snapshotCompletedModules = 2
     )
-    val statuses = completeStatuses(base.contractAddress).map { st ->
-      if (st.key == "kline") st.copy(ok = false, hasData = false, httpStatus = 0) else st
-    }
     val outcome = SnapshotOutcome(
       mint = base.contractAddress,
       result = base,
       isTimeout = true,
       didError = false,
-      elapsedMs = 4_200L,
+      elapsedMs = 420L,
       completedModules = 2,
-      totalModules = 3,
-      endpointStatuses = statuses
+      totalModules = 2,
+      endpointStatuses = completeStatuses(base.contractAddress)
     )
 
     val mapped = GmgnSignalMapper.mapOutcome(
@@ -236,23 +222,19 @@ class GmgnSignalMapperTest {
   @Test
   fun fullAutoDoesNotEnableFastScalpWhenPreferenceIsOff() {
     val base = completeCleanResult().copy(
-      kline = MarketKline(),
       traders = emptyList(),
       snapshotStatus = SnapshotStatus.TIMEOUT_PARTIAL,
       snapshotCompletedModules = 2
     )
-    val statuses = completeStatuses(base.contractAddress).map { st ->
-      if (st.key == "kline") st.copy(ok = false, hasData = false, httpStatus = 0) else st
-    }
     val outcome = SnapshotOutcome(
       mint = base.contractAddress,
       result = base,
       isTimeout = true,
       didError = false,
-      elapsedMs = 4_200L,
+      elapsedMs = 420L,
       completedModules = 2,
-      totalModules = 3,
-      endpointStatuses = statuses
+      totalModules = 2,
+      endpointStatuses = completeStatuses(base.contractAddress)
     )
     val config = AgentConfig(fullAutoModeEnabled = true)
 
@@ -281,9 +263,9 @@ class GmgnSignalMapperTest {
       result = thin,
       isTimeout = false,
       didError = false,
-      elapsedMs = 2_600L,
-      completedModules = 3,
-      totalModules = 3,
+      elapsedMs = 260L,
+      completedModules = 2,
+      totalModules = 2,
       endpointStatuses = completeStatuses(thin.contractAddress)
     )
 
@@ -301,26 +283,19 @@ class GmgnSignalMapperTest {
   }
 
   @Test
-  fun activeKlineDumpIsRejectedOnFirstEntry() {
-    val now = 1_700_000_000_000L
-    val base = completeCleanResult()
+  fun active1mDumpIsRejectedOnFirstEntry() {
+    val base = completeCleanResult(priceChange1mPct = -16.5)
     val dumping = base.copy(
-      info = base.info.copy(buysCount = 20, sellsCount = 85),
-      kline = MarketKline(
-        candles = listOf(
-          Candle(now, 0.000050, 0.000051, 0.000046, 0.000046, 4_000.0),
-          Candle(now + 60_000L, 0.000046, 0.000047, 0.000040, 0.000041, 6_000.0)
-        )
-      )
+      info = base.info.copy(buysCount = 20, sellsCount = 85)
     )
     val outcome = SnapshotOutcome(
       mint = dumping.contractAddress,
       result = dumping,
       isTimeout = false,
       didError = false,
-      elapsedMs = 2_400L,
-      completedModules = 3,
-      totalModules = 3,
+      elapsedMs = 240L,
+      completedModules = 2,
+      totalModules = 2,
       endpointStatuses = completeStatuses(dumping.contractAddress)
     )
 
@@ -334,5 +309,84 @@ class GmgnSignalMapperTest {
 
     assertEquals(AnalystDecision.REJECTED, mapped.decision)
     assertEquals("SKIP", mapped.signalAction)
+    assertTrue(mapped.reasons.any { it.contains("1m change", ignoreCase = true) })
+  }
+
+  @Test
+  fun nullTop10HolderRateInGmgnPayloadDoesNotBlockCleanEntry() {
+    val base = completeCleanResult()
+    val noTop10 = base.copy(
+      security = base.security.copy(
+        top10HolderPercent = 0.0,
+        top10DataAvailable = false
+      )
+    )
+    val rawJson = """{"code":0,"data":{"price":0.00005,"liquidity":25000,"total_supply":1000000000,"price_change_percent1m":14.5,"renounced_mint":true,"renounced_freeze_account":true,"top_10_holder_rate":null,"creator_token_status":"creator_close"}}"""
+    val outcome = SnapshotOutcome(
+      mint = noTop10.contractAddress,
+      result = noTop10,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 240L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = completeStatuses(noTop10.contractAddress),
+      rawPayloadJson = rawJson
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = noTop10.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig(maxTop10HoldersPct = 30.0),
+      securityJson = rawJson,
+      infoJson = rawJson
+    )
+
+    assertEquals(AnalystDecision.PASS, mapped.decision)
+    assertEquals("BUY", mapped.signalAction)
+    assertNull(mapped.security?.top10HoldersPct)
+    assertFalse(mapped.reasons.any { it.contains("Top 10 holder data unavailable", ignoreCase = true) })
+  }
+
+  @Test
+  fun empty200PayloadMapsToSkippedWith200EmptyStatus() {
+    val mint = "So11111111111111111111111111111111111111112"
+    val statuses = listOf(
+      EndpointFetchStatus("info", "GMGN Info & Pool", "https://gmgn.ai/api/v1/token_info/sol/$mint", 200, ok = false, hasData = false, contractAddress = mint),
+      EndpointFetchStatus("security", "GMGN Security", "https://gmgn.ai/api/v1/token_info/sol/$mint", 200, ok = false, hasData = false, contractAddress = mint)
+    )
+    val outcome = SnapshotOutcome(
+      mint = mint,
+      result = TokenAnalysisResult(
+        contractAddress = mint,
+        snapshotStatus = SnapshotStatus.ERROR,
+        snapshotCompletedModules = 0,
+        snapshotTotalModules = 2,
+        endpointStatuses = statuses
+      ),
+      isTimeout = false,
+      didError = true,
+      elapsedMs = 120L,
+      completedModules = 0,
+      totalModules = 2,
+      endpointStatuses = statuses,
+      isEmpty200 = true
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "EMPTY",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig(fastScalpEnabled = true)
+    )
+
+    assertEquals(AnalystDecision.SKIPPED, mapped.decision)
+    assertEquals("SKIP", mapped.signalAction)
+    assertEquals("200_EMPTY", mapped.snapshotStatusLabel)
+    assertFalse(mapped.snapshotComplete)
+    assertTrue(mapped.reasons.any { it.contains("200 EMPTY", ignoreCase = true) })
   }
 }

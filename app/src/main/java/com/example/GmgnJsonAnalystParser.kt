@@ -6,10 +6,68 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Defensive parser mapping GMGN internal REST & WebSocket JSON payloads
- * into the 7 categories of [TokenAnalysisResult].
+ * Defensive parser mapping GMGN `/api/v1/token_info/sol/{mint}` JSON payloads
+ * into [TokenAnalysisResult] (TokenInfo, TokenPool, TokenSecurity, 1m price change, and MarketSignals).
  */
 object GmgnJsonAnalystParser {
+
+    val TOP10_HOLDER_KEYS = listOf(
+        "top_10_holder_rate",
+        "top10_holder_rate",
+        "top_10_holders_rate",
+        "top10_holders_rate",
+        "top10_holder_percent",
+        "top_10_holder_percent",
+        "top_10_holders_percent",
+        "top10_holders_percent",
+        "top_10_rate",
+        "top10_rate",
+        "top_10_holder_pct",
+        "top10_holder_pct",
+        "top_10_hold_rate",
+        "top10_hold_rate",
+        "top_10_percent",
+        "top10_percent",
+        "holder_top10_rate",
+        "holder_top_10_rate"
+    )
+
+    /**
+     * Detects HTTP 200 payloads from GMGN that contain no usable token data
+     * (blank body, HTML challenge, non-zero GMGN error code without data, or `data: null` / `{}`).
+     */
+    fun isEmptyOrNullGmgnPayload(rawJson: String?): Boolean {
+        val trimmed = rawJson?.trim().orEmpty()
+        if (trimmed.isEmpty()) return true
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return true
+        return try {
+            if (trimmed.startsWith("{")) {
+                val root = JSONObject(trimmed)
+                val hasDataKey = root.has("data")
+                if (hasDataKey) {
+                    if (root.isNull("data")) return true
+                    val dataObj = root.optJSONObject("data")
+                    if (dataObj != null && dataObj.length() == 0) return true
+                    val dataArr = root.optJSONArray("data")
+                    if (dataArr != null && dataArr.length() == 0) return true
+                }
+                val code = if (root.has("code") && !root.isNull("code")) root.optInt("code", 0) else 0
+                if (code != 0 && !hasDataKey) return true
+                root.length() == 0
+            } else {
+                JSONArray(trimmed).length() == 0
+            }
+        } catch (_: org.json.JSONException) {
+            true
+        } catch (_: RuntimeException) {
+            val compact = trimmed.replace("\\s+".toRegex(), "").lowercase(Locale.US)
+            compact == "{}" ||
+                compact == "[]" ||
+                compact.contains("\"data\":null") ||
+                compact.contains("\"data\":{}") ||
+                compact.contains("\"data\":[]")
+        }
+    }
 
     fun parseAndMerge(
         current: TokenAnalysisResult,
@@ -39,54 +97,47 @@ object GmgnJsonAnalystParser {
         if (rootObj != null && rootObj.optBoolean("wsBinaryDiagnostic", false)) {
             return current
         }
+        if (isEmptyOrNullGmgnPayload(trimmed)) {
+            return current
+        }
 
         val lowerUrl = url.lowercase(Locale.US)
         var nextInfo = current.info
         var nextPool = current.pool
         var nextSecurity = current.security
-        var nextKline = current.kline
         val nextSignals = current.signals.toMutableList()
 
         val allObjects = collectAllObjects(rootObj, rootArr)
-
         val targetMint = current.contractAddress.trim()
 
-        // 1. TokenInfo extraction
-        val infoObj = selectTokenInfoObject(allObjects, lowerUrl, targetMint)
-        if (infoObj != null) {
+        // 1. TokenInfo extraction (merge ascending by score so richer objects win while keeping sibling fields)
+        val infoObjects = selectTokenInfoObjects(allObjects, lowerUrl, targetMint)
+        for (infoObj in infoObjects) {
             nextInfo = mergeTokenInfo(nextInfo, infoObj)
         }
 
         // 2. TokenPool extraction
-        val poolObj = selectPoolObject(allObjects, lowerUrl, targetMint)
-        if (poolObj != null) {
+        val poolObjects = selectPoolObjects(allObjects, lowerUrl, targetMint)
+        for (poolObj in poolObjects) {
             nextPool = mergeTokenPool(nextPool, poolObj, nextInfo.liquidity)
         }
-
-        // 3. TokenSecurity extraction
-        val securityObj = selectSecurityObject(allObjects, lowerUrl, targetMint)
-        if (securityObj != null) {
-            nextSecurity = mergeTokenSecurity(nextSecurity, securityObj)
+        if (nextPool.liquidityDepthUsd <= 0.0 && nextInfo.liquidity > 0.0) {
+            nextPool = nextPool.copy(liquidityDepthUsd = nextInfo.liquidity)
         }
 
-        // 4. MarketKline extraction (candlestick OHLCV)
-        val parsedCandles = extractCandles(rootObj, rootArr, allObjects, lowerUrl)
-        if (parsedCandles.isNotEmpty()) {
-            val mergedCandles = (nextKline.candles + parsedCandles)
-                .associateBy { it.timestamp }
-                .values
-                .sortedBy { it.timestamp }
-                .takeLast(200)
-            nextKline = MarketKline(mergedCandles)
+        // 3. TokenSecurity extraction (merge across data, data.security, data.dev, data.holder_stat, etc.)
+        val securityObjects = selectSecurityObjects(allObjects, lowerUrl, targetMint)
+        for (securityObj in securityObjects) {
+            nextSecurity = mergeTokenSecurity(nextSecurity, securityObj, excludePoolAddress = nextPool.poolAddress)
         }
 
-        // 5. MarketSignal extraction (SMART_MONEY_BUY, LARGE_BUY > $500, PRICE_SPIKE)
+        // 4. MarketSignal extraction (SMART_MONEY_BUY, LARGE_BUY > $500, PRICE_SPIKE via tick or 1m change)
         val incomingSignals = extractSignals(
             allObjects = allObjects,
             lowerUrl = lowerUrl,
             previousPrice = previousPrice,
             latestPrice = nextInfo.price,
-            latestKline = nextKline
+            priceChange1mPct = nextInfo.priceChange1mPct
         )
         if (incomingSignals.isNotEmpty()) {
             val existingIds = nextSignals.mapTo(HashSet()) { it.id }
@@ -101,7 +152,6 @@ object GmgnJsonAnalystParser {
             info = nextInfo,
             pool = nextPool,
             security = nextSecurity,
-            kline = nextKline,
             signals = nextSignals.take(100),
             lastUpdatedAt = System.currentTimeMillis()
         )
@@ -123,8 +173,6 @@ object GmgnJsonAnalystParser {
     fun summarizeEndpoint(url: String): String {
         val lower = url.lowercase(Locale.US)
         return when {
-            lower.startsWith("ws://") || lower.startsWith("wss://") -> "WebSocket Stream"
-            lower.contains("kline") || lower.contains("candle") || lower.contains("ohlc") -> "Market Kline"
             lower.contains("holder") -> "Token Holders"
             lower.contains("trader") || lower.contains("profit") -> "Top Traders"
             lower.contains("security") || lower.contains("rug") -> "Security Check"
@@ -202,18 +250,25 @@ object GmgnJsonAnalystParser {
         return found.any { it.equals(targetMint, ignoreCase = true) }
     }
 
-    private fun selectTokenInfoObject(
+    private fun selectTokenInfoObjects(
         objects: List<Pair<String, JSONObject>>,
         lowerUrl: String,
         targetMint: String
-    ): JSONObject? {
+    ): List<JSONObject> {
         return objects
             .filter { (path, obj) ->
                 val p = path.lowercase(Locale.US)
+                val isPoolOrSecSubnode = p.endsWith("pool") || p.endsWith("pool_info") ||
+                    p.endsWith("security") || p.endsWith("dev")
                 val hasTokenMetrics = obj.has("price") || obj.has("liquidity") ||
-                    obj.has("total_supply") || obj.has("holder_count") || obj.has("volume_24h") ||
-                    obj.has("volume_1h") || obj.has("market_cap")
-                hasTokenMetrics && matchesTargetMint(obj, targetMint, includeGenericAddress = true) && (
+                    obj.has("total_supply") || obj.has("totalSupply") ||
+                    obj.has("holder_count") || obj.has("holders") ||
+                    obj.has("volume_24h") || obj.has("volume_1h") ||
+                    obj.has("market_cap") || obj.has("fdv") ||
+                    obj.has("price_change_percent1m") || obj.has("price_change_1m") ||
+                    obj.has("price_1m")
+                hasTokenMetrics &&
+                    matchesTargetMint(obj, targetMint, includeGenericAddress = !isPoolOrSecSubnode) && (
                     p.endsWith("token") ||
                         p.endsWith("token_info") ||
                         p.endsWith("price") ||
@@ -224,74 +279,143 @@ object GmgnJsonAnalystParser {
                         lowerUrl.contains("mutil_window")
                     )
             }
-            .maxByOrNull { (_, obj) ->
+            .sortedBy { (path, obj) ->
                 var score = 0
                 if (obj.has("price")) score += 2
+                if (obj.has("price_change_percent1m") || obj.has("price_change_1m") || obj.has("price_1m")) score += 2
                 if (obj.has("liquidity")) score += 2
                 if (obj.has("total_supply") || obj.has("totalSupply")) score += 2
+                if (obj.has("market_cap") || obj.has("fdv")) score += 1
                 if (obj.has("volume_24h") || obj.has("volume_1h") || obj.has("volume")) score += 1
                 if (obj.has("holder_count") || obj.has("holders")) score += 1
                 if (obj.has("creator") || obj.has("dev_address") || obj.has("creator_address")) score += 1
+                if (path.equals("data", ignoreCase = true) || path.endsWith("token_info")) score += 2
                 score
-            }?.second
+            }
+            .map { it.second }
     }
 
     private fun mergeTokenInfo(current: TokenInfo, obj: JSONObject): TokenInfo {
-        val symbol = optText(obj, listOf("symbol", "base_symbol", "token_symbol")).ifBlank { current.symbol }
-        val name = optText(obj, listOf("name", "base_name", "token_name")).ifBlank { current.name }
+        val symbol = optText(obj, listOf("symbol", "base_symbol", "token_symbol"))
+            .ifBlank { current.symbol }
+        val name = optText(obj, listOf("name", "base_name", "token_name"))
+            .ifBlank { current.name }
         val nestedPriceObj = obj.optJSONObject("price")
-        val directPrice = optNum(obj, listOf("price", "price_usd", "usd_price", "price_1m"))
+        val directPrice = optNum(obj, listOf("price", "price_usd", "usd_price"))
             .takeIf { it > 0.0 }
             ?: nestedPriceObj?.let { optNum(it, listOf("price", "price_usd", "usd_price")) }?.takeIf { it > 0.0 }
             ?: current.price
-        val liquidity = optNum(obj, listOf("liquidity", "liq", "liquidity_usd", "pool_liquidity")).takeIf { it > 0.0 } ?: current.liquidity
-        val totalSupply = optNum(obj, listOf("total_supply", "totalSupply", "supply")).takeIf { it > 0.0 } ?: current.totalSupply
-        val volume24h = optNum(obj, listOf("volume_24h", "vol_24h", "volume", "volume_1h"))
+        val liquidity = optNum(obj, listOf("liquidity", "liq", "liquidity_usd", "pool_liquidity"))
             .takeIf { it > 0.0 }
-            ?: nestedPriceObj?.let { optNum(it, listOf("volume_24h", "volume_1h", "volume")) }?.takeIf { it > 0.0 }
+            ?: current.liquidity
+        val directSupply = optNum(obj, listOf("total_supply", "totalSupply", "supply", "circulating_supply", "max_supply"))
+            .takeIf { it > 0.0 }
+        val marketCapFallback = optNum(obj, listOf("market_cap", "fdv", "mc"))
+            .takeIf { it > 0.0 }
+            ?: nestedPriceObj?.let { optNum(it, listOf("market_cap", "fdv")) }?.takeIf { it > 0.0 }
+        val totalSupply = directSupply
+            ?: current.totalSupply.takeIf { it > 0.0 }
+            ?: if (marketCapFallback != null && directPrice > 0.0) marketCapFallback / directPrice else 0.0
+        val volume24h = optNum(obj, listOf("volume_24h", "vol_24h", "volume", "volume_1h", "volume_5m", "volume_1m"))
+            .takeIf { it > 0.0 }
+            ?: nestedPriceObj?.let { optNum(it, listOf("volume_24h", "volume_1h", "volume_5m", "volume_1m", "volume")) }?.takeIf { it > 0.0 }
             ?: current.volume24h
-        val buys = optWhole(obj, listOf("buys", "buys_24h", "buy_count", "buys_1h"))
+
+        val m1Buys = optWhole(obj, listOf("buys_1m", "m1_buys"))
+            .takeIf { it > 0 }
+            ?: nestedPriceObj?.let { optWhole(it, listOf("buys_1m", "m1_buys")) }?.takeIf { it > 0 }
+            ?: 0
+        val m1Sells = optWhole(obj, listOf("sells_1m", "m1_sells"))
+            .takeIf { it > 0 }
+            ?: nestedPriceObj?.let { optWhole(it, listOf("sells_1m", "m1_sells")) }?.takeIf { it > 0 }
+            ?: 0
+        val m5Buys = optWhole(obj, listOf("buys_5m", "m5_buys"))
+            .takeIf { it > 0 }
+            ?: nestedPriceObj?.let { optWhole(it, listOf("buys_5m", "m5_buys")) }?.takeIf { it > 0 }
+            ?: 0
+        val m5Sells = optWhole(obj, listOf("sells_5m", "m5_sells"))
+            .takeIf { it > 0 }
+            ?: nestedPriceObj?.let { optWhole(it, listOf("sells_5m", "m5_sells")) }?.takeIf { it > 0 }
+            ?: 0
+        val fallbackBuys = optWhole(obj, listOf("buys", "buys_24h", "buy_count", "buys_1h"))
             .takeIf { it > 0 }
             ?: nestedPriceObj?.let { optWhole(it, listOf("buys_24h", "buys_1h", "buys")) }?.takeIf { it > 0 }
             ?: current.buysCount
-        val sells = optWhole(obj, listOf("sells", "sells_24h", "sell_count", "sells_1h"))
+        val fallbackSells = optWhole(obj, listOf("sells", "sells_24h", "sell_count", "sells_1h"))
             .takeIf { it > 0 }
             ?: nestedPriceObj?.let { optWhole(it, listOf("sells_24h", "sells_1h", "sells")) }?.takeIf { it > 0 }
             ?: current.sellsCount
-        val holders = optWhole(obj, listOf("holder_count", "holders", "total_holders")).takeIf { it > 0 } ?: current.holderCount
+
+        val buys = when {
+            m1Buys + m1Sells >= 3 -> m1Buys
+            m5Buys + m5Sells >= 5 -> m5Buys
+            else -> fallbackBuys
+        }
+        val sells = when {
+            m1Buys + m1Sells >= 3 -> m1Sells
+            m5Buys + m5Sells >= 5 -> m5Sells
+            else -> fallbackSells
+        }
+
+        val holders = optWhole(obj, listOf("holder_count", "holders", "total_holders"))
+            .takeIf { it > 0 } ?: current.holderCount
+
         val nestedDevObj = obj.optJSONObject("dev")
         val devAddress = optText(obj, listOf("dev_address", "creator_address", "creator", "deployer"))
             .ifBlank { nestedDevObj?.let { optText(it, listOf("creator_address", "dev_address", "creator")) }.orEmpty() }
             .ifBlank { current.devAddress }
-        val rawDevPct = optNum(
-            obj,
-            listOf(
-                "dev_holding_percent",
-                "creator_token_balance_ratio",
-                "dev_hold_ratio",
-                "creator_balance_rate",
-                "dev_team_hold_rate",
-                "dev_percent"
-            )
-        ).let { direct ->
+
+        val devPctKeys = listOf(
+            "dev_holding_percent",
+            "creator_token_balance_ratio",
+            "dev_hold_ratio",
+            "creator_balance_rate",
+            "dev_team_hold_rate",
+            "dev_percent"
+        )
+        val hasDirectDevPct = devPctKeys.any { obj.has(it) && !obj.isNull(it) } ||
+            (nestedDevObj != null && devPctKeys.any { nestedDevObj.has(it) && !nestedDevObj.isNull(it) })
+        val rawDevPct = optNum(obj, devPctKeys).let { direct ->
             if (direct > 0.0 || nestedDevObj == null) direct
-            else optNum(nestedDevObj, listOf("creator_token_balance_ratio", "creator_balance_rate", "dev_hold_ratio"))
+            else optNum(nestedDevObj, devPctKeys)
         }
-        val hasDirectDevPct = obj.has("dev_holding_percent") || obj.has("creator_token_balance_ratio") ||
-            obj.has("dev_hold_ratio") || obj.has("creator_balance_rate") ||
-            obj.has("dev_team_hold_rate") || obj.has("dev_percent") ||
-            (nestedDevObj != null && (nestedDevObj.has("creator_token_balance_ratio") || nestedDevObj.has("creator_balance_rate")))
-        val devHoldingPct = if (rawDevPct >= 0.0 && hasDirectDevPct) {
-            normalizePercent(rawDevPct)
+        val creatorClosed = optText(obj, listOf("creator_token_status")).contains("close", ignoreCase = true) ||
+            (nestedDevObj?.let { optText(it, listOf("creator_token_status")).contains("close", ignoreCase = true) } == true) ||
+            (obj.has("creator_token_balance") && !obj.isNull("creator_token_balance") &&
+                optNum(obj, listOf("creator_token_balance")) == 0.0) ||
+            (nestedDevObj != null && nestedDevObj.has("creator_token_balance") &&
+                !nestedDevObj.isNull("creator_token_balance") &&
+                optNum(nestedDevObj, listOf("creator_token_balance")) == 0.0)
+        val devHoldingPct = when {
+            hasDirectDevPct && rawDevPct >= 0.0 -> normalizePercent(rawDevPct)
+            creatorClosed -> 0.0
+            else -> current.devHoldingPercent
+        }
+
+        val change1mKeys = listOf(
+            "price_change_percent1m",
+            "price_change_1m",
+            "priceChange1m",
+            "change_1m",
+            "chg_1m"
+        )
+        val explicitChange1m = optSignedNum(obj, change1mKeys)
+            ?: nestedPriceObj?.let { optSignedNum(it, change1mKeys) }
+        val price1mRef = optNum(obj, listOf("price_1m"))
+            .takeIf { it > 0.0 }
+            ?: nestedPriceObj?.let { optNum(it, listOf("price_1m")) }?.takeIf { it > 0.0 }
+        val derivedChange1m = if (explicitChange1m != null) {
+            explicitChange1m
+        } else if (directPrice > 0.0 && price1mRef != null && price1mRef > 0.0) {
+            ((directPrice - price1mRef) / price1mRef) * 100.0
         } else {
-            current.devHoldingPercent
+            current.priceChange1mPct
         }
-        val price = directPrice
 
         return current.copy(
             symbol = symbol,
             name = name,
-            price = price,
+            price = directPrice,
             liquidity = liquidity,
             totalSupply = totalSupply,
             volume24h = volume24h,
@@ -299,38 +423,45 @@ object GmgnJsonAnalystParser {
             sellsCount = sells,
             holderCount = holders,
             devAddress = devAddress,
-            devHoldingPercent = devHoldingPct
+            devHoldingPercent = devHoldingPct,
+            priceChange1mPct = derivedChange1m?.takeIf { it.isFinite() }
         )
     }
 
-    private fun selectPoolObject(
+    private fun selectPoolObjects(
         objects: List<Pair<String, JSONObject>>,
         lowerUrl: String,
         targetMint: String
-    ): JSONObject? {
+    ): List<JSONObject> {
         return objects
             .filter { (path, obj) ->
                 val p = path.lowercase(Locale.US)
                 val isPoolCandidate = obj.has("pool_address") || obj.has("pair_address") ||
                     obj.has("base_reserve") || obj.has("quote_reserve") ||
                     ((p.contains("pool") || p.contains("pair") || lowerUrl.contains("pool")) &&
-                        (obj.has("dex") || obj.has("dex_name") || obj.has("exchange") || obj.has("liquidity")))
+                        (obj.has("dex") || obj.has("dex_name") || obj.has("exchange") || obj.has("liquidity") || obj.has("address")))
                 isPoolCandidate && matchesTargetMint(obj, targetMint, includeGenericAddress = false)
             }
-            .maxByOrNull { (_, obj) ->
+            .sortedBy { (path, obj) ->
                 var score = 0
                 if (obj.has("pool_address") || obj.has("pair_address")) score += 3
                 if (obj.has("base_reserve") || obj.has("quote_reserve")) score += 2
                 if (obj.has("dex") || obj.has("dex_name") || obj.has("exchange")) score += 2
+                if (path.contains("pool", ignoreCase = true)) score += 1
                 score
-            }?.second
+            }
+            .map { it.second }
     }
 
     private fun mergeTokenPool(current: TokenPool, obj: JSONObject, fallbackLiquidity: Double): TokenPool {
-        val poolAddr = optText(obj, listOf("pool_address", "pair_address", "pool", "address")).ifBlank { current.poolAddress }
+        val poolAddr = optText(obj, listOf("pool_address", "pair_address", "pool", "address"))
+            .ifBlank { current.poolAddress }
         val rawDex = optText(obj, listOf("dex_name", "dex", "exchange", "pool_type", "launchpad"))
         val dexName = when {
-            rawDex.contains("pumpswap", ignoreCase = true) || rawDex.contains("pump_swap", ignoreCase = true) -> "PumpSwap"
+            rawDex.contains("pumpswap", ignoreCase = true) ||
+                rawDex.contains("pump_swap", ignoreCase = true) ||
+                rawDex.contains("pump_amm", ignoreCase = true) ||
+                rawDex.contains("pump-amm", ignoreCase = true) -> "PumpSwap"
             rawDex.contains("raydium", ignoreCase = true) -> "Raydium"
             rawDex.contains("meteora", ignoreCase = true) -> "Meteora"
             rawDex.contains("orca", ignoreCase = true) -> "Orca"
@@ -338,8 +469,10 @@ object GmgnJsonAnalystParser {
             rawDex.isNotBlank() -> rawDex
             else -> current.dexName
         }
-        val baseReserve = optNum(obj, listOf("base_reserve", "token_reserve", "base_amount")).takeIf { it > 0.0 } ?: current.baseReserve
-        val quoteReserve = optNum(obj, listOf("quote_reserve", "sol_reserve", "quote_amount")).takeIf { it > 0.0 } ?: current.quoteReserve
+        val baseReserve = optNum(obj, listOf("base_reserve", "token_reserve", "base_amount"))
+            .takeIf { it > 0.0 } ?: current.baseReserve
+        val quoteReserve = optNum(obj, listOf("quote_reserve", "sol_reserve", "quote_amount"))
+            .takeIf { it > 0.0 } ?: current.quoteReserve
         val depthUsd = optNum(obj, listOf("liquidity_depth_usd", "liquidity", "pool_liquidity", "liq_usd"))
             .takeIf { it > 0.0 } ?: if (current.liquidityDepthUsd > 0.0) current.liquidityDepthUsd else fallbackLiquidity
 
@@ -352,50 +485,61 @@ object GmgnJsonAnalystParser {
         )
     }
 
-    private fun selectSecurityObject(
+    private fun selectSecurityObjects(
         objects: List<Pair<String, JSONObject>>,
         lowerUrl: String,
         targetMint: String
-    ): JSONObject? {
+    ): List<JSONObject> {
         return objects
             .filter { (path, obj) ->
                 val p = path.lowercase(Locale.US)
-                val isSecCandidate = p.contains("security") || p.contains("rug") || lowerUrl.contains("security") ||
-                    obj.has("rug_ratio") || obj.has("top_10_holder_rate") ||
-                    obj.has("top10_holder_percent") || obj.has("renounced_mint") ||
-                    obj.has("is_mintable") || obj.has("burn_ratio")
-                isSecCandidate && matchesTargetMint(obj, targetMint, includeGenericAddress = true)
+                val isSecSubnode = p.contains("security") || p.contains("rug") || p.endsWith("dev") ||
+                    p.contains("holder") || p.contains("pool") || p.contains("stat") || p.contains("token")
+                val isSecCandidate = isSecSubnode || lowerUrl.contains("security") ||
+                    obj.has("rug_ratio") || TOP10_HOLDER_KEYS.any { obj.has(it) } ||
+                    obj.has("renounced_mint") || obj.has("renounced_freeze_account") ||
+                    obj.has("is_mintable") || obj.has("is_freezable") ||
+                    obj.has("burn_ratio") || obj.has("burn_status") ||
+                    obj.has("is_honeypot") || obj.has("is_show_alert") ||
+                    obj.has("holders") || obj.has("top_holders")
+                isSecCandidate && matchesTargetMint(obj, targetMint, includeGenericAddress = !isSecSubnode)
             }
-            .maxByOrNull { (_, obj) ->
+            .sortedBy { (path, obj) ->
                 var score = 0
                 if (obj.has("rug_ratio") || obj.has("rug_score")) score += 2
-                if (obj.has("top_10_holder_rate") || obj.has("top10_holder_percent")) score += 2
+                if (TOP10_HOLDER_KEYS.any { obj.has(it) && !obj.isNull(it) }) score += 2
                 if (obj.has("is_mintable") || obj.has("renounced_mint")) score += 2
-                if (obj.has("is_lp_burned") || obj.has("burn_ratio")) score += 2
+                if (obj.has("is_lp_burned") || obj.has("burn_ratio") || obj.has("burn_status")) score += 2
+                if (path.contains("security", ignoreCase = true)) score += 2
                 score
-            }?.second
+            }
+            .map { it.second }
     }
 
-    private fun mergeTokenSecurity(current: TokenSecurity, obj: JSONObject): TokenSecurity {
+    private fun mergeTokenSecurity(
+        current: TokenSecurity,
+        obj: JSONObject,
+        excludePoolAddress: String = ""
+    ): TokenSecurity {
+        val hasRugKey = obj.has("rug_ratio") || obj.has("rug_score") || obj.has("rug_rate")
         val rawRug = optNum(obj, listOf("rug_ratio", "rug_score", "rug_rate"))
-        val rugRatio = if (rawRug >= 0.0 && (obj.has("rug_ratio") || obj.has("rug_score") || obj.has("rug_rate"))) {
+        val rugRatio = if (rawRug >= 0.0 && hasRugKey) {
             normalizePercent(rawRug)
         } else {
             current.rugRatio
         }
 
-        val rawTop10 = optNum(obj, listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate"))
-        val top10Pct = if (rawTop10 >= 0.0 && (obj.has("top10_holder_percent") || obj.has("top_10_holder_rate") || obj.has("top_10_rate") || obj.has("top10_rate"))) {
-            normalizePercent(rawTop10)
-        } else {
-            current.top10HolderPercent
+        val explicitTop10Raw = optNumNullable(obj, TOP10_HOLDER_KEYS)
+        val arrayTop10Pct = if (explicitTop10Raw == null) extractTop10FromHoldersArray(obj, excludePoolAddress) else null
+        val top10DataAvailable = explicitTop10Raw != null || arrayTop10Pct != null || current.top10DataAvailable
+        val top10Pct = when {
+            explicitTop10Raw != null -> normalizePercent(explicitTop10Raw)
+            arrayTop10Pct != null -> arrayTop10Pct
+            else -> current.top10HolderPercent
         }
 
-        val devRiskStatus = optText(obj, listOf("dev_risk_status", "dev_action", "creator_status", "rug_status"))
-            .ifBlank { current.devRiskStatus }
-
         val isMintable = when {
-            obj.has("is_mintable") -> optBool(obj, "is_mintable", current.isMintable)
+            obj.has("is_mintable") && !obj.isNull("is_mintable") -> optBool(obj, "is_mintable", current.isMintable)
             obj.has("mint_authority") -> {
                 if (obj.isNull("mint_authority")) {
                     false
@@ -412,23 +556,58 @@ object GmgnJsonAnalystParser {
                     }
                 }
             }
-            obj.has("renounced_mint") -> !optBool(obj, "renounced_mint", true)
+            obj.has("renounced_mint") && !obj.isNull("renounced_mint") -> !optBool(obj, "renounced_mint", true)
             else -> current.isMintable
         }
 
         val isFreezable = when {
-            obj.has("is_freezable") -> optBool(obj, "is_freezable", current.isFreezable)
-            obj.has("renounced_freeze_account") -> !optBool(obj, "renounced_freeze_account", true)
+            obj.has("is_freezable") && !obj.isNull("is_freezable") -> optBool(obj, "is_freezable", current.isFreezable)
+            obj.has("freeze_authority") -> {
+                if (obj.isNull("freeze_authority")) {
+                    false
+                } else {
+                    val authorityText = optText(obj, listOf("freeze_authority"))
+                    when {
+                        authorityText.isBlank() ||
+                            authorityText.equals("false", ignoreCase = true) ||
+                            authorityText == "0" ||
+                            authorityText.equals("none", ignoreCase = true) ||
+                            authorityText.equals("renounced", ignoreCase = true) ||
+                            authorityText.equals("disabled", ignoreCase = true) -> false
+                        else -> true
+                    }
+                }
+            }
+            obj.has("renounced_freeze_account") && !obj.isNull("renounced_freeze_account") ->
+                !optBool(obj, "renounced_freeze_account", true)
             else -> current.isFreezable
         }
 
         val burnRatio = optNum(obj, listOf("burn_ratio", "lp_burn_ratio"))
         val isLpBurned = when {
-            obj.has("is_lp_burned") -> optBool(obj, "is_lp_burned", current.isLpBurned)
-            obj.has("lp_burn") -> optBool(obj, "lp_burn", current.isLpBurned)
-            obj.has("burn_status") -> optText(obj, listOf("burn_status")).contains("burn", ignoreCase = true)
+            obj.has("is_lp_burned") && !obj.isNull("is_lp_burned") -> optBool(obj, "is_lp_burned", current.isLpBurned)
+            obj.has("lp_burn") && !obj.isNull("lp_burn") -> optBool(obj, "lp_burn", current.isLpBurned)
+            obj.has("burn_status") && !obj.isNull("burn_status") ->
+                optText(obj, listOf("burn_status")).contains("burn", ignoreCase = true)
             burnRatio > 0.0 -> burnRatio >= 0.9 || burnRatio >= 90.0
             else -> current.isLpBurned
+        }
+
+        val isHoneypot = obj.has("is_honeypot") && !obj.isNull("is_honeypot") && optBool(obj, "is_honeypot", false)
+        val isShowAlert = obj.has("is_show_alert") && !obj.isNull("is_show_alert") && optBool(obj, "is_show_alert", false)
+        val hasAnySecSignal = hasRugKey || top10DataAvailable ||
+            obj.has("is_mintable") || obj.has("mint_authority") || obj.has("renounced_mint") ||
+            obj.has("is_freezable") || obj.has("freeze_authority") || obj.has("renounced_freeze_account") ||
+            obj.has("is_lp_burned") || obj.has("lp_burn") || obj.has("burn_ratio") || obj.has("burn_status")
+
+        val explicitRiskStatus = optText(obj, listOf("dev_risk_status", "dev_action", "creator_status", "rug_status"))
+        val devRiskStatus = when {
+            explicitRiskStatus.isNotBlank() -> explicitRiskStatus
+            isMintable || isFreezable || isHoneypot || rugRatio >= 50.0 -> "DANGER"
+            isShowAlert || rugRatio >= 20.0 || top10Pct >= 35.0 -> "WARN"
+            current.devRiskStatus != "UNKNOWN" -> current.devRiskStatus
+            hasAnySecSignal -> "SAFE"
+            else -> "UNKNOWN"
         }
 
         return current.copy(
@@ -437,83 +616,31 @@ object GmgnJsonAnalystParser {
             devRiskStatus = devRiskStatus,
             isMintable = isMintable,
             isFreezable = isFreezable,
-            isLpBurned = isLpBurned
+            isLpBurned = isLpBurned,
+            top10DataAvailable = top10DataAvailable
         )
     }
 
-    private fun extractCandles(
-        rootObj: JSONObject?,
-        rootArr: JSONArray?,
-        objects: List<Pair<String, JSONObject>>,
-        lowerUrl: String
-    ): List<Candle> {
-        val candles = mutableListOf<Candle>()
-
-        // Case A: Object-based candle items
-        for ((path, obj) in objects) {
-            val isKlineContext = path.contains("kline", ignoreCase = true) ||
-                path.contains("candle", ignoreCase = true) ||
-                path.contains("ohlc", ignoreCase = true) ||
-                lowerUrl.contains("kline") ||
-                lowerUrl.contains("candle")
-
-            val hasOhlcKeys = (obj.has("open") || obj.has("o")) &&
-                (obj.has("close") || obj.has("c")) &&
-                (obj.has("high") || obj.has("h")) &&
-                (obj.has("low") || obj.has("l"))
-
-            if (hasOhlcKeys || (isKlineContext && obj.has("close") && obj.has("open"))) {
-                val ts = normalizeTsMillis(optLongVal(obj, listOf("timestamp", "time", "t", "ts")))
-                val o = optNum(obj, listOf("open", "o"))
-                val h = optNum(obj, listOf("high", "h"))
-                val l = optNum(obj, listOf("low", "l"))
-                val c = optNum(obj, listOf("close", "c"))
-                val v = optNum(obj, listOf("volume", "v", "vol")).coerceAtLeast(0.0)
-                if (ts > 0L && o > 0.0 && c > 0.0) {
-                    candles.add(
-                        Candle(
-                            timestamp = ts,
-                            open = o,
-                            high = if (h > 0.0) h else maxOf(o, c),
-                            low = if (l > 0.0) l else minOf(o, c),
-                            close = c,
-                            volume = v
-                        )
-                    )
-                }
-            }
+    private fun extractTop10FromHoldersArray(obj: JSONObject, excludePoolAddress: String): Double? {
+        val arr = obj.optJSONArray("holders") ?: obj.optJSONArray("top_holders") ?: return null
+        if (arr.length() == 0) return null
+        var sum = 0.0
+        var counted = 0
+        for (i in 0 until arr.length()) {
+            if (counted >= 10) break
+            val item = arr.optJSONObject(i) ?: continue
+            val addr = optText(item, listOf("address", "holder_address", "wallet_address"))
+            if (excludePoolAddress.isNotBlank() && addr.equals(excludePoolAddress, ignoreCase = true)) continue
+            val isPoolTag = optBool(item, "is_pool", false) || optBool(item, "is_liquidity_pool", false)
+            if (isPoolTag) continue
+            val rawPct = optNumNullable(
+                item,
+                listOf("holding_percent", "percent", "pct", "rate", "amount_percentage", "share", "ratio")
+            ) ?: continue
+            sum += normalizePercent(rawPct)
+            counted++
         }
-
-        // Case B: Compact array-of-arrays [[ts, o, h, l, c, v], ...]
-        val arraySources = mutableListOf<JSONArray>()
-        if (rootArr != null && (lowerUrl.contains("kline") || lowerUrl.contains("candle"))) {
-            arraySources.add(rootArr)
-        }
-        for ((_, obj) in objects) {
-            for (k in listOf("kline", "candles", "ohlcv", "bars", "list", "data")) {
-                val arr = obj.optJSONArray(k)
-                if (arr != null && arr.length() > 0 && arr.optJSONArray(0) != null) {
-                    arraySources.add(arr)
-                }
-            }
-        }
-        for (arr in arraySources) {
-            for (i in 0 until arr.length()) {
-                val tuple = arr.optJSONArray(i) ?: continue
-                if (tuple.length() < 5) continue
-                val ts = normalizeTsMillis(tuple.optLong(0, 0L))
-                val o = tuple.optDouble(1, 0.0)
-                val h = tuple.optDouble(2, 0.0)
-                val l = tuple.optDouble(3, 0.0)
-                val c = tuple.optDouble(4, 0.0)
-                val v = if (tuple.length() >= 6) tuple.optDouble(5, 0.0) else 0.0
-                if (ts > 0L && o > 0.0 && c > 0.0) {
-                    candles.add(Candle(ts, o, h, l, c, v))
-                }
-            }
-        }
-
-        return candles
+        return if (counted > 0) sum.coerceIn(0.0, 100.0) else null
     }
 
     private fun extractSignals(
@@ -521,13 +648,12 @@ object GmgnJsonAnalystParser {
         lowerUrl: String,
         previousPrice: Double,
         latestPrice: Double,
-        latestKline: MarketKline
+        priceChange1mPct: Double?
     ): List<MarketSignal> {
         val signals = mutableListOf<MarketSignal>()
         val now = System.currentTimeMillis()
 
-        val isStreamOrActivity = lowerUrl.startsWith("ws://") || lowerUrl.startsWith("wss://") ||
-            lowerUrl.contains("trade") || lowerUrl.contains("activity") ||
+        val isStreamOrActivity = lowerUrl.contains("trade") || lowerUrl.contains("activity") ||
             lowerUrl.contains("swap") || lowerUrl.contains("signal")
 
         for ((path, obj) in allObjects) {
@@ -576,7 +702,7 @@ object GmgnJsonAnalystParser {
             }
         }
 
-        // Price Spike Detection: live tick jump >= +8% OR candle momentum >= +8%
+        // Price Spike Detection: live tick jump >= +8% OR 1m change >= +8%
         if (previousPrice > 0.0 && latestPrice > 0.0) {
             val pctJump = ((latestPrice - previousPrice) / previousPrice) * 100.0
             if (pctJump >= 8.0) {
@@ -592,21 +718,18 @@ object GmgnJsonAnalystParser {
                     )
                 )
             }
-        } else if (latestKline.candles.size >= 2) {
-            val momentum = latestKline.calculateMomentumPercent(lookbackCount = 5)
-            if (momentum >= 8.0) {
-                val latestTs = latestKline.latestCandle()?.timestamp ?: now
-                signals.add(
-                    MarketSignal(
-                        id = "SPIKE_KLINE_$latestTs",
-                        type = SignalType.PRICE_SPIKE,
-                        title = String.format(Locale.US, "Candle Momentum +%.1f%%", momentum),
-                        description = "Strong upward expansion detected across recent 5 candles",
-                        price = latestKline.latestCandle()?.close ?: latestPrice,
-                        timestamp = latestTs
-                    )
+        } else if (priceChange1mPct != null && priceChange1mPct.isFinite() && priceChange1mPct >= 8.0) {
+            val bucket = now / 10_000L
+            signals.add(
+                MarketSignal(
+                    id = "SPIKE_1M_$bucket",
+                    type = SignalType.PRICE_SPIKE,
+                    title = String.format(Locale.US, "1m Change +%.1f%%", priceChange1mPct),
+                    description = String.format(Locale.US, "Strong 1m upward expansion (+%.1f%%)", priceChange1mPct),
+                    price = latestPrice,
+                    timestamp = now
                 )
-            }
+            )
         }
 
         return signals
@@ -645,15 +768,33 @@ object GmgnJsonAnalystParser {
         return ""
     }
 
-    private fun optNum(obj: JSONObject, keys: List<String>): Double {
+    private fun optNum(obj: JSONObject, keys: List<String>): Double =
+        optNumNullable(obj, keys) ?: 0.0
+
+    private fun optNumNullable(obj: JSONObject, keys: List<String>): Double? {
         for (k in keys) {
             if (!obj.has(k) || obj.isNull(k)) continue
+            val raw = obj.opt(k)
+            if (raw is JSONObject || raw is JSONArray) continue
             val d = obj.optDouble(k, Double.NaN)
             if (!d.isNaN() && d.isFinite() && d >= 0.0) return d
-            val s = obj.optString(k, "").trim().toDoubleOrNull()
+            val s = obj.optString(k, "").trim().removeSuffix("%").trim().toDoubleOrNull()
             if (s != null && s.isFinite() && s >= 0.0) return s
         }
-        return 0.0
+        return null
+    }
+
+    private fun optSignedNum(obj: JSONObject, keys: List<String>): Double? {
+        for (k in keys) {
+            if (!obj.has(k) || obj.isNull(k)) continue
+            val raw = obj.opt(k)
+            if (raw is JSONObject || raw is JSONArray) continue
+            val d = obj.optDouble(k, Double.NaN)
+            if (!d.isNaN() && d.isFinite()) return d
+            val s = obj.optString(k, "").trim().removeSuffix("%").trim().toDoubleOrNull()
+            if (s != null && s.isFinite()) return s
+        }
+        return null
     }
 
     private fun optWhole(obj: JSONObject, keys: List<String>): Int {

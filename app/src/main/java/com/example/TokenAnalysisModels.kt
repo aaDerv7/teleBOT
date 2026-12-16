@@ -12,7 +12,7 @@ data class TokenInfo(
     val holderCount: Int = 0,
     val devAddress: String = "",
     val devHoldingPercent: Double = 0.0,
-    val priceChange5mPct: Double? = null
+    val priceChange1mPct: Double? = null
 )
 
 data class TokenPool(
@@ -29,40 +29,9 @@ data class TokenSecurity(
     val devRiskStatus: String = "UNKNOWN",
     val isMintable: Boolean = false,
     val isFreezable: Boolean = false,
-    val isLpBurned: Boolean = false
+    val isLpBurned: Boolean = false,
+    val top10DataAvailable: Boolean = false
 )
-
-data class Candle(
-    val timestamp: Long,
-    val open: Double,
-    val high: Double,
-    val low: Double,
-    val close: Double,
-    val volume: Double
-)
-
-data class MarketKline(
-    val candles: List<Candle> = emptyList()
-) {
-    fun calculateMomentumPercent(lookbackCount: Int = 15): Double {
-        if (candles.isEmpty()) return 0.0
-        val window = candles.takeLast(lookbackCount.coerceAtLeast(1))
-        val startOpen = window.first().open
-        val endClose = window.last().close
-        if (startOpen <= 0.0) return 0.0
-        return ((endClose - startOpen) / startOpen) * 100.0
-    }
-
-    fun calculateVolatilityRangePercent(lookbackCount: Int = 15): Double {
-        if (candles.isEmpty()) return 0.0
-        val window = candles.takeLast(lookbackCount.coerceAtLeast(1))
-        val minLow = window.minOf { it.low }.takeIf { it > 0.0 } ?: return 0.0
-        val maxHigh = window.maxOf { it.high }
-        return ((maxHigh - minLow) / minLow) * 100.0
-    }
-
-    fun latestCandle(): Candle? = candles.lastOrNull()
-}
 
 enum class SignalType {
     SMART_MONEY_BUY,
@@ -151,7 +120,6 @@ data class TokenAnalysisResult(
     val info: TokenInfo = TokenInfo(),
     val pool: TokenPool = TokenPool(),
     val security: TokenSecurity = TokenSecurity(),
-    val kline: MarketKline = MarketKline(),
     val signals: List<MarketSignal> = emptyList(),
     val holders: List<TokenHolder> = emptyList(),
     val traders: List<TokenTrader> = emptyList(),
@@ -159,11 +127,11 @@ data class TokenAnalysisResult(
     val detectedAt: Long = System.currentTimeMillis(),
     val lastUpdatedAt: Long = 0L,
     val migrationSignature: String = "",
-    val analysisSource: String = "SNAPSHOT",
+    val analysisSource: String = "GMGN_DIRECT",
     val endpointStatuses: List<EndpointFetchStatus> = emptyList(),
     val snapshotStatus: SnapshotStatus = SnapshotStatus.IDLE,
     val snapshotCompletedModules: Int = 0,
-    val snapshotTotalModules: Int = 3,
+    val snapshotTotalModules: Int = 2,
     val snapshotElapsedMs: Long = 0L,
     val completedModuleNames: Set<String> = emptySet()
 ) {

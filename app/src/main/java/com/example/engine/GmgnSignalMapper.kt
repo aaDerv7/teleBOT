@@ -1,5 +1,6 @@
 package com.example.engine
 
+import com.example.GmgnJsonAnalystParser
 import com.example.SnapshotOutcome
 import com.example.TokenAnalysisResult
 import com.example.domain.model.AgentConfig
@@ -20,22 +21,19 @@ data class GmgnMappedEvaluation(
   val elapsedMs: Long,
   val snapshotStatusLabel: String,
   val completedModuleNames: Set<String>,
-  val klineCandleCount: Int,
-  val klineMomentumPct: Double?,
-  val klineVolatilityPct: Double?,
+  val priceChange1mPct: Double?,
   val topTradersCount: Int,
   val topTradersNetPnlUsd: Double?,
   val profitableTradersCount: Int,
   val smartMoneyTradersCount: Int,
   val gmgnSignalCount: Int,
-  val marketMomentumPct: Double? = null
+  val marketMomentumPct: Double? = priceChange1mPct
 )
 
 /**
- * Pure mapper converting a 3-module GMGN [SnapshotOutcome] (Token Info/Pool,
- * Security, and 1m Kline)
- * into a unified [GmgnMappedEvaluation] with BUY/SKIP decision, risk score, and EV score
- * consumed by Risk Engine and Sniper.
+ * Pure mapper converting a 2-module GMGN [SnapshotOutcome] (TokenInfo/Pool + Security,
+ * with `price_change_percent1m` short-term momentum) into a unified [GmgnMappedEvaluation]
+ * with BUY/SKIP decision, composite risk score, and EV score consumed by Sniper & Risk.
  */
 object GmgnSignalMapper {
   const val MAX_FIRST_ENTRY_DUMP_PCT = -12.0
@@ -51,32 +49,40 @@ object GmgnSignalMapper {
     infoJson: String = "",
   ): GmgnMappedEvaluation {
     val result = outcome.result
-    val isFastRest = result.analysisSource.equals("FAST_REST", ignoreCase = true)
+    val payloadJson = (infoJson.ifBlank { securityJson }.ifBlank { outcome.rawPayloadJson }).lowercase(Locale.US)
     val endpointReady: (String) -> Boolean = { key ->
       outcome.endpointStatuses.any { it.key.equals(key, ignoreCase = true) && it.ok && it.hasData }
     }
-    val infoReady = endpointReady("info") || result.info.price > 0.0 || result.info.liquidity > 0.0
+    val infoReady = endpointReady("info") || (result.info.price > 0.0 && result.info.liquidity > 0.0)
     val securityReady = endpointReady("security") ||
+      result.security.top10DataAvailable ||
       result.security.top10HolderPercent > 0.0 ||
       result.security.rugRatio > 0.0 ||
       result.security.devRiskStatus != "UNKNOWN" ||
-      result.security.isLpBurned
-    val klineReady = endpointReady("kline") || result.kline.candles.isNotEmpty()
+      result.security.isLpBurned ||
+      result.security.isMintable ||
+      result.security.isFreezable
 
-    val snapshotComplete = outcome.totalModules in 2..3 && outcome.completedModules >= outcome.totalModules &&
-      !outcome.isTimeout && !outcome.didError
+    val isEmpty200 = outcome.isEmpty200 ||
+      (outcome.endpointStatuses.any { it.httpStatus == 200 && !it.hasData } && !infoReady && !securityReady) ||
+      (payloadJson.isNotBlank() && GmgnJsonAnalystParser.isEmptyOrNullGmgnPayload(payloadJson))
+
+    val snapshotComplete = !isEmpty200 &&
+      outcome.totalModules >= 2 &&
+      outcome.completedModules >= outcome.totalModules &&
+      !outcome.isTimeout &&
+      !outcome.didError
     val fastInfoSecurityReady = config.fastScalpEnabled &&
+      !isEmpty200 &&
       infoReady && securityReady && !outcome.didError &&
       (result.info.buysCount > result.info.sellsCount || result.info.buysCount == 0)
 
-    val secJsonLower = securityJson.lowercase(Locale.US)
-    val infoJsonLower = infoJson.lowercase(Locale.US)
+    val secJsonLower = securityJson.lowercase(Locale.US).ifBlank { payloadJson }
+    val infoJsonLower = infoJson.lowercase(Locale.US).ifBlank { payloadJson }
     fun hasAnyKey(json: String, keys: List<String>): Boolean =
       keys.any { key -> json.contains("\"" + key + "\"") }
 
-    val price = result.info.price.takeIf { it.isFinite() && it > 0.0 }
-      ?: result.kline.latestCandle()?.close?.takeIf { it.isFinite() && it > 0.0 }
-      ?: 0.0
+    val price = result.info.price.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
     val supply = result.info.totalSupply.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
     val marketCap = (price * supply).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
     val liquidity = maxOf(
@@ -101,7 +107,7 @@ object GmgnSignalMapper {
       totalSupply = supply.takeIf { it > 0.0 }
     )
 
-    val security = if (securityReady) {
+    val security = if (securityReady && !isEmpty200) {
       val riskText = result.security.devRiskStatus.trim().ifBlank { "UNKNOWN" }
       val normalizedRisk = when {
         riskText.contains("DANGER", true) || riskText.contains("HIGH", true) -> "Danger"
@@ -115,14 +121,36 @@ object GmgnSignalMapper {
       val hasMintAuthority = secJsonLower.isBlank() ||
         hasAnyKey(secJsonLower, listOf("is_mintable", "mint_authority", "renounced_mint"))
       val hasFreezeAuthority = secJsonLower.isBlank() ||
-        hasAnyKey(secJsonLower, listOf("is_freezable", "renounced_freeze_account"))
-      val hasTop10Data = (isFastRest && securityReady) ||
-        result.security.top10HolderPercent > 0.0 ||
-        hasAnyKey(secJsonLower, listOf("top10_holder_percent", "top_10_holder_rate", "top_10_rate", "top10_rate"))
-      val hasDevHoldingData = (isFastRest && securityReady) ||
-        (infoJsonLower.isBlank() && result.info.devAddress.isNotBlank()) ||
-        hasAnyKey(infoJsonLower, listOf("dev_holding_percent", "dev_hold_ratio", "creator_balance_rate", "dev_team_hold_rate", "dev_percent", "creator_token_balance_ratio"))
-      val securitySource = if (isFastRest) "RugCheck" else "GMGN"
+        hasAnyKey(secJsonLower, listOf("is_freezable", "freeze_authority", "renounced_freeze_account"))
+      val hasTop10Data = securityReady && (
+        result.security.top10DataAvailable ||
+          result.security.top10HolderPercent > 0.0 ||
+          secJsonLower.isBlank() ||
+          GmgnJsonAnalystParser.TOP10_HOLDER_KEYS.any { key ->
+            val quoted = "\"$key\""
+            secJsonLower.contains(quoted) &&
+              !secJsonLower.contains("$quoted:null") &&
+              !secJsonLower.contains("$quoted: null")
+          }
+        )
+      val hasDevHoldingData = (
+        infoJsonLower.isBlank() ||
+          result.info.devAddress.isNotBlank() ||
+          hasAnyKey(
+            infoJsonLower,
+            listOf(
+              "dev_holding_percent",
+              "dev_hold_ratio",
+              "creator_balance_rate",
+              "dev_team_hold_rate",
+              "dev_percent",
+              "creator_token_balance_ratio",
+              "creator_token_balance",
+              "creator_token_status"
+            )
+          )
+        )
+      val securitySource = "GMGN"
 
       AnalystSecurityData(
         name = result.info.name,
@@ -146,43 +174,18 @@ object GmgnSignalMapper {
       )
     } else null
 
-    // 1m Kline -> MarketIntelligenceEngine features
-    val klineCandles = result.kline.candles
-    val klineMomentumPct = if (klineReady && klineCandles.size >= 2) {
-      result.kline.calculateMomentumPercent(lookbackCount = 15)
-    } else null
-    val klineVolatilityPct = if (klineReady && klineCandles.isNotEmpty()) {
-      result.kline.calculateVolatilityRangePercent(lookbackCount = 15)
-    } else null
+    val priceChange1mPct = result.info.priceChange1mPct?.takeIf { it.isFinite() }
 
-    val klineTicks = klineCandles.map { candle ->
-      val totalFlow = candle.volume.coerceAtLeast(0.0)
-      val buyFrac = if (candle.close >= candle.open) 0.65 else 0.35
-      MarketTick(
-        timestampMillis = candle.timestamp,
-        price = candle.close,
-        liquidityUsd = liquidity,
-        buyVolumeUsd = totalFlow * buyFrac,
-        sellVolumeUsd = totalFlow * (1.0 - buyFrac),
-        buyCount = if (candle.close >= candle.open) 1 else 0,
-        sellCount = if (candle.close < candle.open) 1 else 0
-      )
-    }
+    val features = MarketIntelligenceEngine.analyzeWith1mChange(
+      ticks = persistedTicks,
+      currentPrice = price,
+      liquidityUsd = liquidity,
+      buysCount = market.buysCount,
+      sellsCount = market.sellsCount,
+      priceChange1mPct = priceChange1mPct
+    )
 
-    val features = when {
-      klineTicks.size >= 4 -> MarketIntelligenceEngine.analyze(
-        ticks = klineTicks,
-        windowMillis = 30L * 60_000L,
-        minWindowMillis = 60_000L
-      )
-      persistedTicks.isNotEmpty() -> MarketIntelligenceEngine.analyze(persistedTicks)
-      else -> MarketIntelligenceEngine.analyze(
-        if (price > 0.0) listOf(MarketTick(System.currentTimeMillis(), price, liquidity, 0.0, 0.0, market.buysCount, market.sellsCount))
-        else emptyList()
-      )
-    }
-
-    val effectiveMomentumPct = klineMomentumPct ?: result.info.priceChange5mPct?.takeIf { it.isFinite() }
+    val effectiveMomentumPct = priceChange1mPct
 
     // Composite Risk Score (0 = safest, 100 = extreme rug/concentration risk)
     val compositeRiskScore = computeCompositeRiskScore(
@@ -191,20 +194,22 @@ object GmgnSignalMapper {
       liquidityUsd = liquidity
     )
 
-    // Quantitative EV estimate combining momentum (Kline or 5m REST), order flow, Signals & Risk drag
+    // Quantitative EV estimate combining 1m price change, order flow, Signals & Risk drag
     val expectedEvPct = computeExpectedEvPct(
       result = result,
-      klineMomentumPct = effectiveMomentumPct ?: features.momentumPct,
-      klineVolatilityPct = klineVolatilityPct ?: features.volatilityPct,
+      change1mPct = effectiveMomentumPct ?: features.momentumPct,
+      volatilityPct = features.volatilityPct,
       compositeRiskScore = compositeRiskScore,
       snapshotComplete = snapshotComplete,
-      hasKlineMomentum = effectiveMomentumPct != null
+      has1mChange = effectiveMomentumPct != null
     )
 
     // Evaluate all configured Analyst & Security gates
-    val sourceLabel = if (isFastRest) "Fast REST" else "GMGN"
+    val sourceLabel = "GMGN"
     val reasons = mutableListOf<String>()
-    if (security == null) {
+    if (isEmpty200) {
+      reasons += "GMGN: 200 EMPTY — data token kosong atau belum terindeks"
+    } else if (security == null) {
       reasons += if (!snapshotComplete) "$sourceLabel snapshot incomplete • entry blocked"
       else "$sourceLabel security data unavailable • entry blocked"
     } else {
@@ -222,9 +227,7 @@ object GmgnSignalMapper {
           null -> reasons += "Freeze authority data unavailable"
         }
       }
-      if (security.top10HoldersPct == null) {
-        reasons += "Top 10 holder data unavailable"
-      } else if (security.top10HoldersPct > config.maxTop10HoldersPct) {
+      if (security.top10HoldersPct != null && security.top10HoldersPct > config.maxTop10HoldersPct) {
         reasons += "Top 10 holders ${formatPct(security.top10HoldersPct)}% > ${formatPct(config.maxTop10HoldersPct)}%"
       }
       if (security.devHoldingPct == null) {
@@ -254,8 +257,7 @@ object GmgnSignalMapper {
         reasons += "Market cap $${formatCompact(marketCap)} > max $${formatCompact(config.maxMarketCapUsd)}"
       }
       if (effectiveMomentumPct != null && effectiveMomentumPct <= MAX_FIRST_ENTRY_DUMP_PCT) {
-        val label = if (klineMomentumPct != null) "1m Kline momentum" else "5m momentum"
-        reasons += "$label ${formatPct(effectiveMomentumPct)}% <= ${formatPct(MAX_FIRST_ENTRY_DUMP_PCT)}% (active dump)"
+        reasons += "1m change ${formatPct(effectiveMomentumPct)}% <= ${formatPct(MAX_FIRST_ENTRY_DUMP_PCT)}% (active dump)"
       }
       val totalOrderCount = market.buysCount + market.sellsCount
       if (totalOrderCount >= 20 &&
@@ -282,6 +284,7 @@ object GmgnSignalMapper {
     }
 
     val decision = when {
+      isEmpty200 -> AnalystDecision.SKIPPED
       security == null -> if (outcome.didError) AnalystDecision.SKIPPED else AnalystDecision.PENDING
       hardFailure -> AnalystDecision.REJECTED
       !snapshotComplete && !fastInfoSecurityReady -> AnalystDecision.PENDING
@@ -290,15 +293,18 @@ object GmgnSignalMapper {
     }
 
     val diagnostics = buildList {
-      if (!snapshotComplete) {
+      if (!snapshotComplete && !isEmpty200) {
         add(
           if (fastInfoSecurityReady && reasons.isEmpty()) "Fast Scalp entry qualified on Info + Security (${outcome.completedModules}/${outcome.totalModules} modules)"
           else "$sourceLabel snapshot incomplete • ${outcome.completedModules}/${outcome.totalModules} modules • entry blocked"
         )
       }
+      if (security != null && security.top10HoldersPct == null && !isEmpty200) {
+        add("$sourceLabel Top 10 holder belum terindeks (dilewati)")
+      }
       outcome.endpointStatuses.filterNot { it.ok && it.hasData }.forEach { add(it.statusText) }
       if (outcome.isTimeout) add("$sourceLabel hard deadline reached at ${outcome.elapsedMs}ms")
-      if (outcome.didError) add("$sourceLabel snapshot reported an error")
+      if (outcome.didError && !isEmpty200) add("$sourceLabel snapshot reported an error")
     }
 
     val signalAction = if (decision == AnalystDecision.PASS) "BUY" else "SKIP"
@@ -316,11 +322,9 @@ object GmgnSignalMapper {
       completedModules = outcome.completedModules,
       totalModules = outcome.totalModules,
       elapsedMs = outcome.elapsedMs,
-      snapshotStatusLabel = result.snapshotStatus.name,
+      snapshotStatusLabel = if (isEmpty200) "200_EMPTY" else result.snapshotStatus.name,
       completedModuleNames = result.completedModuleNames,
-      klineCandleCount = klineCandles.size,
-      klineMomentumPct = klineMomentumPct,
-      klineVolatilityPct = klineVolatilityPct,
+      priceChange1mPct = priceChange1mPct,
       topTradersCount = 0,
       topTradersNetPnlUsd = null,
       profitableTradersCount = 0,
@@ -350,17 +354,17 @@ object GmgnSignalMapper {
 
   private fun computeExpectedEvPct(
     result: TokenAnalysisResult,
-    klineMomentumPct: Double,
-    klineVolatilityPct: Double,
+    change1mPct: Double,
+    volatilityPct: Double,
     compositeRiskScore: Double,
     snapshotComplete: Boolean,
-    hasKlineMomentum: Boolean
+    has1mChange: Boolean
   ): Double {
     // Base fee/slippage round-trip cost on PumpPortal Lightning + DEX (~2.5%)
     var ev = -2.5
-    // 1m Kline momentum contribution (clamped to avoid outlier blowups)
-    if (klineMomentumPct.isFinite()) {
-      ev += (klineMomentumPct * 0.25).coerceIn(-12.0, 18.0)
+    // 1m price change contribution (clamped to avoid outlier blowups)
+    if (change1mPct.isFinite()) {
+      ev += (change1mPct * 0.25).coerceIn(-12.0, 18.0)
     }
     // Buy/sell pressure from GMGN token info
     val totalTx = result.info.buysCount + result.info.sellsCount
@@ -373,10 +377,10 @@ object GmgnSignalMapper {
     ev += (smartSignals * 1.5).coerceAtMost(6.0)
     // Risk & volatility penalty
     ev -= (compositeRiskScore * 0.22)
-    if (klineVolatilityPct.isFinite() && klineVolatilityPct > 35.0) {
-      ev -= ((klineVolatilityPct - 35.0) * 0.08).coerceAtMost(6.0)
+    if (volatilityPct.isFinite() && volatilityPct > 35.0) {
+      ev -= ((volatilityPct - 35.0) * 0.08).coerceAtMost(6.0)
     }
-    if (!snapshotComplete && !hasKlineMomentum) ev -= 1.0
+    if (!snapshotComplete && !has1mChange) ev -= 1.0
     else if (!snapshotComplete) ev -= 5.0
     return ev.coerceIn(-50.0, 50.0)
   }

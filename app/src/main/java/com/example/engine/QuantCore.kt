@@ -134,6 +134,54 @@ object MarketIntelligenceEngine {
     )
   }
 
+  fun analyzeWith1mChange(
+    ticks: List<MarketTick>,
+    currentPrice: Double,
+    liquidityUsd: Double,
+    buysCount: Int,
+    sellsCount: Int,
+    priceChange1mPct: Double?,
+    windowMillis: Long = DEFAULT_WINDOW_MILLIS,
+    minWindowMillis: Long = MIN_WINDOW_MILLIS
+  ): MarketFeatures {
+    val tickFeatures = analyze(ticks, windowMillis, minWindowMillis)
+    if (tickFeatures.regime != MarketRegime.INSUFFICIENT_DATA) {
+      return tickFeatures
+    }
+    val validChange1m = priceChange1mPct?.takeIf { it.isFinite() }
+    if (validChange1m == null || !currentPrice.isFinite() || currentPrice <= 0.0) {
+      return tickFeatures
+    }
+    val safeBuys = buysCount.coerceAtLeast(0)
+    val safeSells = sellsCount.coerceAtLeast(0)
+    val totalOrders = safeBuys + safeSells
+    val orderFlowAvailable = totalOrders > 0
+    val buyPressure = if (orderFlowAvailable) {
+      (safeBuys.toDouble() / totalOrders.toDouble()) * 100.0
+    } else null
+    val regime = when {
+      validChange1m >= MOMENTUM_THRESHOLD_PCT &&
+        (buyPressure == null || buyPressure >= 55.0) -> MarketRegime.BULLISH_MOMENTUM
+      validChange1m <= -MOMENTUM_THRESHOLD_PCT &&
+        (buyPressure == null || buyPressure <= 45.0) -> MarketRegime.BEARISH_MOMENTUM
+      else -> MarketRegime.SIDEWAYS
+    }
+    return MarketFeatures(
+      sampleCount = maxOf(tickFeatures.sampleCount, 1),
+      ageMillis = 60_000L,
+      momentumPct = validChange1m,
+      buyPressurePct = buyPressure,
+      liquidityChangePct = tickFeatures.liquidityChangePct,
+      volatilityPct = kotlin.math.abs(validChange1m) * 0.5,
+      tradeCount = totalOrders,
+      regime = regime,
+      windowMillis = windowMillis,
+      dataQualityPct = if (orderFlowAvailable) 60.0 else 40.0,
+      liquidityDataAvailable = liquidityUsd.isFinite() && liquidityUsd > 0.0,
+      orderFlowAvailable = orderFlowAvailable
+    )
+  }
+
   private fun emptyFeatures(windowMillis: Long) = MarketFeatures(
     sampleCount = 0, ageMillis = 0L, momentumPct = 0.0, buyPressurePct = null,
     liquidityChangePct = 0.0, volatilityPct = 0.0, tradeCount = 0,

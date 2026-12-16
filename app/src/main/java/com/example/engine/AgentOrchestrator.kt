@@ -2,8 +2,6 @@ package com.example.engine
 
 import android.content.Context
 import android.view.ViewGroup
-import com.example.GmgnSnapshotAnalyzer
-import com.example.TokenAnalysisResult
 
 import com.example.data.local.PositionEntity
 import com.example.data.local.TradeExecutionEntity
@@ -42,7 +40,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
+import kotlin.random.Random
 import org.json.JSONObject
 
 private data class JupiterRiskMarketData(
@@ -226,7 +224,8 @@ class AgentOrchestrator(
   private val walletStore: LightningWalletStore,
   private val repository: TradingRepository,
   private val preferences: SettingsPreferencesRepository,
-  private val pumpPortal: PumpPortalWebSocketClient
+  private val pumpPortal: PumpPortalWebSocketClient,
+  initialSessionManager: GmgnSessionManager? = null
 ) {
   companion object {
     private const val RISK_POLL_INTERVAL_MS = 1_050L
@@ -237,20 +236,19 @@ class AgentOrchestrator(
     private const val GMGN_SCOUT_COOLDOWN_MS = 4L * 60_000L
     private const val EMPTY_SCOUT_LOG_INTERVAL_MS = 30_000L
     private const val WSOL_MINT = "So11111111111111111111111111111111111111112"
-    const val MAX_CONCURRENT_GMGN_SNAPSHOTS = 2
+    const val MAX_CONCURRENT_GMGN_SNAPSHOTS = 1
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  // GMGN WebView snapshots stay dedicated to unindexed PumpPortal migrations, gated by Semaphore(2).
-  private val gmgnSnapshotSemaphore = Semaphore(MAX_CONCURRENT_GMGN_SNAPSHOTS)
+  // Serialized GMGN Direct / Idle-WebView Analyst worker: Semaphore(1) @ ~3 RPS.
+  private val analystSemaphore = Semaphore(MAX_CONCURRENT_GMGN_SNAPSHOTS)
   private val activeGmgnCounter = AtomicInteger(0)
   private val queuedGmgnCounter = AtomicInteger(0)
   private val activeRestCounter = AtomicInteger(0)
   private val queuedRestCounter = AtomicInteger(0)
   private val activeSnapshotLabels = ConcurrentHashMap<String, String>()
   @Volatile private var latestGmgnSummaryText: String? = null
-  @Volatile private var gmgnSnapshotAnalyzer: GmgnSnapshotAnalyzer? = null
-  @Volatile private var gmgnHostContainer: ViewGroup? = null
+  @Volatile private var gmgnSessionManager: GmgnSessionManager? = initialSessionManager
   private val gmgnScoutCooldowns = ConcurrentHashMap<String, Long>()
   // Runtime deduplication for the REST trending lane only; PumpPortal → GMGN is intentionally untouched.
   private val restScoutSeenMints = ConcurrentHashMap.newKeySet<String>()
@@ -262,7 +260,7 @@ class AgentOrchestrator(
 
   private val analystIntakeQueue = AnalystPriorityIntakeQueue()
   private val jupiterRisk = JupiterRiskClient { walletStore.jupiterApiKey() }
-  private val fastRestAnalyst = FastRestAnalystClient { walletStore.rugCheckApiKey() }
+  private val fastRestAnalyst = FastRestAnalystClient(sessionManagerProvider = { gmgnSessionManager })
   private val trendingFeedClient = SolanaTrendingFeedClient()
   private val riskMintPool = RiskMintPool(maxPoolSize = JupiterRiskClient.MAX_MINTS_PER_BATCH)
   private val exitConfirmationTracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
@@ -401,63 +399,58 @@ class AgentOrchestrator(
       }
     }
     pumpPortal.start()
+    gmgnSessionManager?.warmUp()
 
-    // Lane A: PumpPortal New Migrated -> GMGN WebView only (independent of REST/RugCheck).
-    val gmgnMigrationDispatcherJob = scope.launch {
+    // Unified GMGN Analyst Worker: Semaphore(1), 1 Coin = 1 Request @ ~3 RPS with 12s hold on HTTP 429.
+    val gmgnAnalystDispatcherJob = scope.launch {
       while (isActive) {
-        val candidate = analystIntakeQueue.receiveNextMigration() ?: break
+        val candidate = analystIntakeQueue.receiveNext() ?: break
         queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
-        refreshSnapshotStatusBanner()
-        if (stoppingInProgress || !_currentConfig.value.engineEnabled) continue
-        launch {
-          if (stoppingInProgress || !_currentConfig.value.engineEnabled) return@launch
-          activeGmgnCounter.incrementAndGet()
-          activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (GMGN)"
-          refreshSnapshotStatusBanner(
-            activeSymbol = candidate.symbol,
-            progressText = "GMGN PumpPortal (0/3)"
-          )
-          try {
-            beginGmgnCandidate(candidate, _currentConfig.value)
-          } finally {
-            activeSnapshotLabels.remove(candidate.contractAddress)
-            activeGmgnCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
-            queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
-            refreshSnapshotStatusBanner()
-          }
-        }
-      }
-    }
-
-    // Lane B: Scout Trending (GeckoTerminal / DexScreener bulk) -> background queue drained 1-by-1 at RugCheck pace (<= 3 RPS keyed, ~1.1 RPS unkeyed).
-    val restScoutDispatcherJob = scope.launch {
-      while (isActive) {
-        val candidate = analystIntakeQueue.receiveNextScout() ?: break
         queuedRestCounter.set(analystIntakeQueue.scoutSize())
         refreshSnapshotStatusBanner()
         if (stoppingInProgress || !_currentConfig.value.engineEnabled) continue
 
-        // Wait cleanly if RugCheck is currently in a 429 cooldown instead of burning queued trending coins.
-        while (isActive && !stoppingInProgress && _currentConfig.value.engineEnabled) {
-          val rugCooldownMs = fastRestAnalyst.currentRugCooldownRemainingMs()
-          if (rugCooldownMs <= 0L) break
-          delay(minOf(rugCooldownMs, 10_000L))
-        }
-        if (stoppingInProgress || !_currentConfig.value.engineEnabled) continue
+        analystSemaphore.withPermit {
+          if (stoppingInProgress || !_currentConfig.value.engineEnabled) return@withPermit
 
-        activeRestCounter.incrementAndGet()
-        activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (REST)"
-        refreshSnapshotStatusBanner(
-          activeSymbol = candidate.symbol,
-          progressText = "Fast REST (${if (walletStore.hasRugCheckApiKey()) "3 RPS" else "1.1 RPS"})"
-        )
-        try {
-          beginGmgnCandidate(candidate, _currentConfig.value)
-        } finally {
-          activeSnapshotLabels.remove(candidate.contractAddress)
-          activeRestCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
-          queuedRestCounter.set(analystIntakeQueue.scoutSize())
-          refreshSnapshotStatusBanner()
+          val cooldownMs = fastRestAnalyst.currentCooldownRemainingMs()
+          if (cooldownMs > 0L) {
+            delay(minOf(cooldownMs, FastRestAnalystClient.RATE_LIMIT_429_COOLDOWN_MS))
+          }
+          if (stoppingInProgress || !_currentConfig.value.engineEnabled) return@withPermit
+
+          val isMigration = candidate.isPumpPortalMigration || candidate.migrationSignature != null
+          if (isMigration) activeGmgnCounter.incrementAndGet() else activeRestCounter.incrementAndGet()
+          activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (GMGN)"
+          refreshSnapshotStatusBanner(
+            activeSymbol = candidate.symbol,
+            progressText = "GMGN Direct (~3 RPS)"
+          )
+          var hit429 = false
+          try {
+            hit429 = beginGmgnCandidate(candidate, _currentConfig.value)
+          } finally {
+            activeSnapshotLabels.remove(candidate.contractAddress)
+            if (isMigration) {
+              activeGmgnCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+            } else {
+              activeRestCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+            }
+            queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
+            queuedRestCounter.set(analystIntakeQueue.scoutSize())
+            refreshSnapshotStatusBanner()
+          }
+          if (hit429) {
+            repository.addLog(
+              AgentType.ANALYST,
+              LogLevel.WARN,
+              "GMGN HTTP 429 • Holding Analyst worker for 12s before resuming queue",
+              candidate.contractAddress
+            )
+            delay(FastRestAnalystClient.RATE_LIMIT_429_COOLDOWN_MS)
+          } else {
+            delay(Random.nextLong(FastRestAnalystClient.MIN_PACING_DELAY_MS, FastRestAnalystClient.MAX_PACING_DELAY_MS + 1L))
+          }
         }
       }
     }
@@ -602,7 +595,7 @@ class AgentOrchestrator(
       }
     }
 
-    intakeAndDiscoveryJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, gmgnMigrationDispatcherJob, restScoutDispatcherJob, gmgnScoutJob)
+    intakeAndDiscoveryJobs = listOf(configListenerJob, pumpPortalDiagnosticsJob, pumpPortalJob, gmgnAnalystDispatcherJob, gmgnScoutJob)
     pipelineJobs = intakeAndDiscoveryJobs + riskPollJob
   }
 
@@ -627,6 +620,7 @@ class AgentOrchestrator(
       intakeAndDiscoveryJobs.forEach { it.cancel() }
       intakeAndDiscoveryJobs = emptyList()
       pumpPortal.stop()
+      gmgnSessionManager?.destroySession()
       val clearedQueue = analystIntakeQueue.clear()
       queuedGmgnCounter.set(0)
       queuedRestCounter.set(0)
@@ -881,9 +875,11 @@ class AgentOrchestrator(
 
 
   fun attachGmgnSnapshotHost(context: Context, hostContainer: ViewGroup) {
-    if (gmgnHostContainer === hostContainer && gmgnSnapshotAnalyzer != null) return
-    gmgnHostContainer = hostContainer
-    gmgnSnapshotAnalyzer = GmgnSnapshotAnalyzer(context, hostContainer)
+    val manager = gmgnSessionManager ?: GmgnSessionManager.getInstance(context).also { gmgnSessionManager = it }
+    manager.attachHostContainer(hostContainer)
+    if (_status.value.isRunning) {
+      manager.warmUp()
+    }
   }
 
   private fun refreshSnapshotStatusBanner(
@@ -903,29 +899,32 @@ class AgentOrchestrator(
     )
   }
 
-  private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig) {
+  /**
+   * Executes a single GMGN token analysis request (1 Coin = 1 Request).
+   * Returns `true` if GMGN returned HTTP 429 so the worker holds for 12_000ms.
+   */
+  private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig): Boolean {
     if (stoppingInProgress || !config.engineEnabled) {
       recordGmgnSkipped(candidate, "Bot stopping or disabled before Analyst started")
-      return
+      return false
     }
     if (!config.analystAutoEnabled || !_currentConfig.value.analystAutoEnabled) {
       recordGmgnSkipped(candidate, "Analyst Auto is OFF; candidate audit skipped")
-      return
+      return false
     }
     if (isMintBlockedFromEntry(candidate.contractAddress, isPaper = !config.isLiveMode)) {
       recordGmgnSkipped(candidate, "Mint locked after terminal exit or Panic Sell")
-      return
+      return false
     }
     val isPumpPortalMigration = candidate.isPumpPortalMigration || candidate.migrationSignature != null
-    val maxQueueAgeMs = if (isPumpPortalMigration) 20_000L else 120_000L
+    val maxQueueAgeMs = if (isPumpPortalMigration) 25_000L else 120_000L
     if (System.currentTimeMillis() - candidate.firstSeenAtMs > maxQueueAgeMs) {
       recordGmgnSkipped(candidate, "Candidate expired in queue before Analyst started")
-      return
+      return false
     }
 
-    if (!isPumpPortalMigration) {
-      // 1) Scout trending candidates use zero-WebView Fast REST (Scout telemetry + RugCheck, DexScreener fallback).
-      val restOutcome = fastRestAnalyst.analyzeToken(
+    val outcome = try {
+      fastRestAnalyst.analyzeToken(
         mint = candidate.contractAddress,
         fallbackSymbol = candidate.symbol,
         fallbackPool = candidate.pool,
@@ -935,212 +934,65 @@ class AgentOrchestrator(
         fallbackMarketCapUsd = candidate.marketCapUsd,
         fallbackBuysCount = candidate.buysCount,
         fallbackSellsCount = candidate.sellsCount,
-        fallbackPriceChange5mPct = candidate.priceChange5mPct,
+        fallbackPriceChange1mPct = null,
         fallbackVolumeUsd = candidate.volumeUsd
       )
-      val restInfoReady = restOutcome.endpointStatuses.any { it.key == "info" && it.hasData }
-      val restSecurityReady = restOutcome.endpointStatuses.any { it.key == "security" && it.hasData }
-      if (restInfoReady && restSecurityReady) {
-        val persistedTicks = repository.getMarketTicks(candidate.contractAddress).map {
-          MarketTick(
-            timestampMillis = it.timestampMillis,
-            price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
-            liquidityUsd = it.liquidityUsd,
-            buyVolumeUsd = it.buyVolumeUsd,
-            sellVolumeUsd = it.sellVolumeUsd,
-            buyCount = it.buyCount,
-            sellCount = it.sellCount,
-            source = it.source
-          )
-        }
-        val mappedRest = GmgnSignalMapper.mapOutcome(
-          mint = candidate.contractAddress,
-          fallbackSymbol = candidate.symbol,
-          fallbackPool = candidate.pool,
-          outcome = restOutcome,
-          config = config,
-          persistedTicks = persistedTicks
-        )
-        evaluateMappedCandidate(candidate, config, mappedRest)
-        repository.addLog(
-          AgentType.ANALYST,
-          LogLevel.INFO,
-          "FAST REST ANALYST • ${mappedRest.market.symbol} • ${mappedRest.elapsedMs}ms • ${mappedRest.signalAction} • EV ${formatSignedPct(mappedRest.expectedEvPct)} • Risk ${mappedRest.compositeRiskScore.toInt()}",
-          candidate.contractAddress
-        )
-        return
-      }
-
-      val statusSummary = restOutcome.endpointStatuses.joinToString(" • ") { it.statusText }
-      recordGmgnSkipped(candidate, "Fast REST incomplete ($statusSummary)")
-      return
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      recordGmgnSkipped(candidate, "GMGN Analyst error • ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}")
+      return false
     }
 
-    // 2) Fresh PumpPortal migrations go directly to GMGN WebView without waiting on REST indexing delay.
-    val analyzer = gmgnSnapshotAnalyzer
-    if (analyzer == null) {
-      recordGmgnSkipped(candidate, "GMGN WebView host is not attached; PumpPortal snapshot skipped")
-      return
+    val hit429 = outcome.endpointStatuses.any { it.httpStatus == 429 }
+    if (hit429) {
+      recordGmgnSkipped(candidate, "GMGN HTTP 429 rate limit • worker paused 12s")
+      return true
     }
 
-    gmgnSnapshotSemaphore.withPermit {
-      activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (GMGN 0/3)"
-      refreshSnapshotStatusBanner(
-        activeSymbol = candidate.symbol,
-        progressText = "GMGN PumpPortal 0/3 (0s)"
-      )
-      repository.addLog(
-        AgentType.ANALYST,
-        LogLevel.INFO,
-        "GMGN PUMPPORTAL DIRECT • ${candidate.symbol} • WebView snapshot started • 10s deadline",
-        candidate.contractAddress
-      )
+    if (outcome.isEmpty200) {
+      recordGmgnSkipped(candidate, "GMGN: 200 EMPTY (data token kosong / belum terindeks)")
+      return false
+    }
 
-      var lastProgress = -1
-      val capturedSecurityJson = AtomicReference("")
-      val capturedInfoJson = AtomicReference("")
-      val initial = TokenAnalysisResult(
-        contractAddress = candidate.contractAddress,
-        migrationSignature = candidate.migrationSignature.orEmpty()
-      )
-      val outcome = try {
-        analyzer.analyzeMintSnapshot(
-          mint = candidate.contractAddress,
-          initialResult = initial,
-          onProgress = { progress ->
-            val progressLabel = "GMGN ${progress.completedModules}/${progress.totalModules} (${progress.elapsedMs / 1000L}s)"
-            activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} ($progressLabel)"
-            refreshSnapshotStatusBanner(
-              activeSymbol = candidate.symbol,
-              progressText = progressLabel
-            )
-            updatePendingAuditProgress(candidate, progress)
-            if (progress.completedModules != lastProgress) {
-              lastProgress = progress.completedModules
-              scope.launch {
-                repository.addLog(
-                  AgentType.ANALYST,
-                  LogLevel.INFO,
-                  "GMGN SNAPSHOT • ${candidate.symbol} • ${progress.completedModules}/${progress.totalModules} modules • ${progress.elapsedMs}ms",
-                  candidate.contractAddress
-                )
-              }
-            }
-          },
-          onEndpointCaptured = { endpoint ->
-            val endpointUrl = endpoint.url.lowercase()
-            when {
-              endpointUrl.contains("security") -> capturedSecurityJson.set(endpoint.payloadJson)
-              endpointUrl.contains("/tokens/sol/") -> capturedInfoJson.set(endpoint.payloadJson)
-            }
-          }
-        )
-      } catch (cancelled: kotlinx.coroutines.CancellationException) {
-        throw cancelled
-      } catch (error: Exception) {
-        recordGmgnSkipped(candidate, "GMGN fallback failed • ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}")
-        return@withPermit
-      }
+    val infoReady = outcome.endpointStatuses.any { it.key == "info" && it.hasData }
+    val securityReady = outcome.endpointStatuses.any { it.key == "security" && it.hasData }
+    if (!infoReady && !securityReady) {
+      val statusSummary = outcome.endpointStatuses.joinToString(" • ") { it.statusText }
+      recordGmgnSkipped(candidate, "GMGN incomplete ($statusSummary)")
+      return false
+    }
 
-      val klineCandles = outcome.result.kline.candles.takeLast(15)
-      val snapshotLiquidity = maxOf(outcome.result.info.liquidity, outcome.result.pool.liquidityDepthUsd)
-      val supply = outcome.result.info.totalSupply.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-      val klineTicks = klineCandles.mapNotNull { candle ->
-        if (candle.close > 0.0) {
-          com.example.data.local.MarketTickEntity(
-            mint = candidate.contractAddress,
-            timestampMillis = candle.timestamp,
-            priceUsd = candle.close,
-            marketCapUsd = if (supply > 0.0) candle.close * supply else 0.0,
-            liquidityUsd = snapshotLiquidity,
-            buyVolumeUsd = if (candle.close >= candle.open) candle.volume else 0.0,
-            sellVolumeUsd = if (candle.close < candle.open) candle.volume else 0.0,
-            buyCount = if (candle.close >= candle.open) 1 else 0,
-            sellCount = if (candle.close < candle.open) 1 else 0
-          )
-        } else null
-      }
-      repository.recordMarketTicks(klineTicks)
-
-      val persistedTicks = repository.getMarketTicks(candidate.contractAddress).map {
-        MarketTick(
-          timestampMillis = it.timestampMillis,
-          price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
-          liquidityUsd = it.liquidityUsd,
-          buyVolumeUsd = it.buyVolumeUsd,
-          sellVolumeUsd = it.sellVolumeUsd,
-          buyCount = it.buyCount,
-          sellCount = it.sellCount,
-          source = it.source
-        )
-      }
-
-      val mapped = GmgnSignalMapper.mapOutcome(
-        mint = candidate.contractAddress,
-        fallbackSymbol = candidate.symbol,
-        fallbackPool = candidate.pool,
-        outcome = outcome,
-        config = config,
-        persistedTicks = persistedTicks,
-        securityJson = capturedSecurityJson.get(),
-        infoJson = capturedInfoJson.get()
-      )
-
-      evaluateMappedCandidate(candidate, config, mapped)
-
-      repository.addLog(
-        AgentType.ANALYST,
-        if (mapped.snapshotComplete) LogLevel.INFO else LogLevel.WARN,
-        "GMGN PUMPPORTAL ${if (mapped.snapshotComplete) "COMPLETE" else "INCOMPLETE"} • ${mapped.market.symbol} • ${mapped.completedModules}/${mapped.totalModules} modules • ${mapped.elapsedMs}ms • ${mapped.signalAction} • EV ${formatSignedPct(mapped.expectedEvPct)} • Risk ${mapped.compositeRiskScore.toInt()}",
-        candidate.contractAddress
+    val persistedTicks = repository.getMarketTicks(candidate.contractAddress).map {
+      MarketTick(
+        timestampMillis = it.timestampMillis,
+        price = it.priceUsd?.takeIf { price -> price.isFinite() && price > 0.0 } ?: Double.NaN,
+        liquidityUsd = it.liquidityUsd,
+        buyVolumeUsd = it.buyVolumeUsd,
+        sellVolumeUsd = it.sellVolumeUsd,
+        buyCount = it.buyCount,
+        sellCount = it.sellCount,
+        source = it.source
       )
     }
-  }
-
-  private fun updatePendingAuditProgress(
-    candidate: NewPairSignal,
-    progress: com.example.SnapshotProgressUpdate
-  ) {
-    val partial = progress.partialResult
-    synchronized(analystAuditsLock) {
-      val existing = _analystAudits.value.firstOrNull { it.mint == candidate.contractAddress }
-      val updated = (existing ?: AnalystAuditRecord(
-        mint = candidate.contractAddress,
-        symbol = candidate.symbol,
-        pool = candidate.pool,
-        decision = AnalystDecision.PENDING,
-        riskLevel = "Checking",
-        riskScore = null,
-        top10HoldersPct = null,
-        devHoldingPct = null,
-        insiderPct = null,
-        liquidityUsd = null,
-        marketCapUsd = null,
-        reasons = listOf("GMGN Snapshot running...")
-      )).copy(
-        symbol = partial.info.symbol.ifBlank { candidate.symbol },
-        tokenName = partial.info.name.takeIf { it.isNotBlank() } ?: existing?.tokenName,
-        pool = partial.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) } ?: candidate.pool,
-        liquidityUsd = maxOf(partial.info.liquidity, partial.pool.liquidityDepthUsd).takeIf { it > 0.0 },
-        marketCapUsd = (partial.info.price * partial.info.totalSupply).takeIf { it > 0.0 },
-        top10HoldersPct = partial.security.top10HolderPercent.takeIf { it > 0.0 },
-        devHoldingPct = partial.info.devHoldingPercent.takeIf { it > 0.0 },
-        completedModules = progress.completedModules,
-        totalModules = progress.totalModules,
-        snapshotElapsedMs = progress.elapsedMs,
-        snapshotStatusLabel = partial.snapshotStatus.name,
-        completedModuleNames = progress.completedModuleNames,
-        sniperCount = partial.sniperCount,
-        bundlerCount = partial.bundlerCount,
-        insiderCount = partial.insiderCount,
-        smartMoneyHolderCount = partial.smartMoneyHolderCount,
-        klineCandleCount = partial.kline.candles.size,
-        topTradersCount = partial.traders.size,
-        gmgnSignalCount = partial.signals.size,
-        reasons = listOf("GMGN Snapshot ${progress.completedModules}/${progress.totalModules} modules (${progress.elapsedMs / 1000L}s)...")
-      )
-      _analystAudits.value = (listOf(updated) + _analystAudits.value.filterNot { it.mint == updated.mint }).take(50)
-    }
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = candidate.contractAddress,
+      fallbackSymbol = candidate.symbol,
+      fallbackPool = candidate.pool,
+      outcome = outcome,
+      config = config,
+      persistedTicks = persistedTicks,
+      securityJson = outcome.rawPayloadJson,
+      infoJson = outcome.rawPayloadJson
+    )
+    evaluateMappedCandidate(candidate, config, mapped)
+    repository.addLog(
+      AgentType.ANALYST,
+      if (mapped.snapshotComplete) LogLevel.INFO else LogLevel.WARN,
+      "GMGN ANALYST • ${mapped.market.symbol} • ${mapped.elapsedMs}ms • ${mapped.signalAction} • 1m ${mapped.priceChange1mPct?.let { formatSignedPct(it) } ?: "N/A"} • EV ${formatSignedPct(mapped.expectedEvPct)} • Risk ${mapped.compositeRiskScore.toInt()}",
+      candidate.contractAddress
+    )
+    return false
   }
 
   private suspend fun recordGmgnSkipped(candidate: NewPairSignal, reason: String) {
@@ -1158,12 +1010,12 @@ class AgentOrchestrator(
       marketCapUsd = null,
       reasons = listOf(reason),
       signalAction = "SKIP",
-      snapshotStatusLabel = "SKIPPED"
+      snapshotStatusLabel = if (reason.contains("200 EMPTY", ignoreCase = true)) "200_EMPTY" else "SKIPPED"
     )
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
     }
-    latestGmgnSummaryText = "${candidate.symbol} • SKIP • Snapshot unavailable"
+    latestGmgnSummaryText = "${candidate.symbol} • SKIP • ${if (reason.contains("200 EMPTY", ignoreCase = true)) "200 EMPTY" else "Snapshot unavailable"}"
     refreshSnapshotStatusBanner()
     repository.addLog(AgentType.ANALYST, LogLevel.WARN, "SKIP ${candidate.symbol} • $reason", candidate.contractAddress)
   }
@@ -1198,14 +1050,8 @@ class AgentOrchestrator(
       } else null
     riskMintPool.cacheTotalSupply(candidate.contractAddress, resolvedTotalSupply)
 
-    val auditSource = rug?.source ?: "Analyst"
-    val analysisSourceLabel = if (auditSource.equals("RugCheck", ignoreCase = true) ||
-      (mapped.klineCandleCount == 0 && mapped.completedModuleNames.size <= 2)
-    ) {
-      "Fast REST"
-    } else {
-      "GMGN"
-    }
+    val auditSource = rug?.source ?: "GMGN"
+    val analysisSourceLabel = "GMGN"
 
     val audit = AnalystAuditRecord(
       mint = candidate.contractAddress,
@@ -1223,8 +1069,8 @@ class AgentOrchestrator(
       tokenName = market.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
       imageUrl = market.imageUrl,
       predictionId = null,
-      momentumPct = mapped.marketMomentumPct ?: mapped.klineMomentumPct ?: features.momentumPct,
-      volatilityPct = mapped.klineVolatilityPct ?: features.volatilityPct,
+      momentumPct = mapped.priceChange1mPct ?: mapped.marketMomentumPct ?: features.momentumPct,
+      volatilityPct = features.volatilityPct,
       liquidityChangePct = features.liquidityChangePct,
       marketRegime = features.regime.name,
       probabilityProfit = null,
@@ -1245,9 +1091,7 @@ class AgentOrchestrator(
       bundlerPct = rug?.bundlerPct,
       isLpBurned = rug?.isLpBurned,
       rugRatioPct = rug?.rugRatioPct,
-      klineCandleCount = mapped.klineCandleCount,
-      klineMomentumPct = mapped.klineMomentumPct,
-      klineVolatilityPct = mapped.klineVolatilityPct,
+      priceChange1mPct = mapped.priceChange1mPct,
       topTradersCount = mapped.topTradersCount,
       topTradersNetPnlUsd = mapped.topTradersNetPnlUsd,
       profitableTradersCount = mapped.profitableTradersCount,
@@ -1269,7 +1113,7 @@ class AgentOrchestrator(
           _analystAudits.value = listOf(quantAudit) + _analystAudits.value.filterNot { it.mint == quantAudit.mint }
         }
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
-          "BUY • LOLOS ${quantAudit.symbol} • $auditSource ${quantAudit.riskLevel} (Risk ${mapped.compositeRiskScore.toInt()}, EV ${formatSignedPct(mapped.expectedEvPct)}) • Top10 ${formatPct(quantAudit.top10HoldersPct ?: 0.0)}% • Liq ${formatCompact(market.liquidityUsd)} • MC ${formatCompact(market.marketCapUsd)} • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}%",
+          "BUY • LOLOS ${quantAudit.symbol} • $auditSource ${quantAudit.riskLevel} (Risk ${mapped.compositeRiskScore.toInt()}, EV ${formatSignedPct(mapped.expectedEvPct)}) • Top10 ${quantAudit.top10HoldersPct?.let { "${formatPct(it)}%" } ?: "N/A"} • Liq ${formatCompact(market.liquidityUsd)} • MC ${formatCompact(market.marketCapUsd)} • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}%",
           quantAudit.mint)
         triggerSniper(quantAudit, quantAudit.pool, config)
       }
