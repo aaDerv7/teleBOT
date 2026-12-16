@@ -1,7 +1,11 @@
 package com.example.engine
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class AnalystDecision { PASS, REJECTED, PENDING, SKIPPED }
 
+@Serializable
 data class AnalystAuditRecord(
   val mint: String,
   val symbol: String,

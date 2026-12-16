@@ -300,6 +300,19 @@ class AgentOrchestrator(
       val initial = preferences.agentConfigFlow.first()
       _currentConfig.value = initial
       repository.ensureInitialized(initial.solPriceUsd)
+      val savedAudits = repository.getRecentAnalystAudits(50)
+      if (savedAudits.isNotEmpty()) {
+        synchronized(analystAuditsLock) {
+          if (_analystAudits.value.isEmpty()) {
+            _analystAudits.value = savedAudits
+          }
+        }
+        if (latestGmgnSummaryText == null) {
+          val latest = savedAudits.first()
+          latestGmgnSummaryText = "${latest.symbol} • ${latest.signalAction} • EV ${formatSignedPct(latest.expectedNetReturnPct ?: 0.0)} • Risk ${(latest.riskScore ?: 0.0).toInt()} (${latest.analysisSource})"
+          refreshSnapshotStatusBanner()
+        }
+      }
       refreshCalibrationSummaryFromDb(if (initial.isLiveMode) "LIVE" else "PAPER")
       refreshBacktestTournamentSummary(initial, force = true)
       var lastModeIsLive: Boolean? = initial.isLiveMode
@@ -1016,6 +1029,7 @@ class AgentOrchestrator(
     synchronized(analystAuditsLock) {
       _analystAudits.value = (listOf(skipped) + _analystAudits.value.filterNot { it.mint == skipped.mint }).take(50)
     }
+    repository.saveAnalystAudit(skipped)
     latestGmgnSummaryText = "${candidate.symbol} • SKIP • ${if (reason.contains("200 EMPTY", ignoreCase = true)) "200 EMPTY" else "Snapshot unavailable"}"
     refreshSnapshotStatusBanner()
     repository.addLog(AgentType.ANALYST, LogLevel.WARN, "SKIP ${candidate.symbol} • $reason", candidate.contractAddress)
@@ -1111,16 +1125,21 @@ class AgentOrchestrator(
       AnalystDecision.PASS -> {
         val quantAudit = recordInitialEntryQuant(audit, if (config.isLiveMode) "LIVE" else "PAPER")
         synchronized(analystAuditsLock) {
-          _analystAudits.value = listOf(quantAudit) + _analystAudits.value.filterNot { it.mint == quantAudit.mint }
+          _analystAudits.value = (listOf(quantAudit) + _analystAudits.value.filterNot { it.mint == quantAudit.mint }).take(50)
         }
+        repository.saveAnalystAudit(quantAudit)
         repository.addLog(AgentType.ANALYST, LogLevel.PASS,
           "BUY • LOLOS ${quantAudit.symbol} • $auditSource ${quantAudit.riskLevel} (Risk ${mapped.compositeRiskScore.toInt()}, EV ${formatSignedPct(mapped.expectedEvPct)}) • Top10 ${quantAudit.top10HoldersPct?.let { "${formatPct(it)}%" } ?: "N/A"} • Liq ${formatCompact(market.liquidityUsd)} • MC ${formatCompact(market.marketCapUsd)} • QUANT P(win) ${String.format(Locale.US, "%.1f", (quantAudit.probabilityProfit ?: 0.0) * 100)}%",
           quantAudit.mint)
         triggerSniper(quantAudit, quantAudit.pool, config)
       }
-      AnalystDecision.REJECTED -> repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-        "SKIP • DITOLAK ${audit.symbol} (Risk ${mapped.compositeRiskScore.toInt()}, EV ${formatSignedPct(mapped.expectedEvPct)}): ${reasons.joinToString(" • ")}", audit.mint)
+      AnalystDecision.REJECTED -> {
+        repository.saveAnalystAudit(audit)
+        repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+          "SKIP • DITOLAK ${audit.symbol} (Risk ${mapped.compositeRiskScore.toInt()}, EV ${formatSignedPct(mapped.expectedEvPct)}): ${reasons.joinToString(" • ")}", audit.mint)
+      }
       AnalystDecision.PENDING -> {
+        repository.saveAnalystAudit(audit)
         repository.addLog(AgentType.ANALYST, LogLevel.INFO,
           "SKIP • PENDING ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
         repository.addLog(
@@ -1130,8 +1149,11 @@ class AgentOrchestrator(
           audit.mint
         )
       }
-      AnalystDecision.SKIPPED -> repository.addLog(AgentType.ANALYST, LogLevel.WARN,
-        "SKIP ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
+      AnalystDecision.SKIPPED -> {
+        repository.saveAnalystAudit(audit)
+        repository.addLog(AgentType.ANALYST, LogLevel.WARN,
+          "SKIP ${audit.symbol}: ${reasons.joinToString(" • ")}", audit.mint)
+      }
     }
   }
 

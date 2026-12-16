@@ -191,3 +191,14 @@ data class TradeLifecycleSnapshotEntity(
   val transactionSignature: String? = null,
   val snapshotJson: String
 )
+
+
+@Entity(
+  tableName = "analyst_audits",
+  indices = [Index(value = ["checkedAtMillis"])]
+)
+data class AnalystAuditEntity(
+  @PrimaryKey val mint: String,
+  val checkedAtMillis: Long,
+  val payloadJson: String
+)

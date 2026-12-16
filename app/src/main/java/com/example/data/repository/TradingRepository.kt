@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import androidx.room.withTransaction
 import com.example.data.local.AgentLogEntity
+import com.example.data.local.AnalystAuditEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.PortfolioSnapshotEntity
 import com.example.data.local.PositionEntity
@@ -13,8 +14,11 @@ import com.example.data.local.TradeLifecycleSnapshotEntity
 import com.example.domain.model.AgentType
 import com.example.domain.model.LogLevel
 import com.example.domain.model.PositionStatus
+import com.example.engine.AnalystAuditRecord
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class TradingRepository(private val database: AppDatabase) {
 
@@ -26,6 +30,8 @@ class TradingRepository(private val database: AppDatabase) {
   private val marketTickDao = database.marketTickDao()
   private val predictionDao = database.tradePredictionDao()
   private val lifecycleSnapshotDao = database.tradeLifecycleSnapshotDao()
+  private val analystAuditDao = database.analystAuditDao()
+  private val auditJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
   @Volatile private var lastMarketTickPruneAtMs: Long = 0L
   @Volatile private var lastSnapshotPruneAtMs: Long = 0L
@@ -624,6 +630,30 @@ class TradingRepository(private val database: AppDatabase) {
 
   suspend fun clearLogs() {
     logDao.clearAll()
+  }
+
+  suspend fun saveAnalystAudit(record: AnalystAuditRecord) {
+    runCatching {
+      analystAuditDao.upsert(
+        AnalystAuditEntity(
+          mint = record.mint,
+          checkedAtMillis = record.checkedAtMillis,
+          payloadJson = auditJson.encodeToString(record)
+        )
+      )
+      analystAuditDao.pruneOld(keepLimit = 50)
+    }
+  }
+
+  suspend fun getRecentAnalystAudits(limit: Int = 50): List<AnalystAuditRecord> =
+    runCatching {
+      analystAuditDao.getRecent(limit.coerceIn(1, 50)).mapNotNull { entity ->
+        runCatching { auditJson.decodeFromString<AnalystAuditRecord>(entity.payloadJson) }.getOrNull()
+      }
+    }.getOrDefault(emptyList())
+
+  suspend fun clearAnalystAudits() {
+    runCatching { analystAuditDao.clearAll() }
   }
 
   private suspend fun seedInitialSnapshots(isPaper: Boolean, initialSol: Double, solPriceUsd: Double) {

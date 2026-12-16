@@ -177,3 +177,19 @@ interface TradeLifecycleSnapshotDao {
   @Query("SELECT COALESCE(MAX(id), 0) FROM trade_lifecycle_snapshots")
   fun observeLatestSnapshotId(): Flow<Long>
 }
+
+
+@Dao
+interface AnalystAuditDao {
+  @Query("SELECT * FROM analyst_audits ORDER BY checkedAtMillis DESC LIMIT :limit")
+  suspend fun getRecent(limit: Int = 50): List<AnalystAuditEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(audit: AnalystAuditEntity)
+
+  @Query("DELETE FROM analyst_audits WHERE mint NOT IN (SELECT mint FROM analyst_audits ORDER BY checkedAtMillis DESC LIMIT :keepLimit)")
+  suspend fun pruneOld(keepLimit: Int = 50)
+
+  @Query("DELETE FROM analyst_audits")
+  suspend fun clearAll()
+}
