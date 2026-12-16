@@ -131,8 +131,8 @@ object GmgnSignalMapper {
           secJsonLower,
           listOf(
             "is_mintable", "mintable", "can_mint",
-            "renounced_mint", "mint_renounced", "mint_authority_renounced",
-            "disable_mint", "is_renounced", "renounced"
+            "renounced_mint", "mint_renounced", "is_mint_renounced", "mint_authority_renounced",
+            "disable_mint", "mint_authority_disabled", "mint_disabled", "is_renounced", "renounced"
           )
         )
       val hasFreezeAuthority = result.security.freezeAuthorityChecked ||
@@ -142,8 +142,9 @@ object GmgnSignalMapper {
           secJsonLower,
           listOf(
             "is_freezable", "freezable", "can_freeze",
-            "renounced_freeze_account", "renounced_freeze", "freeze_renounced",
-            "freeze_authority_renounced", "disable_freeze", "is_renounced", "renounced"
+            "renounced_freeze_account", "renounced_freeze", "freeze_renounced", "is_freeze_renounced",
+            "freeze_authority_renounced", "disable_freeze", "freeze_authority_disabled", "freeze_disabled",
+            "is_renounced", "renounced"
           )
         )
       val hasTop10Data = securityReady && (

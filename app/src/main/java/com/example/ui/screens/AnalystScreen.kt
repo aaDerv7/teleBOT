@@ -231,8 +231,13 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
           )
         }
       }
+      val elapsedText = if (audit.snapshotElapsedMs < 1_000L) {
+        "${audit.snapshotElapsedMs}ms"
+      } else {
+        String.format(Locale.US, "%.2fs", audit.snapshotElapsedMs / 1000.0)
+      }
       Text(
-        text = "Snapshot: ${audit.completedModules}/${audit.totalModules} modules • ${String.format(Locale.US, "%.1fs", audit.snapshotElapsedMs / 1000.0)} • ${audit.snapshotStatusLabel}" +
+        text = "Snapshot: ${audit.completedModules}/${audit.totalModules} modules • $elapsedText • ${audit.snapshotStatusLabel}" +
           if (audit.completedModuleNames.isNotEmpty()) " (${audit.completedModuleNames.joinToString(", ")})" else "",
         color = AnalystTint,
         style = MaterialTheme.typography.labelSmall

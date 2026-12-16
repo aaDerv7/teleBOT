@@ -460,4 +460,47 @@ class GmgnSignalMapperTest {
     assertFalse(mapped.reasons.any { it.contains("Mint authority data unavailable", ignoreCase = true) })
     assertFalse(mapped.reasons.any { it.contains("Freeze authority data unavailable", ignoreCase = true) })
   }
+
+  @Test
+  fun onChainAuthorityCheckedFlagsResolveWithoutGmgnAuthorityJsonKeys() {
+    val base = completeCleanResult().copy(
+      security = TokenSecurity(
+        rugRatio = 2.0,
+        top10HolderPercent = 14.0,
+        devRiskStatus = "SAFE",
+        isMintable = false,
+        isFreezable = false,
+        isLpBurned = true,
+        top10DataAvailable = true,
+        mintAuthorityChecked = true,
+        freezeAuthorityChecked = true
+      )
+    )
+    val rawJsonWithoutAuthorityKeys = """{"code":0,"data":{"price":0.00005,"liquidity":25000,"total_supply":1000000000,"price_change_percent1m":14.5,"top_10_holder_rate":0.14,"burn_status":"burn","creator_token_status":"creator_close"}}"""
+    val outcome = SnapshotOutcome(
+      mint = base.contractAddress,
+      result = base,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 88L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = completeStatuses(base.contractAddress),
+      rawPayloadJson = rawJsonWithoutAuthorityKeys
+    )
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = base.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig(requireMintDisabled = true, requireFreezeDisabled = true),
+      securityJson = rawJsonWithoutAuthorityKeys,
+      infoJson = rawJsonWithoutAuthorityKeys
+    )
+    assertEquals(AnalystDecision.PASS, mapped.decision)
+    assertEquals(true, mapped.security?.mintDisabled)
+    assertEquals(true, mapped.security?.freezeDisabled)
+    assertFalse(mapped.reasons.any { it.contains("Mint authority data unavailable", ignoreCase = true) })
+    assertFalse(mapped.reasons.any { it.contains("Freeze authority data unavailable", ignoreCase = true) })
+  }
 }

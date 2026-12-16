@@ -400,6 +400,7 @@ class AgentOrchestrator(
     }
     pumpPortal.start()
     gmgnSessionManager?.warmUp()
+    fastRestAnalyst.warmUpConnections()
 
     // Unified GMGN Analyst Worker: Semaphore(1), 1 Coin = 1 Request @ ~3 RPS with 12s hold on HTTP 429.
     val gmgnAnalystDispatcherJob = scope.launch {

@@ -511,4 +511,103 @@ class FastRestAnalystClientTest {
     )
     assertFalse(warnBlocked.decision == AnalystDecision.PASS)
   }
+
+  @Test
+  fun onChainAuthorityLookupResolvesMissingGmgnAuthorityInSingleRequest() = runBlocking {
+    val mint = "2eqFvLZT11111111111111111111111111111VgETCH"
+    val gmgnJsonWithoutAuthority = """
+      {
+        "code": 0,
+        "msg": "success",
+        "data": {
+          "address": "$mint",
+          "symbol": "FAST",
+          "name": "Fast Token",
+          "price": "0.00005",
+          "liquidity": "30000",
+          "total_supply": "1000000000",
+          "buys_1m": 40,
+          "sells_1m": 10,
+          "price_change_percent1m": 14.5,
+          "pool_info": {
+            "address": "PoolFast1111111111111111111111111111111111",
+            "dex_name": "pump_amm",
+            "liquidity": "30000"
+          },
+          "dev": {
+            "creator_token_status": "creator_close",
+            "creator_token_balance": "0"
+          },
+          "security": {
+            "top_10_holder_rate": 0.14,
+            "burn_status": "burn"
+          }
+        }
+      }
+    """.trimIndent()
+    var gmgnCalls = 0
+    var rpcCalls = 0
+    val transport = object : FastRestAnalystClient.GmgnTokenTransport {
+      override suspend fun fetchTokenInfo(
+        mint: String,
+        url: String,
+        headers: Map<String, String>
+      ): FastRestAnalystClient.HttpOutcome {
+        gmgnCalls++
+        return FastRestAnalystClient.HttpOutcome(body = gmgnJsonWithoutAuthority, httpCode = 200)
+      }
+    }
+
+    val renouncedClient = FastRestAnalystClient(
+      customTransport = transport,
+      onChainAuthorityLookup = {
+        rpcCalls++
+        FastRestAnalystClient.OnChainAuthorityInfo(isMintable = false, isFreezable = false, totalSupply = 1_000_000_000.0)
+      }
+    )
+    val passOutcome = renouncedClient.analyzeToken(mint = mint, fallbackSymbol = "FAST")
+    assertEquals(1, gmgnCalls)
+    assertEquals(1, rpcCalls)
+    assertEquals(2, passOutcome.completedModules)
+    assertTrue(passOutcome.result.security.mintAuthorityChecked)
+    assertTrue(passOutcome.result.security.freezeAuthorityChecked)
+    assertFalse(passOutcome.result.security.isMintable)
+    assertFalse(passOutcome.result.security.isFreezable)
+
+    val passMapped = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "FAST",
+      fallbackPool = "PumpSwap",
+      outcome = passOutcome,
+      config = AgentConfig(requireMintDisabled = true, requireFreezeDisabled = true)
+    )
+    assertEquals(AnalystDecision.PASS, passMapped.decision)
+    assertEquals(true, passMapped.security?.mintDisabled)
+    assertEquals(true, passMapped.security?.freezeDisabled)
+    assertFalse(passMapped.reasons.any { it.contains("Mint authority data unavailable", ignoreCase = true) })
+    assertFalse(passMapped.reasons.any { it.contains("Freeze authority data unavailable", ignoreCase = true) })
+
+    // Repeat call hits in-memory authority cache (0 extra RPC calls)
+    renouncedClient.analyzeToken(mint = mint, fallbackSymbol = "FAST")
+    assertEquals(1, rpcCalls)
+
+    // Active Mint/Freeze authority on-chain rejects token cleanly
+    val dangerClient = FastRestAnalystClient(
+      customTransport = transport,
+      onChainAuthorityLookup = {
+        FastRestAnalystClient.OnChainAuthorityInfo(isMintable = true, isFreezable = true)
+      }
+    )
+    val dangerOutcome = dangerClient.analyzeToken(mint = mint, fallbackSymbol = "FAST")
+    val dangerMapped = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "FAST",
+      fallbackPool = "PumpSwap",
+      outcome = dangerOutcome,
+      config = AgentConfig(requireMintDisabled = true, requireFreezeDisabled = true)
+    )
+    assertEquals(AnalystDecision.REJECTED, dangerMapped.decision)
+    assertTrue(dangerMapped.reasons.any { it.contains("Mint authority active", ignoreCase = true) })
+    assertTrue(dangerMapped.reasons.any { it.contains("Freeze authority active", ignoreCase = true) })
+  }
 }

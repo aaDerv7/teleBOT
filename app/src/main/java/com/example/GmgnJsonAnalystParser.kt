@@ -526,9 +526,12 @@ object GmgnJsonAnalystParser {
                     TOP10_HOLDER_KEYS.any { obj.has(it) } ||
                     obj.has("renounced_mint") || obj.has("renounced_freeze_account") ||
                     obj.has("mint_renounced") || obj.has("freeze_renounced") ||
+                    obj.has("is_mint_renounced") || obj.has("is_freeze_renounced") ||
                     obj.has("renounced_freeze") || obj.has("mint_authority_renounced") ||
                     obj.has("freeze_authority_renounced") || obj.has("disable_mint") ||
-                    obj.has("disable_freeze") || obj.has("renounced") || obj.has("is_renounced") ||
+                    obj.has("disable_freeze") || obj.has("mint_authority_disabled") ||
+                    obj.has("freeze_authority_disabled") || obj.has("mint_disabled") ||
+                    obj.has("freeze_disabled") || obj.has("renounced") || obj.has("is_renounced") ||
                     obj.has("is_mintable") || obj.has("mintable") || obj.has("can_mint") || obj.has("mint_authority") ||
                     obj.has("is_freezable") || obj.has("freezable") || obj.has("can_freeze") || obj.has("freeze_authority") ||
                     obj.has("is_lp_burned") || obj.has("lp_burn") || obj.has("lp_burn_ratio") ||
@@ -597,8 +600,11 @@ object GmgnJsonAnalystParser {
             }
             obj.has("renounced_mint") && !obj.isNull("renounced_mint") -> (!optBool(obj, "renounced_mint", true)) to true
             obj.has("mint_renounced") && !obj.isNull("mint_renounced") -> (!optBool(obj, "mint_renounced", true)) to true
+            obj.has("is_mint_renounced") && !obj.isNull("is_mint_renounced") -> (!optBool(obj, "is_mint_renounced", true)) to true
             obj.has("mint_authority_renounced") && !obj.isNull("mint_authority_renounced") -> (!optBool(obj, "mint_authority_renounced", true)) to true
             obj.has("disable_mint") && !obj.isNull("disable_mint") -> (!optBool(obj, "disable_mint", true)) to true
+            obj.has("mint_authority_disabled") && !obj.isNull("mint_authority_disabled") -> (!optBool(obj, "mint_authority_disabled", true)) to true
+            obj.has("mint_disabled") && !obj.isNull("mint_disabled") -> (!optBool(obj, "mint_disabled", true)) to true
             obj.has("is_renounced") && !obj.isNull("is_renounced") -> (!optBool(obj, "is_renounced", true)) to true
             obj.has("renounced") && !obj.isNull("renounced") -> (!optBool(obj, "renounced", true)) to true
             else -> current.isMintable to false
@@ -633,10 +639,16 @@ object GmgnJsonAnalystParser {
                 (!optBool(obj, "renounced_freeze", true)) to true
             obj.has("freeze_renounced") && !obj.isNull("freeze_renounced") ->
                 (!optBool(obj, "freeze_renounced", true)) to true
+            obj.has("is_freeze_renounced") && !obj.isNull("is_freeze_renounced") ->
+                (!optBool(obj, "is_freeze_renounced", true)) to true
             obj.has("freeze_authority_renounced") && !obj.isNull("freeze_authority_renounced") ->
                 (!optBool(obj, "freeze_authority_renounced", true)) to true
             obj.has("disable_freeze") && !obj.isNull("disable_freeze") ->
                 (!optBool(obj, "disable_freeze", true)) to true
+            obj.has("freeze_authority_disabled") && !obj.isNull("freeze_authority_disabled") ->
+                (!optBool(obj, "freeze_authority_disabled", true)) to true
+            obj.has("freeze_disabled") && !obj.isNull("freeze_disabled") ->
+                (!optBool(obj, "freeze_disabled", true)) to true
             obj.has("is_renounced") && !obj.isNull("is_renounced") ->
                 (!optBool(obj, "is_renounced", true)) to true
             obj.has("renounced") && !obj.isNull("renounced") ->

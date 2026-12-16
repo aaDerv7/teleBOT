@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.util.TypedValue
 import android.view.View
@@ -77,7 +79,7 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
     const val DESKTOP_CHROME_UA =
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private const val SESSION_WARMUP_TIMEOUT_MS = 14_000L
-    private const val FETCH_TIMEOUT_MS = 5_000L
+    private const val FETCH_TIMEOUT_MS = 4_000L
 
     private val HEAVY_RESOURCE_EXTENSIONS = listOf(
       ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".avif", ".bmp",
@@ -145,6 +147,37 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
               window.webkitAudioContext = undefined;
               window.OfflineAudioContext = undefined;
             } catch (_) {}
+            try {
+              if (typeof window.WebSocket === 'function' && !window.__gmgnWsWrapped) {
+                var OrigWs = window.WebSocket;
+                window.__gmgnWsWrapped = true;
+                window.__gmgnSpaSockets = [];
+                window.__gmgnSpaSilence = false;
+                var WrappedWs = function(url, protocols) {
+                  if (window.__gmgnSpaSilence) {
+                    return {
+                      url: String(url || ''),
+                      readyState: 3,
+                      close: function() {},
+                      send: function() {},
+                      addEventListener: function() {},
+                      removeEventListener: function() {}
+                    };
+                  }
+                  var ws = (protocols !== undefined) ? new OrigWs(url, protocols) : new OrigWs(url);
+                  if (window.__gmgnSpaSockets.length < 32) {
+                    window.__gmgnSpaSockets.push(ws);
+                  }
+                  return ws;
+                };
+                WrappedWs.prototype = OrigWs.prototype;
+                WrappedWs.CONNECTING = OrigWs.CONNECTING;
+                WrappedWs.OPEN = OrigWs.OPEN;
+                WrappedWs.CLOSING = OrigWs.CLOSING;
+                WrappedWs.CLOSED = OrigWs.CLOSED;
+                window.WebSocket = WrappedWs;
+              }
+            } catch (_) {}
           }
         } catch (_) {}
       })();
@@ -171,6 +204,7 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
     }
   }
 
+  private val mainHandler = Handler(Looper.getMainLooper())
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val sessionMutex = Mutex()
   private val pendingFetches = ConcurrentHashMap<String, CompletableDeferred<GmgnFetchOutcome>>()
@@ -274,21 +308,25 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
       if (!initialDone) return@withTimeoutOrNull false
 
       while (System.currentTimeMillis() < deadline) {
-        syncCookiesFromManager()
+        syncCookiesFromManager(flush = false)
         val readyOnOrigin = checkOriginReadyInWebView()
         if (readyOnOrigin) {
           idleReady = true
+          silenceSpaBackgroundActivity()
           return@withTimeoutOrNull true
         }
-        delay(400L)
+        delay(300L)
       }
-      syncCookiesFromManager()
+      syncCookiesFromManager(flush = false)
       idleReady = sessionWebView != null && !isWebViewDestroyed.get()
+      if (idleReady) {
+        silenceSpaBackgroundActivity()
+      }
       idleReady
     } ?: false
 
     if (loaded) {
-      syncCookiesFromManager()
+      syncCookiesFromManager(flush = true)
     }
     return@withLock currentSnapshot()
   }
@@ -352,25 +390,30 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
     pendingFetches[requestId] = deferred
 
     val js = buildFetchJs(requestId, apiPath, method, jsonBody)
-    val evalScheduled = withContext(Dispatchers.Main.immediate) {
+    val dispatchEval = Runnable {
       val activeWv = sessionWebView
       if (activeWv == null || isWebViewDestroyed.get()) {
-        false
+        pendingFetches.remove(requestId)?.complete(GmgnFetchOutcome(httpCode = 0, error = "WebView unavailable"))
       } else {
         runCatching {
           activeWv.evaluateJavascript(js, null)
-          true
-        }.getOrDefault(false)
+        }.onFailure { err ->
+          pendingFetches.remove(requestId)?.complete(
+            GmgnFetchOutcome(httpCode = 0, error = err.message ?: "evaluateJavascript failed")
+          )
+        }
       }
     }
-
-    if (!evalScheduled) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      dispatchEval.run()
+    } else if (!mainHandler.post(dispatchEval)) {
       pendingFetches.remove(requestId)
       return null
     }
 
     return try {
       withTimeoutOrNull(FETCH_TIMEOUT_MS) { deferred.await() }
+        ?.takeIf { it.httpCode > 0 || it.viaWebView }
     } finally {
       pendingFetches.remove(requestId)
     }
@@ -515,7 +558,7 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
         override fun onPageFinished(view: WebView?, url: String?) {
           super.onPageFinished(view, url)
           if (isWebViewDestroyed.get()) return
-          syncCookiesFromManager()
+          syncCookiesFromManager(flush = true)
           if (url != null && url.startsWith(GMGN_BASE_URL)) {
             view?.evaluateJavascript(ANTI_CRASH_INIT_JS + FAST_FETCH_INSTALL_JS, null)
             currentLoadDeferred?.let { if (!it.isCompleted) it.complete(true) }
@@ -570,14 +613,34 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
     runCatching { wv.destroy() }
   }
 
-  private fun syncCookiesFromManager() {
+  private fun syncCookiesFromManager(flush: Boolean = false) {
     runCatching {
       val cm = CookieManager.getInstance()
-      cm.flush()
+      if (flush) cm.flush()
       val raw = cm.getCookie(GMGN_BASE_URL).orEmpty().trim()
       if (raw.isNotBlank()) {
         cachedCookie = raw
         lastUpdatedAtMs = System.currentTimeMillis()
+      }
+    }
+  }
+
+  private fun silenceSpaBackgroundActivity() {
+    val silenceJs = """
+      (function(){
+        try{
+          window.__gmgnSpaSilence=true;
+          if(Array.isArray(window.__gmgnSpaSockets)){
+            window.__gmgnSpaSockets.forEach(function(ws){try{ws.close();}catch(_){}});
+            window.__gmgnSpaSockets=[];
+          }
+        }catch(_){}
+      })();
+    """.trimIndent()
+    mainHandler.post {
+      val wv = sessionWebView
+      if (wv != null && !isWebViewDestroyed.get()) {
+        runCatching { wv.evaluateJavascript(silenceJs, null) }
       }
     }
   }
@@ -588,7 +651,7 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
       window.__gmgnFastFetch=function(rid,target,reqMethod,reqBody){
         try{
           var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
-          var timer=ctrl?setTimeout(function(){try{ctrl.abort();}catch(_){}},4500):0;
+          var timer=ctrl?setTimeout(function(){try{ctrl.abort();}catch(_){}},3500):0;
           var headers={'Accept':'application/json, text/plain, */*'};
           var opts={method:reqMethod||'GET',credentials:'include',cache:'no-store',headers:headers};
           if(ctrl){opts.signal=ctrl.signal;}
@@ -634,6 +697,30 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
     if (rawUrl.isBlank()) return null
     val lower = rawUrl.lowercase(Locale.US)
     if (lower.contains("challenges.cloudflare.com")) return null
+    val isAnalystRoute = lower.contains("/api/v1/token_info/") ||
+      lower.contains("/api/v1/mutil_window_token_info") ||
+      lower.contains("/defi/quotation/v1/tokens/sol/")
+    if (isAnalystRoute) return null
+    if (idleReady && (
+        lower.contains("/rank/") ||
+          lower.contains("/trenches") ||
+          lower.contains("/swaps/") ||
+          lower.contains("/hot_token") ||
+          lower.contains("/banner") ||
+          lower.contains("/notice") ||
+          lower.contains("/advert") ||
+          lower.contains("/user/") ||
+          lower.contains("/wallet/") ||
+          lower.contains("/portfolio") ||
+          lower.contains("/kline") ||
+          lower.contains("/candles") ||
+          lower.contains("/holdings") ||
+          lower.contains("/recommend") ||
+          lower.contains("/discover")
+        )
+    ) {
+      return emptyStubResponse(mimeType = "application/json", body = """{"code":0,"msg":"ok","data":{}}""")
+    }
     if (lower.contains("/api/") ||
       lower.contains("/defi/") ||
       lower.contains("/vas/") ||
