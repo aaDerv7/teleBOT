@@ -123,7 +123,6 @@ fun SettingsScreen(
   var automaticCapitalRotation by remember { mutableStateOf(config.automaticCapitalRotationEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
   var jupiterApiKeyInput by remember { mutableStateOf("") }
-  var rugCheckApiKeyInput by remember { mutableStateOf("") }
   var lastSyncedConfig by remember { mutableStateOf(config) }
 
   LaunchedEffect(config) {
@@ -295,7 +294,7 @@ fun SettingsScreen(
             when (scoutDiscoveryMode) {
               ScoutDiscoveryMode.MIGRATION_ONLY -> "PumpPortal WebSocket • migration-only PumpSwap/Raydium feed."
               ScoutDiscoveryMode.GMGN_TRENDING -> "Trending Feed • 2.2s DexScreener Boosts + 12s GeckoTerminal trending pools."
-              ScoutDiscoveryMode.HYBRID -> "Hybrid • real-time PumpPortal migrations (GMGN WebView) + DexScreener/GeckoTerminal feed."
+              ScoutDiscoveryMode.HYBRID -> "Hybrid • real-time PumpPortal migrations + DexScreener/GeckoTerminal feed (audited via GMGN Direct)."
             },
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
@@ -509,7 +508,7 @@ fun SettingsScreen(
             allowedPools.filter { it != TargetPool.ALL }.joinToString(" + ") { it.label } + " only (blocks Meteora & Orca)"
           }
           Text(
-            text = "Active: $activeFilterLabel • Only selected DEX/launchpads pass Analyst into Sniper & Risk; RugCheck Warn with Net EV > 0% passes automatically.",
+            text = "Active: $activeFilterLabel • Only selected DEX/launchpads pass Analyst into Sniper & Risk; GMGN Warn with Net EV > 0% passes automatically.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
@@ -685,65 +684,15 @@ fun SettingsScreen(
       }
 
       item {
-        AgentConfigSection(title = "FAST REST ANALYST • PUMPPORTAL GMGN", accentColor = AnalystTint) {
+        AgentConfigSection(title = "GMGN DIRECT ANALYST • ~3 RPS", accentColor = AnalystTint) {
           Text(
-            text = "All Scout coins and indexed tokens are audited in <0.5s using DexScreener (price, liquidity, MC, m5 flow & momentum) + RugCheck (mint/freeze, top-10, dev holding, LP lock) without opening WebView.",
+            text = "All PumpPortal migrations and Scout coins are audited with 1 Coin = 1 Request to GMGN (/api/v1/token_info/sol/{mint}) covering Token Info, Pool, Security, and 1m change.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
           Text(
-            text = "4 concurrent REST workers • zero GeckoTerminal bottleneck • GMGN WebView focuses exclusively on ultra-fresh unindexed PumpPortal migrations.",
+            text = "Single idle gmgn.ai WebView fetch() bridge (Chromium TLS + cf_clearance) • Semaphore(1) paced at ~3 RPS with 12s hold on HTTP 429.",
             color = ProfitGreen,
-            style = MaterialTheme.typography.bodySmall
-          )
-        }
-      }
-
-      item {
-        AgentConfigSection(title = "RUGCHECK API KEY • OPTIONAL 3 RPS", accentColor = AnalystTint) {
-          Text(
-            text = if (rugCheckApiKeySaved) {
-              "RugCheck X-API-KEY saved securely • Fast REST security paced at ~2.99 RPS"
-            } else {
-              "Using public RugCheck rate (~1.1 req/s) • Save your RugCheck API key to unlock 3 RPS speed"
-            },
-            color = if (rugCheckApiKeySaved) ProfitGreen else WarningAmber,
-            style = MaterialTheme.typography.bodySmall
-          )
-          OutlinedTextField(
-            value = rugCheckApiKeyInput,
-            onValueChange = { rugCheckApiKeyInput = it },
-            label = { Text("RugCheck API Key") },
-            placeholder = { Text(if (rugCheckApiKeySaved) "Enter a new key to replace saved key" else "Paste RugCheck API key") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
-            colors = terminalTextFieldColors(),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("rugcheck_api_key_input")
-          )
-          Button(
-            onClick = {
-              val key = rugCheckApiKeyInput.trim()
-              if (key.isNotBlank()) {
-                onSaveRugCheckApiKey(key)
-                rugCheckApiKeyInput = ""
-                onShowFeedback("RugCheck API key saved securely")
-              }
-            },
-            enabled = rugCheckApiKeyInput.isNotBlank(),
-            modifier = Modifier
-              .fillMaxWidth()
-              .minimumInteractiveComponentSize()
-              .testTag("save_rugcheck_api_key_button"),
-            colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
-          ) { Text("Save RugCheck API Key") }
-          Text(
-            text = "Sent via X-API-KEY header on /v1/tokens/{mint}/report. Encrypted locally with Android Keystore.",
-            color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )
         }

@@ -503,7 +503,7 @@ class AgentOrchestrator(
           delay(4_000L)
           continue
         }
-        // Let background RugCheck worker drain queued bulk coins before polling another batch.
+        // Let background GMGN Analyst worker drain queued bulk coins before polling another batch.
         if (analystIntakeQueue.scoutSize() >= 45) {
           delay(GMGN_SCOUT_BUSY_DELAY_MS)
           continue
@@ -561,7 +561,7 @@ class AgentOrchestrator(
             }
           }
           if (submitted > 0) {
-            val paceLabel = if (walletStore.hasRugCheckApiKey()) "3 RPS" else "1.1 RPS"
+            val paceLabel = "3 RPS"
             repository.addLog(
               AgentType.SCOUT,
               LogLevel.INFO,

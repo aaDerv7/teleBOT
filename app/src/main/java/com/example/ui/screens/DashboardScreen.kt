@@ -361,11 +361,11 @@ fun DashboardScreen(
           val analystSummary = when {
             !cfg.analystAutoEnabled -> "PAUSED • new audits disabled"
             orch.activeSnapshotCount > 0 ->
-              "AUDITING ${orch.activeSnapshotSymbol ?: ""} • ${orch.activeSnapshotProgressText ?: "Checking..."} (${orch.activeSnapshotCount}/4)"
+              "AUDITING ${orch.activeSnapshotSymbol ?: ""} • ${orch.activeSnapshotProgressText ?: "Checking..."} (${orch.activeSnapshotCount}/1)"
             !orch.latestGmgnSummary.isNullOrBlank() ->
               orch.latestGmgnSummary
             cfg.analystAutoEnabled ->
-              "AUTO • Fast REST (Dex + RugCheck) + PumpPortal GMGN"
+              "AUTO • GMGN Direct (~3 RPS)"
             else ->
               "MANUAL • " + buildAnalystSummary(cfg.maxTop10HoldersPct, cfg.requireMintDisabled, cfg.requireFreezeDisabled)
           }
