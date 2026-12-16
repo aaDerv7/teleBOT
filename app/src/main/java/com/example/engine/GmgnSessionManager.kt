@@ -38,9 +38,9 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.lang.ref.WeakReference
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class GmgnSessionSnapshot(
   val cookie: String,
@@ -77,7 +77,7 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
     const val DESKTOP_CHROME_UA =
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private const val SESSION_WARMUP_TIMEOUT_MS = 14_000L
-    private const val FETCH_TIMEOUT_MS = 9_000L
+    private const val FETCH_TIMEOUT_MS = 5_000L
 
     private val HEAVY_RESOURCE_EXTENSIONS = listOf(
       ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".avif", ".bmp",
@@ -175,6 +175,7 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
   private val sessionMutex = Mutex()
   private val pendingFetches = ConcurrentHashMap<String, CompletableDeferred<GmgnFetchOutcome>>()
   private val isWebViewDestroyed = AtomicBoolean(true)
+  private val requestSeq = AtomicLong(0L)
 
   private var hostContainerRef: WeakReference<ViewGroup>? = null
   private var sessionWebView: WebView? = null
@@ -299,16 +300,22 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
    * Automatically calls [refreshSession] and retries once if HTTP 403 or CF HTML challenge occurs.
    * Does NOT retry on HTTP 429 so the caller's 12_000ms rate-limit backoff runs immediately.
    */
-  suspend fun fetchViaIdleWebView(apiPath: String): GmgnFetchOutcome? {
-    val firstSnap = ensureSession()
-    if (!firstSnap.isIdleWebViewReady) return null
+  suspend fun fetchViaIdleWebView(
+    apiPath: String,
+    method: String = "GET",
+    jsonBody: String? = null
+  ): GmgnFetchOutcome? {
+    if (!idleReady || sessionWebView == null || isWebViewDestroyed.get()) {
+      val firstSnap = ensureSession()
+      if (!firstSnap.isIdleWebViewReady) return null
+    }
 
-    val first = executeFetchInWebView(apiPath) ?: return null
+    val first = executeFetchInWebView(apiPath, method, jsonBody) ?: return null
     if (first.httpCode == 403 || isCloudflareChallengeBody(first.body)) {
       Log.w(TAG, "GMGN WebView fetch hit ${first.httpCode}/CF challenge; refreshing session...")
       val refreshed = refreshSession(forceReload = true)
       if (!refreshed.isIdleWebViewReady) return first
-      return executeFetchInWebView(apiPath) ?: first
+      return executeFetchInWebView(apiPath, method, jsonBody) ?: first
     }
     return first
   }
@@ -332,15 +339,19 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
     }
   }
 
-  private suspend fun executeFetchInWebView(apiPath: String): GmgnFetchOutcome? {
+  private suspend fun executeFetchInWebView(
+    apiPath: String,
+    method: String = "GET",
+    jsonBody: String? = null
+  ): GmgnFetchOutcome? {
     val wv = sessionWebView
     if (wv == null || isWebViewDestroyed.get() || !idleReady) return null
 
-    val requestId = UUID.randomUUID().toString()
+    val requestId = requestSeq.incrementAndGet().toString()
     val deferred = CompletableDeferred<GmgnFetchOutcome>()
     pendingFetches[requestId] = deferred
 
-    val js = buildFetchJs(requestId, apiPath)
+    val js = buildFetchJs(requestId, apiPath, method, jsonBody)
     val evalScheduled = withContext(Dispatchers.Main.immediate) {
       val activeWv = sessionWebView
       if (activeWv == null || isWebViewDestroyed.get()) {
@@ -506,7 +517,7 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
           if (isWebViewDestroyed.get()) return
           syncCookiesFromManager()
           if (url != null && url.startsWith(GMGN_BASE_URL)) {
-            view?.evaluateJavascript(ANTI_CRASH_INIT_JS, null)
+            view?.evaluateJavascript(ANTI_CRASH_INIT_JS + FAST_FETCH_INSTALL_JS, null)
             currentLoadDeferred?.let { if (!it.isCompleted) it.complete(true) }
           }
         }
@@ -571,39 +582,51 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
     }
   }
 
-  private fun buildFetchJs(requestId: String, apiPath: String): String {
-    val ridLiteral = JSONObject.quote(requestId)
-    val urlLiteral = JSONObject.quote(apiPath)
-    return """
-      (function() {
-        try {
-          var rid = $ridLiteral;
-          var target = $urlLiteral;
-          fetch(target, {
-            method: 'GET',
-            credentials: 'include',
-            headers: {
-              'Accept': 'application/json, text/plain, */*'
-            }
-          }).then(function(resp) {
-            var st = resp ? (resp.status || 0) : 0;
-            return resp.text().then(function(txt) {
-              if (window.GmgnSessionBridge && window.GmgnSessionBridge.onFetchResult) {
-                window.GmgnSessionBridge.onFetchResult(rid, st, txt || '', '');
+  private val FAST_FETCH_INSTALL_JS = """
+    (function(){
+      if(window.__gmgnFastFetch) return;
+      window.__gmgnFastFetch=function(rid,target,reqMethod,reqBody){
+        try{
+          var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+          var timer=ctrl?setTimeout(function(){try{ctrl.abort();}catch(_){}},4500):0;
+          var headers={'Accept':'application/json, text/plain, */*'};
+          var opts={method:reqMethod||'GET',credentials:'include',cache:'no-store',headers:headers};
+          if(ctrl){opts.signal=ctrl.signal;}
+          if(reqBody!==null&&reqBody!==undefined){headers['Content-Type']='application/json';opts.body=reqBody;}
+          fetch(target,opts).then(function(resp){
+            if(timer)clearTimeout(timer);
+            var st=resp?(resp.status||0):0;
+            return resp.text().then(function(txt){
+              if(window.GmgnSessionBridge&&window.GmgnSessionBridge.onFetchResult){
+                window.GmgnSessionBridge.onFetchResult(rid,st,txt||'','');
               }
             });
-          }).catch(function(err) {
-            if (window.GmgnSessionBridge && window.GmgnSessionBridge.onFetchResult) {
-              window.GmgnSessionBridge.onFetchResult(rid, 0, '', String(err || 'fetch error'));
+          }).catch(function(err){
+            if(timer)clearTimeout(timer);
+            if(window.GmgnSessionBridge&&window.GmgnSessionBridge.onFetchResult){
+              window.GmgnSessionBridge.onFetchResult(rid,0,'',String(err||'fetch error'));
             }
           });
-        } catch (e) {
-          if (window.GmgnSessionBridge && window.GmgnSessionBridge.onFetchResult) {
-            window.GmgnSessionBridge.onFetchResult($ridLiteral, 0, '', String(e || 'eval error'));
+        }catch(e){
+          if(window.GmgnSessionBridge&&window.GmgnSessionBridge.onFetchResult){
+            window.GmgnSessionBridge.onFetchResult(rid,0,'',String(e||'eval error'));
           }
         }
-      })();
-    """.trimIndent()
+      };
+    })();
+  """.trimIndent()
+
+  private fun buildFetchJs(
+    requestId: String,
+    apiPath: String,
+    method: String = "GET",
+    jsonBody: String? = null
+  ): String {
+    val ridLiteral = JSONObject.quote(requestId)
+    val urlLiteral = JSONObject.quote(apiPath)
+    val methodLiteral = JSONObject.quote(method.uppercase(Locale.US))
+    val bodyLiteral = if (jsonBody != null) JSONObject.quote(jsonBody) else "null"
+    return "if(!window.__gmgnFastFetch){$FAST_FETCH_INSTALL_JS}window.__gmgnFastFetch($ridLiteral,$urlLiteral,$methodLiteral,$bodyLiteral);"
   }
 
   private fun stubResponseForRequest(request: WebResourceRequest?): WebResourceResponse? {
@@ -659,7 +682,6 @@ class GmgnSessionManager private constructor(private val appContext: Context) {
     fun onFetchResult(requestId: String?, statusCode: Int, body: String?, error: String?) {
       val rid = requestId.orEmpty().trim()
       if (rid.isBlank()) return
-      syncCookiesFromManager()
       val outcome = GmgnFetchOutcome(
         httpCode = statusCode,
         body = body,

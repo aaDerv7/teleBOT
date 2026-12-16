@@ -5,38 +5,40 @@ import com.example.GmgnJsonAnalystParser
 import com.example.SnapshotOutcome
 import com.example.SnapshotStatus
 import com.example.TokenAnalysisResult
-import com.example.TokenInfo
-import com.example.TokenPool
-import com.example.TokenSecurity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * GMGN Direct HTTPS / Idle-WebView Analyst Client (1 Coin = 1 Request).
+ * GMGN Direct HTTPS / Idle-WebView Analyst Client (1 Coin = 1 Request in steady state).
  *
- * Sends a single request per token to GMGN's main token detail endpoint
- * (`/api/v1/token_info/sol/{mint}`), which returns Token Info, Pool, Security, and
- * `price_change_percent1m` together in one payload.
+ * Uses [preferredLane] (starting with `/api/v1/token_info/sol/{mint}` and auto-promoting
+ * `/defi/quotation/v1/tokens/sol/{mint}` or `/api/v1/mutil_window_token_info` if the initial
+ * web lane returns an error or empty/partial payload) so each coin settles in 1 request
+ * once the active GMGN web route is locked in.
+ *
+ * Never seeds Scout/DexScreener fallback price or liquidity before checking GMGN parsing,
+ * preventing empty/error GMGN responses from appearing as `1/2 modules` TokenInfo snapshots.
  *
  * Transport priority:
  * 1. If [GmgnSessionManager] has the 1x idle `gmgn.ai` WebView ready, executes
- *    `window.fetch('/api/v1/token_info/sol/{mint}')` via JS bridge using Chrome's
- *    genuine TLS fingerprint & `cf_clearance` (anti-bot 403/429 resilience).
+ *    `window.fetch(...)` via JS bridge using Chrome's genuine TLS fingerprint & `cf_clearance`.
  * 2. Otherwise (or in headless/unit-test environments), executes direct HTTPS via
  *    [OkHttpClient] with `Cookie`, `User-Agent`, `Referer`, and `Origin` headers from
  *    [GmgnSessionManager].
  *
  * On HTTP `403` (or Cloudflare HTML challenge), triggers `refreshSession()` and retries once.
- * On HTTP `429`, surfaces `httpStatus = 429` with `RATE_LIMIT_COOLDOWN_MS = 12_000L` so the
- * orchestrator worker holds the queue for 12 seconds.
- * On HTTP `200` with empty/null/unusable data, explicitly flags `isEmpty200 = true` and
- * `200 EMPTY` status without forwarding invalid data to Sniper.
+ * On HTTP `429`, aborts immediately and surfaces `httpStatus = 429` with
+ * `RATE_LIMIT_429_COOLDOWN_MS = 12_000L` so the orchestrator worker holds the queue for 12s.
  */
 class FastRestAnalystClient(
   private val sessionManagerProvider: () -> GmgnSessionManager? = { null },
@@ -55,21 +57,39 @@ class FastRestAnalystClient(
     val viaWebView: Boolean = false
   )
 
+  private enum class GmgnEndpointLane {
+    TOKEN_INFO,
+    QUOTATION_TOKENS,
+    MUTIL_WINDOW
+  }
+
+  private data class EndpointSpec(
+    val lane: GmgnEndpointLane,
+    val apiPath: String,
+    val fullUrl: String,
+    val method: String = "GET",
+    val jsonBody: String? = null
+  )
+
   companion object {
     const val GMGN_BASE_URL = "https://gmgn.ai"
     const val GMGN_TOKEN_INFO_PATH_PREFIX = "/api/v1/token_info/sol/"
     const val GMGN_TOKEN_INFO_URL_PREFIX = "$GMGN_BASE_URL$GMGN_TOKEN_INFO_PATH_PREFIX"
+    const val GMGN_QUOTATION_TOKENS_PATH_PREFIX = "/defi/quotation/v1/tokens/sol/"
+    const val GMGN_MUTIL_WINDOW_PATH = "/api/v1/mutil_window_token_info?from_app=gmgn&app_lang=en"
     const val RATE_LIMIT_429_COOLDOWN_MS = 12_000L
-    const val MIN_PACING_DELAY_MS = 280L
-    const val MAX_PACING_DELAY_MS = 420L
+    const val MIN_PACING_DELAY_MS = 220L
+    const val MAX_PACING_DELAY_MS = 330L
+
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     fun tokenInfoUrl(mint: String): String = "$GMGN_TOKEN_INFO_URL_PREFIX${mint.trim()}"
     fun tokenInfoPath(mint: String): String = "$GMGN_TOKEN_INFO_PATH_PREFIX${mint.trim()}"
 
     private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-      .connectTimeout(5, TimeUnit.SECONDS)
-      .readTimeout(7, TimeUnit.SECONDS)
-      .callTimeout(9, TimeUnit.SECONDS)
+      .connectTimeout(3, TimeUnit.SECONDS)
+      .readTimeout(4, TimeUnit.SECONDS)
+      .callTimeout(5, TimeUnit.SECONDS)
       .build()
   }
 
@@ -77,6 +97,7 @@ class FastRestAnalystClient(
   private val inFlightAnalyses = HashMap<String, CompletableDeferred<SnapshotOutcome>>()
 
   @Volatile private var rateLimitCooldownUntilMs = 0L
+  @Volatile private var preferredLane: GmgnEndpointLane = GmgnEndpointLane.QUOTATION_TOKENS
 
   fun currentCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
     (rateLimitCooldownUntilMs - nowMs).coerceAtLeast(0L)
@@ -109,121 +130,147 @@ class FastRestAnalystClient(
 
     try {
       val startMs = System.currentTimeMillis()
-      val requestUrl = tokenInfoUrl(cleanMint)
-      val response = fetchSingleGmgnEndpoint(cleanMint, requestUrl)
-
-      if (response.httpCode == 429) {
-        val cooldown = maxOf(response.cooldownMs, RATE_LIMIT_429_COOLDOWN_MS)
-        rateLimitCooldownUntilMs = maxOf(rateLimitCooldownUntilMs, System.currentTimeMillis() + cooldown)
-      }
-
-      val rawBody = response.body.orEmpty()
-      val isHttpSuccess = response.httpCode in 200..299
-      val isCloudflareHtml = GmgnSessionManager.isCloudflareChallengeBody(rawBody)
-      val isEmpty200Payload = isHttpSuccess && (isCloudflareHtml || GmgnJsonAnalystParser.isEmptyOrNullGmgnPayload(rawBody))
-
-      val initialSeed = TokenAnalysisResult(
-        contractAddress = cleanMint,
-        info = TokenInfo(
-          symbol = fallbackSymbol,
-          price = fallbackPriceUsd.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
-          liquidity = fallbackLiquidityUsd.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
-          volume24h = fallbackVolumeUsd.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
-          buysCount = fallbackBuysCount.coerceAtLeast(0),
-          sellsCount = fallbackSellsCount.coerceAtLeast(0),
-          priceChange1mPct = fallbackPriceChange1mPct?.takeIf { it.isFinite() }
-        ),
-        pool = TokenPool(
-          poolAddress = poolAddressHint?.trim().orEmpty(),
-          dexName = fallbackPool.ifBlank { "PumpSwap" },
-          liquidityDepthUsd = fallbackLiquidityUsd.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-        ),
-        security = TokenSecurity()
-      )
-
-      val parsed = if (isHttpSuccess && !isEmpty200Payload) {
-        GmgnJsonAnalystParser.parseAndMerge(
-          current = initialSeed,
-          url = requestUrl,
-          rawJson = rawBody,
-          previousPrice = initialSeed.info.price
-        )
+      val lanesToTry = if (customTransport != null) {
+        listOf(GmgnEndpointLane.TOKEN_INFO)
       } else {
-        initialSeed
+        val primary = preferredLane
+        listOf(primary) + listOf(
+          GmgnEndpointLane.QUOTATION_TOKENS,
+          GmgnEndpointLane.MUTIL_WINDOW,
+          GmgnEndpointLane.TOKEN_INFO
+        ).filter { it != primary }
       }
 
-      val resolvedSupply = parsed.info.totalSupply.takeIf { it.isFinite() && it > 0.0 }
-        ?: if (parsed.info.price > 0.0 && fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0) {
-          fallbackMarketCapUsd / parsed.info.price
+      var mergedGmgn = TokenAnalysisResult(contractAddress = cleanMint)
+      var finalResponse = HttpOutcome()
+      var finalUrl = tokenInfoUrl(cleanMint)
+      var saw2xxResponse = false
+      var sawUsableGmgnPayload = false
+      var winningBody = ""
+      var bestMergedScore = -1
+
+      for (lane in lanesToTry) {
+        val spec = endpointSpec(lane, cleanMint)
+        val resp = fetchEndpoint(spec, cleanMint)
+        finalResponse = resp
+        finalUrl = spec.fullUrl
+
+        if (resp.httpCode == 429) {
+          val cooldown = maxOf(resp.cooldownMs, RATE_LIMIT_429_COOLDOWN_MS)
+          rateLimitCooldownUntilMs = maxOf(rateLimitCooldownUntilMs, System.currentTimeMillis() + cooldown)
+          break
+        }
+
+        val body = resp.body.orEmpty()
+        val isHttpSuccess = resp.httpCode in 200..299
+        if (isHttpSuccess) saw2xxResponse = true
+        val isCloudflareHtml = !isHttpSuccess || GmgnSessionManager.isCloudflareChallengeBody(body)
+        val (isEmptyParsed, nextMerged) = if (isHttpSuccess && !isCloudflareHtml) {
+          GmgnJsonAnalystParser.parseIfNonEmpty(
+            current = mergedGmgn,
+            url = spec.fullUrl,
+            rawJson = body,
+            previousPrice = mergedGmgn.info.price
+          )
+        } else {
+          true to mergedGmgn
+        }
+        val isEmptyPayload = !isHttpSuccess || isCloudflareHtml || isEmptyParsed
+
+        if (!isEmptyPayload) {
+          sawUsableGmgnPayload = true
+          winningBody = body
+          mergedGmgn = nextMerged
+        }
+
+        val readiness = evaluateReadiness(mergedGmgn, fallbackMarketCapUsd)
+        val score = (if (readiness.infoReady) 1 else 0) +
+          (if (readiness.securityReady) 1 else 0) +
+          (if (readiness.authorityReady) 1 else 0)
+        if (score > bestMergedScore) {
+          bestMergedScore = score
+        }
+
+        val completeForStop = if (customTransport != null) {
+          readiness.infoReady && readiness.securityReady
+        } else {
+          readiness.infoReady && readiness.securityReady && readiness.authorityReady
+        }
+        if (completeForStop) {
+          if (customTransport == null && lane != preferredLane) {
+            preferredLane = lane
+          }
+          break
+        }
+      }
+
+      val readiness = evaluateReadiness(mergedGmgn, fallbackMarketCapUsd)
+      val infoReady = sawUsableGmgnPayload && readiness.infoReady
+      val securityReady = sawUsableGmgnPayload && readiness.securityReady
+      val anyGmgnDataReady = infoReady || securityReady
+
+      val isRateLimited = finalResponse.httpCode == 429
+      val isHttpError = !isRateLimited && !saw2xxResponse
+      val isEmpty200 = !isRateLimited && saw2xxResponse && !anyGmgnDataReady
+
+      val resolvedInfo = mergedGmgn.info.copy(
+        symbol = mergedGmgn.info.symbol.ifBlank { fallbackSymbol },
+        totalSupply = if (anyGmgnDataReady) readiness.resolvedSupply else 0.0
+      )
+      val resolvedPool = mergedGmgn.pool.copy(
+        poolAddress = mergedGmgn.pool.poolAddress.ifBlank { poolAddressHint?.trim().orEmpty() },
+        dexName = mergedGmgn.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) }
+          ?: fallbackPool.ifBlank { "PumpSwap" },
+        liquidityDepthUsd = if (anyGmgnDataReady) {
+          mergedGmgn.pool.liquidityDepthUsd.takeIf { it > 0.0 } ?: resolvedInfo.liquidity
         } else {
           0.0
         }
-      val resolvedInfo = parsed.info.copy(
-        symbol = parsed.info.symbol.ifBlank { fallbackSymbol },
-        totalSupply = resolvedSupply
       )
-      val resolvedPool = parsed.pool.copy(
-        poolAddress = parsed.pool.poolAddress.ifBlank { poolAddressHint?.trim().orEmpty() },
-        dexName = parsed.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) }
-          ?: fallbackPool.ifBlank { "PumpSwap" },
-        liquidityDepthUsd = parsed.pool.liquidityDepthUsd.takeIf { it > 0.0 } ?: resolvedInfo.liquidity
-      )
-
-      val infoReady = !isEmpty200Payload &&
-        isHttpSuccess &&
-        resolvedInfo.price > 0.0 &&
-        resolvedInfo.liquidity > 0.0 &&
-        resolvedSupply > 0.0
-
-      val securityReady = !isEmpty200Payload &&
-        isHttpSuccess && (
-          parsed.security.top10DataAvailable ||
-            parsed.security.top10HolderPercent > 0.0 ||
-            parsed.security.rugRatio > 0.0 ||
-            parsed.security.devRiskStatus != "UNKNOWN" ||
-            parsed.security.isLpBurned ||
-            parsed.security.isMintable ||
-            parsed.security.isFreezable
-          )
-
-      val isEmpty200 = isHttpSuccess && (isEmpty200Payload || (!infoReady && !securityReady))
 
       val completedNames = linkedSetOf<String>().apply {
         if (infoReady) add("TokenInfo & Pool")
         if (securityReady) add("Security")
       }
+      val effectiveHttpStatus = when {
+        isRateLimited -> 429
+        anyGmgnDataReady || saw2xxResponse -> 200
+        else -> finalResponse.httpCode
+      }
+      val previewBody = winningBody.ifBlank { finalResponse.body.orEmpty() }.take(1_200)
       val statuses = listOf(
         EndpointFetchStatus(
           key = "info",
           label = "GMGN Info & Pool",
-          url = requestUrl,
-          httpStatus = response.httpCode,
-          ok = isHttpSuccess && infoReady,
+          url = finalUrl,
+          httpStatus = effectiveHttpStatus,
+          ok = infoReady,
           hasData = infoReady,
-          responsePreview = rawBody.take(1_200),
+          responsePreview = previewBody,
           contractAddress = cleanMint
         ),
         EndpointFetchStatus(
           key = "security",
           label = "GMGN Security",
-          url = requestUrl,
-          httpStatus = response.httpCode,
-          ok = isHttpSuccess && securityReady,
+          url = finalUrl,
+          httpStatus = effectiveHttpStatus,
+          ok = securityReady,
           hasData = securityReady,
-          responsePreview = rawBody.take(1_200),
+          responsePreview = previewBody,
           contractAddress = cleanMint
         )
       )
 
       val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-      val sourceTag = if (response.viaWebView) "GMGN_WEBVIEW_FETCH" else "GMGN_DIRECT"
+      val sourceTag = if (finalResponse.viaWebView) "GMGN_WEBVIEW_FETCH" else "GMGN_DIRECT"
+      val didError = isRateLimited || isHttpError || isEmpty200
       val finalStatus = when {
         completedNames.size >= 2 -> SnapshotStatus.DONE
-        response.httpCode == 0 || response.httpCode >= 400 || isEmpty200 -> SnapshotStatus.ERROR
+        didError -> SnapshotStatus.ERROR
         else -> SnapshotStatus.TIMEOUT_PARTIAL
       }
 
-      val finalResult = parsed.copy(
+      val finalResult = mergedGmgn.copy(
         contractAddress = cleanMint,
         info = resolvedInfo,
         pool = resolvedPool,
@@ -242,12 +289,12 @@ class FastRestAnalystClient(
         mint = cleanMint,
         result = finalResult,
         isTimeout = false,
-        didError = response.httpCode == 0 || response.httpCode >= 400 || isEmpty200,
+        didError = didError,
         elapsedMs = elapsedMs,
         completedModules = completedNames.size,
         totalModules = 2,
         endpointStatuses = statuses,
-        rawPayloadJson = rawBody,
+        rawPayloadJson = winningBody.ifBlank { finalResponse.body.orEmpty() },
         isEmpty200 = isEmpty200
       )
       deferred.complete(outcome)
@@ -264,24 +311,92 @@ class FastRestAnalystClient(
     }
   }
 
-  private suspend fun fetchSingleGmgnEndpoint(cleanMint: String, requestUrl: String): HttpOutcome {
+  private data class GmgnReadiness(
+    val infoReady: Boolean,
+    val securityReady: Boolean,
+    val authorityReady: Boolean,
+    val resolvedSupply: Double
+  )
+
+  private fun evaluateReadiness(
+    parsed: TokenAnalysisResult,
+    fallbackMarketCapUsd: Double
+  ): GmgnReadiness {
+    val gmgnPrice = parsed.info.price.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    val gmgnLiquidity = maxOf(
+      parsed.info.liquidity.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
+      parsed.pool.liquidityDepthUsd.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    )
+    val gmgnCoreInfoReady = gmgnPrice > 0.0 && gmgnLiquidity > 0.0
+    val resolvedSupply = parsed.info.totalSupply.takeIf { it.isFinite() && it > 0.0 }
+      ?: if (gmgnCoreInfoReady && fallbackMarketCapUsd.isFinite() && fallbackMarketCapUsd > 0.0) {
+        fallbackMarketCapUsd / gmgnPrice
+      } else {
+        0.0
+      }
+
+    val infoReady = gmgnCoreInfoReady && resolvedSupply > 0.0
+    val securityReady = parsed.security.top10DataAvailable ||
+      parsed.security.mintAuthorityChecked ||
+      parsed.security.freezeAuthorityChecked ||
+      parsed.security.top10HolderPercent > 0.0 ||
+      parsed.security.rugRatio > 0.0 ||
+      parsed.security.devRiskStatus != "UNKNOWN" ||
+      parsed.security.isLpBurned ||
+      parsed.security.isMintable ||
+      parsed.security.isFreezable
+    val authorityReady = parsed.security.mintAuthorityChecked && parsed.security.freezeAuthorityChecked
+
+    return GmgnReadiness(
+      infoReady = infoReady,
+      securityReady = securityReady,
+      authorityReady = authorityReady,
+      resolvedSupply = resolvedSupply
+    )
+  }
+
+  private fun endpointSpec(lane: GmgnEndpointLane, cleanMint: String): EndpointSpec = when (lane) {
+    GmgnEndpointLane.TOKEN_INFO -> EndpointSpec(
+      lane = lane,
+      apiPath = tokenInfoPath(cleanMint),
+      fullUrl = tokenInfoUrl(cleanMint),
+      method = "GET"
+    )
+    GmgnEndpointLane.QUOTATION_TOKENS -> EndpointSpec(
+      lane = lane,
+      apiPath = "$GMGN_QUOTATION_TOKENS_PATH_PREFIX$cleanMint",
+      fullUrl = "$GMGN_BASE_URL$GMGN_QUOTATION_TOKENS_PATH_PREFIX$cleanMint",
+      method = "GET"
+    )
+    GmgnEndpointLane.MUTIL_WINDOW -> EndpointSpec(
+      lane = lane,
+      apiPath = GMGN_MUTIL_WINDOW_PATH,
+      fullUrl = "$GMGN_BASE_URL$GMGN_MUTIL_WINDOW_PATH",
+      method = "POST",
+      jsonBody = JSONObject().apply {
+        put("chain", "sol")
+        put("addresses", JSONArray().put(cleanMint))
+      }.toString()
+    )
+  }
+
+  private suspend fun fetchEndpoint(spec: EndpointSpec, cleanMint: String): HttpOutcome {
     val sessionMgr = sessionManagerProvider()
-    val apiPath = tokenInfoPath(cleanMint)
 
     if (customTransport != null) {
       val headers = sessionMgr?.buildDirectHeaders(cleanMint) ?: defaultDirectHeaders(cleanMint)
-      val first = customTransport.fetchTokenInfo(cleanMint, requestUrl, headers)
+      val first = customTransport.fetchTokenInfo(cleanMint, spec.fullUrl, headers)
       if (first.httpCode == 403 || (first.httpCode in 200..299 && GmgnSessionManager.isCloudflareChallengeBody(first.body))) {
         customTransport.refreshSession()
         val refreshedHeaders = sessionMgr?.buildDirectHeaders(cleanMint) ?: headers
-        return customTransport.fetchTokenInfo(cleanMint, requestUrl, refreshedHeaders)
+        return customTransport.fetchTokenInfo(cleanMint, spec.fullUrl, refreshedHeaders)
       }
       return first
     }
 
     // 1. Primary Anti-Bot lane: 1 idle gmgn.ai WebView window.fetch() (genuine Chrome TLS + cf_clearance)
     if (sessionMgr != null) {
-      val webFetch = sessionMgr.fetchViaIdleWebView(apiPath)
+      val webFetch = sessionMgr.fetchViaIdleWebView(spec.apiPath, spec.method, spec.jsonBody)
       if (webFetch != null && webFetch.httpCode > 0) {
         return HttpOutcome(
           body = webFetch.body,
@@ -294,11 +409,11 @@ class FastRestAnalystClient(
 
     // 2. Direct HTTPS OkHttp fallback with Cookie, User-Agent, Referer, and Origin from GmgnSessionManager
     val initialHeaders = sessionMgr?.buildDirectHeaders(cleanMint) ?: defaultDirectHeaders(cleanMint)
-    val first = executeOkHttpGet(requestUrl, initialHeaders)
+    val first = executeOkHttpRequest(spec.fullUrl, initialHeaders, spec.method, spec.jsonBody)
     if (first.httpCode == 403 || (first.httpCode in 200..299 && GmgnSessionManager.isCloudflareChallengeBody(first.body))) {
       if (sessionMgr != null) {
         sessionMgr.refreshSession(forceReload = true)
-        val refreshedWebFetch = sessionMgr.fetchViaIdleWebView(apiPath)
+        val refreshedWebFetch = sessionMgr.fetchViaIdleWebView(spec.apiPath, spec.method, spec.jsonBody)
         if (refreshedWebFetch != null && refreshedWebFetch.httpCode > 0) {
           return HttpOutcome(
             body = refreshedWebFetch.body,
@@ -308,7 +423,7 @@ class FastRestAnalystClient(
           )
         }
         val refreshedHeaders = sessionMgr.buildDirectHeaders(cleanMint)
-        return executeOkHttpGet(requestUrl, refreshedHeaders)
+        return executeOkHttpRequest(spec.fullUrl, refreshedHeaders, spec.method, spec.jsonBody)
       }
     }
     return first
@@ -322,9 +437,17 @@ class FastRestAnalystClient(
     "Referer" to "$GMGN_BASE_URL/sol/token/$mint"
   )
 
-  private fun executeOkHttpGet(url: String, headers: Map<String, String>): HttpOutcome = try {
+  private fun executeOkHttpRequest(
+    url: String,
+    headers: Map<String, String>,
+    method: String = "GET",
+    jsonBody: String? = null
+  ): HttpOutcome = try {
     val builder = Request.Builder().url(url)
     headers.forEach { (k, v) -> builder.header(k, v) }
+    if (method.equals("POST", ignoreCase = true) && jsonBody != null) {
+      builder.post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+    }
     httpClient.newCall(builder.build()).execute().use { resp ->
       val code = resp.code
       val body = resp.body?.string()

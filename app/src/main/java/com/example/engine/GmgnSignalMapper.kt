@@ -56,6 +56,8 @@ object GmgnSignalMapper {
     val infoReady = endpointReady("info") || (result.info.price > 0.0 && result.info.liquidity > 0.0)
     val securityReady = endpointReady("security") ||
       result.security.top10DataAvailable ||
+      result.security.mintAuthorityChecked ||
+      result.security.freezeAuthorityChecked ||
       result.security.top10HolderPercent > 0.0 ||
       result.security.rugRatio > 0.0 ||
       result.security.devRiskStatus != "UNKNOWN" ||
@@ -118,10 +120,32 @@ object GmgnSignalMapper {
         result.security.isLpBurned || result.security.top10HolderPercent > 0.0 -> "Safe"
         else -> "Unknown"
       }
-      val hasMintAuthority = secJsonLower.isBlank() ||
-        hasAnyKey(secJsonLower, listOf("is_mintable", "mint_authority", "renounced_mint"))
-      val hasFreezeAuthority = secJsonLower.isBlank() ||
-        hasAnyKey(secJsonLower, listOf("is_freezable", "freeze_authority", "renounced_freeze_account"))
+      fun hasNonNullKey(json: String, keys: List<String>): Boolean = keys.any { key ->
+        val quoted = "\"$key\""
+        json.contains(quoted) && !json.contains("$quoted:null") && !json.contains("$quoted: null")
+      }
+      val hasMintAuthority = result.security.mintAuthorityChecked ||
+        secJsonLower.isBlank() ||
+        secJsonLower.contains("\"mint_authority\"") ||
+        hasNonNullKey(
+          secJsonLower,
+          listOf(
+            "is_mintable", "mintable", "can_mint",
+            "renounced_mint", "mint_renounced", "mint_authority_renounced",
+            "disable_mint", "is_renounced", "renounced"
+          )
+        )
+      val hasFreezeAuthority = result.security.freezeAuthorityChecked ||
+        secJsonLower.isBlank() ||
+        secJsonLower.contains("\"freeze_authority\"") ||
+        hasNonNullKey(
+          secJsonLower,
+          listOf(
+            "is_freezable", "freezable", "can_freeze",
+            "renounced_freeze_account", "renounced_freeze", "freeze_renounced",
+            "freeze_authority_renounced", "disable_freeze", "is_renounced", "renounced"
+          )
+        )
       val hasTop10Data = securityReady && (
         result.security.top10DataAvailable ||
           result.security.top10HolderPercent > 0.0 ||

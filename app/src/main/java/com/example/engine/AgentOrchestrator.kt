@@ -228,7 +228,7 @@ class AgentOrchestrator(
   initialSessionManager: GmgnSessionManager? = null
 ) {
   companion object {
-    private const val RISK_POLL_INTERVAL_MS = 1_050L
+    private const val RISK_POLL_INTERVAL_MS = 1_000L
     private const val REENTRY_MARKET_SNAPSHOT_TTL_MS = 15_000L
     private const val SOL_PRICE_REFRESH_INTERVAL_MS = 30_000L
     private const val GMGN_SCOUT_POLL_INTERVAL_MS = 2_000L
@@ -456,7 +456,7 @@ class AgentOrchestrator(
     }
 
     val riskPollJob = scope.launch {
-      // Fixed-rate monotonic schedule: target starts are anchored to 1,050ms slots.
+      // Fixed-rate monotonic schedule: target starts are anchored to 1,000ms (1 RPS) slots.
       // A slow cycle never overlaps the next one; missed slots are skipped, not queued.
       var nextPollAtMs = System.nanoTime() / 1_000_000L
       var lastFailureLogAtMs = 0L
@@ -485,8 +485,8 @@ class AgentOrchestrator(
         val finishedAtMs = System.nanoTime() / 1_000_000L
         nextPollAtMs += RISK_POLL_INTERVAL_MS
         if (nextPollAtMs <= finishedAtMs) {
-          // Avoid skipping an entire 1,050ms slot boundary when a network call overruns by a few ms;
-          // JupiterRiskClient's paceMutex already enforces >= 1,050ms spacing between requests.
+          // Avoid skipping an entire 1,000ms slot boundary when a network call overruns by a few ms;
+          // JupiterRiskClient's paceMutex already enforces >= 1,000ms (1 RPS) spacing between requests.
           nextPollAtMs = finishedAtMs
         }
       }
@@ -1069,7 +1069,7 @@ class AgentOrchestrator(
       tokenName = market.tokenName ?: rug?.name?.takeIf { it.isNotBlank() },
       imageUrl = market.imageUrl,
       predictionId = null,
-      momentumPct = mapped.priceChange1mPct ?: mapped.marketMomentumPct ?: features.momentumPct,
+      momentumPct = mapped.priceChange1mPct ?: mapped.marketMomentumPct ?: features.momentumPct.takeIf { features.regime != MarketRegime.INSUFFICIENT_DATA },
       volatilityPct = features.volatilityPct,
       liquidityChangePct = features.liquidityChangePct,
       marketRegime = features.regime.name,
@@ -1726,7 +1726,7 @@ class AgentOrchestrator(
     config: AgentConfig
   ): Pair<AnalystAuditRecord, Boolean> {
     val snap: JupiterRiskSnapshot = if (riskMintPool.activeSize() > 0) {
-      // RISK is already polling Jupiter Price V3 every 1,050ms for open positions.
+      // RISK is already polling Jupiter Price V3 every 1,000ms (1 RPS) for open positions.
       // Piggyback inside the very next RISK batch via reentryRiskWatchlist instead of
       // firing a competing request that doubles interval or triggers 1 RPS rate limits.
       val existing = riskMintPool.lastSnapshot(report.mint)
@@ -2020,7 +2020,7 @@ class AgentOrchestrator(
     )
     if (decision.state != RotationState.COMPARING) return@withLock false
 
-    delay(1_050L)
+    delay(RISK_POLL_INTERVAL_MS)
     val latestHolding = repository.getActivePositionsOnce(isPaper)
       .firstOrNull { it.id == holding.id } ?: return@withLock false
     val secondSnapshot = holdingSnapshot(latestHolding) ?: return@withLock false
@@ -3168,7 +3168,7 @@ class AgentOrchestrator(
       logThrottledRiskWarning(
         key = "__jupiter_missing_key__",
         nowMillis = now,
-        message = "RISK JUPITER PRICE V3 BLOCKED • Save Jupiter API key in Settings (free plan: 1 req / 1,050ms, max 50 mints)",
+        message = "RISK JUPITER PRICE V3 BLOCKED • Save Jupiter API key in Settings (free plan: 1 req / 1,000ms, max 50 mints)",
         contractAddress = null
       )
       activePositions.forEach { exitConfirmationTracker.resetOnInvalidQuote(it.id) }

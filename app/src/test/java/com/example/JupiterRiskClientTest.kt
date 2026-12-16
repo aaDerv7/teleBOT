@@ -17,7 +17,8 @@ class JupiterRiskClientTest {
   private val client = JupiterRiskClient { "test-key" }
 
   @Test
-  fun parsesPriceV3TopLevelMintMapWithAllFields() {
+  fun enforcesFixed1000msOneRpsIntervalAndParsesPriceV3TopLevelMintMap() {
+    assertEquals(1_000L, JupiterRiskClient.MIN_REQUEST_INTERVAL_MS)
     val raw = """
       {
         "8zuhABCpump": {

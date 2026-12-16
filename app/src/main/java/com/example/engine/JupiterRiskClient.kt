@@ -45,14 +45,14 @@ data class JupiterBatchResponse(
 /**
  * Dedicated Jupiter Price API V3 lane for RISK.
  * Endpoint: https://api.jup.ag/price/v3?ids=<mints>
- * Free plan target: max 1 request per 1,050ms, capped at 50 mint addresses per batch.
+ * Fixed 1 RPS target: 1 request per 1,000ms, capped at 50 mint addresses per batch.
  */
 class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
   companion object {
-    const val MIN_REQUEST_INTERVAL_MS = 1_050L
+    const val MIN_REQUEST_INTERVAL_MS = 1_000L
     const val MAX_MINTS_PER_BATCH = 50
     private const val PRICE_V3_BASE_URL = "https://api.jup.ag/price/v3"
-    private const val DEFAULT_429_COOLDOWN_MS = 2_100L
+    private const val DEFAULT_429_COOLDOWN_MS = 2_000L
   }
 
   private val http = OkHttpClient.Builder()
@@ -102,7 +102,7 @@ class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
           val code = response.code
           if (code == 429) {
             val retryAfterSeconds = response.header("Retry-After")?.trim()?.toLongOrNull()
-            val cooldownMs = retryAfterSeconds?.times(1_000L)?.coerceIn(1_050L, 15_000L)
+            val cooldownMs = retryAfterSeconds?.times(1_000L)?.coerceIn(1_000L, 15_000L)
               ?: DEFAULT_429_COOLDOWN_MS
             rateLimitedUntilMs = System.currentTimeMillis() + cooldownMs
             return@awaitCall JupiterBatchResponse(

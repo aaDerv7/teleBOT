@@ -702,9 +702,9 @@ fun SettingsScreen(
         AgentConfigSection(title = "JUPITER PRICE API V3 • RISK ONLY", accentColor = AnalystTint) {
           Text(
             text = if (jupiterApiKeySaved) {
-              "Price API V3 key saved securely on this device • Active pool: max 50 mints / 1,050ms"
+              "Price API V3 key saved securely on this device • Active pool: max 50 mints / 1,000ms (1 RPS)"
             } else {
-              "No Jupiter API key saved • Price API V3 requires an x-api-key (free plan: 1 req / 1,050ms, max 50 mints)"
+              "No Jupiter API key saved • Price API V3 requires an x-api-key (free plan: 1 req / 1,000ms (1 RPS), max 50 mints)"
             },
             color = if (jupiterApiKeySaved) ProfitGreen else WarningAmber,
             style = MaterialTheme.typography.bodySmall
@@ -741,7 +741,7 @@ fun SettingsScreen(
             colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
           ) { Text("Save Jupiter API Key") }
           Text(
-            text = "RISK polls /price/v3 once every 1,050ms for up to 50 open/watched mints. Closed positions leave the pool while retaining their last snapshot. Key is encrypted with Android Keystore.",
+            text = "RISK polls /price/v3 once every 1,000ms (1 RPS) for up to 50 open/watched mints. Closed positions leave the pool while retaining their last snapshot. Key is encrypted with Android Keystore.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )

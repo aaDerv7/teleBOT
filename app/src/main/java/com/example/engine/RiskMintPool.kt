@@ -19,7 +19,7 @@ enum class RiskPoolAcceptStatus {
 
 /**
  * Manages the active RISK mint pool (max 50 distinct mints) for the free-tier
- * 1,050ms Jupiter Price V3 polling loop, while retaining each mint's last valid
+ * 1,000ms (1 RPS) Jupiter Price V3 polling loop, while retaining each mint's last valid
  * snapshot & totalSupply after exit so closed trades and re-entries retain context.
  */
 class RiskMintPool(

@@ -250,7 +250,7 @@ private fun AnalystAuditCard(audit: AnalystAuditRecord, timeLabel: String) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Metric("Liquidity", audit.liquidityUsd?.let { "$${compact(it)}" } ?: "—")
         Metric("Market Cap", audit.marketCapUsd?.let { "$${compact(it)}" } ?: "—")
-        val change1m = audit.priceChange1mPct ?: audit.momentumPct
+        val change1m = audit.priceChange1mPct ?: audit.momentumPct?.takeIf { audit.marketRegime != "INSUFFICIENT_DATA" }
         Metric(
           "1m Change",
           change1m?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"

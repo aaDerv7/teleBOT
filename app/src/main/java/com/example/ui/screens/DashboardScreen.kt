@@ -400,11 +400,11 @@ fun DashboardScreen(
               !orch.riskLastError.isNullOrBlank() ->
                 "AUTO • Jupiter V3: ${orch.riskLastError}"
               state.activePositions.isNotEmpty() ->
-                "AUTO • ${state.activePositions.size} pos • Jup V3 ${jupQuoteTime ?: "polling"}${orch.riskLastBlockId?.let { " • blk $it" } ?: ""} • 1,050ms"
+                "AUTO • ${state.activePositions.size} pos • Jup V3 ${jupQuoteTime ?: "polling"}${orch.riskLastBlockId?.let { " • blk $it" } ?: ""} • 1,000ms"
               jupQuoteTime != null ->
                 "AUTO • idle (0 pos) • Jup V3 synced $jupQuoteTime"
               else ->
-                "AUTO • automatic position protection (1,050ms)"
+                "AUTO • automatic position protection (1,000ms)"
             }
           } else {
             state.activePositions.firstOrNull()?.let {

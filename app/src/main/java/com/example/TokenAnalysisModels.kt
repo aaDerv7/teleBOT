@@ -30,7 +30,9 @@ data class TokenSecurity(
     val isMintable: Boolean = false,
     val isFreezable: Boolean = false,
     val isLpBurned: Boolean = false,
-    val top10DataAvailable: Boolean = false
+    val top10DataAvailable: Boolean = false,
+    val mintAuthorityChecked: Boolean = false,
+    val freezeAuthorityChecked: Boolean = false
 )
 
 enum class SignalType {

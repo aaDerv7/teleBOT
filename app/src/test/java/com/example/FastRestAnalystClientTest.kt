@@ -252,6 +252,173 @@ class FastRestAnalystClientTest {
   }
 
   @Test
+  fun scoutFallbacksNeverFakeTokenInfoReadyWhenGmgnReturnsErrorCodeOrEmpty() = runBlocking {
+    val mint = "2eqFvLZT11111111111111111111111111111VgETCH"
+    val transport = object : FastRestAnalystClient.GmgnTokenTransport {
+      override suspend fun fetchTokenInfo(
+        mint: String,
+        url: String,
+        headers: Map<String, String>
+      ) = FastRestAnalystClient.HttpOutcome(
+        body = """{"code":40010000,"msg":"token info unavailable","data":""}""",
+        httpCode = 200
+      )
+    }
+
+    val outcome = FastRestAnalystClient(customTransport = transport).analyzeToken(
+      mint = mint,
+      fallbackSymbol = "BROK",
+      fallbackPool = "PumpSwap",
+      fallbackPriceUsd = 0.0004077,
+      fallbackLiquidityUsd = 67_900.0,
+      fallbackMarketCapUsd = 407_700.0,
+      fallbackBuysCount = 45,
+      fallbackSellsCount = 12,
+      fallbackPriceChange1mPct = 5.0
+    )
+
+    assertTrue(outcome.isEmpty200)
+    assertTrue(outcome.didError)
+    assertEquals(0, outcome.completedModules)
+    assertEquals(SnapshotStatus.ERROR, outcome.result.snapshotStatus)
+    assertEquals(0.0, outcome.result.info.price, 0.0)
+    assertEquals(0.0, outcome.result.info.liquidity, 0.0)
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "BROK",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig(fastScalpEnabled = true)
+    )
+    assertEquals(AnalystDecision.SKIPPED, mapped.decision)
+    assertEquals("200_EMPTY", mapped.snapshotStatusLabel)
+    assertEquals(0.0, mapped.market.liquidityUsd, 0.0)
+    assertEquals(null, mapped.priceChange1mPct)
+  }
+
+  @Test
+  fun quotationTokenPayloadAndNotBurnStatusParseCleanly() = runBlocking {
+    val mint = "2eqFvLZT11111111111111111111111111111VgETCH"
+    val quotationJson = """
+      {
+        "code": 0,
+        "msg": "success",
+        "data": {
+          "token": {
+            "address": "$mint",
+            "symbol": "BROK",
+            "name": "Brok",
+            "price": 0.0004077,
+            "price_1m": 0.00037,
+            "liquidity": 67900.0,
+            "total_supply": 1000000000,
+            "buys_1m": 42,
+            "sells_1m": 10,
+            "top_10_holder_rate": 0.16,
+            "renounced_mint": true,
+            "renounced_freeze_account": true,
+            "burn_status": "not_burn",
+            "dev": {
+              "creator_token_status": "creator_close",
+              "creator_token_balance": "0"
+            },
+            "pool_info": {
+              "address": "PoolBrok1111111111111111111111111111111111",
+              "dex_name": "pump_amm",
+              "liquidity": 67900.0
+            }
+          }
+        }
+      }
+    """.trimIndent()
+    val parsed = GmgnJsonAnalystParser.parseAndMerge(
+      current = TokenAnalysisResult(contractAddress = mint),
+      url = "https://gmgn.ai/defi/quotation/v1/tokens/sol/$mint",
+      rawJson = quotationJson,
+      previousPrice = 0.0
+    )
+    assertEquals("BROK", parsed.info.symbol)
+    assertEquals(0.0004077, parsed.info.price, 1e-9)
+    assertEquals(67900.0, parsed.info.liquidity, 0.1)
+    assertEquals(10.189, parsed.info.priceChange1mPct ?: 0.0, 0.05)
+    assertEquals(16.0, parsed.security.top10HolderPercent, 0.05)
+    assertTrue(parsed.security.top10DataAvailable)
+    assertFalse(parsed.security.isLpBurned)
+    assertFalse(parsed.security.isMintable)
+    assertFalse(parsed.security.isFreezable)
+    assertTrue(parsed.security.mintAuthorityChecked)
+    assertTrue(parsed.security.freezeAuthorityChecked)
+  }
+
+  @Test
+  fun mutilWindowIsRenouncedPopulatesBothMintAndFreezeDisabled() = runBlocking {
+    val mint = "2eqFvLZT11111111111111111111111111111VgETCH"
+    val mutilJson = """
+      {
+        "code": 0,
+        "msg": "success",
+        "data": [
+          {
+            "address": "$mint",
+            "symbol": "BROK",
+            "name": "Brok",
+            "liquidity": "45000",
+            "total_supply": "1000000000",
+            "price": {
+              "price": "0.00005",
+              "price_1m": "0.000044",
+              "buys_1m": 32,
+              "sells_1m": 8
+            },
+            "pool": {
+              "address": "PoolBrok1111111111111111111111111111111111",
+              "dex": "pump_amm",
+              "liquidity": "45000"
+            },
+            "dev": {
+              "creator_token_status": "creator_close",
+              "creator_token_balance": "0"
+            },
+            "security": {
+              "is_show_alert": false,
+              "top_10_holder_rate": "0.14",
+              "burn_ratio": "1",
+              "burn_status": "burn",
+              "is_renounced": true
+            }
+          }
+        ]
+      }
+    """.trimIndent()
+    val transport = object : FastRestAnalystClient.GmgnTokenTransport {
+      override suspend fun fetchTokenInfo(
+        mint: String,
+        url: String,
+        headers: Map<String, String>
+      ) = FastRestAnalystClient.HttpOutcome(body = mutilJson, httpCode = 200)
+    }
+
+    val outcome = FastRestAnalystClient(customTransport = transport).analyzeToken(mint = mint)
+    assertEquals(2, outcome.completedModules)
+    assertTrue(outcome.result.security.mintAuthorityChecked)
+    assertTrue(outcome.result.security.freezeAuthorityChecked)
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "BROK",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig(requireMintDisabled = true, requireFreezeDisabled = true)
+    )
+    assertEquals(AnalystDecision.PASS, mapped.decision)
+    assertEquals(true, mapped.security?.mintDisabled)
+    assertEquals(true, mapped.security?.freezeDisabled)
+    assertFalse(mapped.reasons.any { it.contains("Mint authority data unavailable", ignoreCase = true) })
+    assertFalse(mapped.reasons.any { it.contains("Freeze authority data unavailable", ignoreCase = true) })
+  }
+
+  @Test
   fun warnSecurityPassesWhenNetEvIsPositiveAndRejectsExcludedPools() {
     val mint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
     val statuses = listOf(

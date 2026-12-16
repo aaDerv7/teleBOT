@@ -42,20 +42,9 @@ object GmgnJsonAnalystParser {
         if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return true
         return try {
             if (trimmed.startsWith("{")) {
-                val root = JSONObject(trimmed)
-                val hasDataKey = root.has("data")
-                if (hasDataKey) {
-                    if (root.isNull("data")) return true
-                    val dataObj = root.optJSONObject("data")
-                    if (dataObj != null && dataObj.length() == 0) return true
-                    val dataArr = root.optJSONArray("data")
-                    if (dataArr != null && dataArr.length() == 0) return true
-                }
-                val code = if (root.has("code") && !root.isNull("code")) root.optInt("code", 0) else 0
-                if (code != 0 && !hasDataKey) return true
-                root.length() == 0
+                isEmptyOrNullParsedRoot(JSONObject(trimmed), null)
             } else {
-                JSONArray(trimmed).length() == 0
+                isEmptyOrNullParsedRoot(null, JSONArray(trimmed))
             }
         } catch (_: org.json.JSONException) {
             true
@@ -64,9 +53,29 @@ object GmgnJsonAnalystParser {
             compact == "{}" ||
                 compact == "[]" ||
                 compact.contains("\"data\":null") ||
+                compact.contains("\"data\":\"\"") ||
                 compact.contains("\"data\":{}") ||
-                compact.contains("\"data\":[]")
+                compact.contains("\"data\":[]") ||
+                (compact.contains("\"code\":") && !compact.contains("\"code\":0"))
         }
+    }
+
+    private fun isEmptyOrNullParsedRoot(rootObj: JSONObject?, rootArr: JSONArray?): Boolean {
+        if (rootObj != null) {
+            val code = if (rootObj.has("code") && !rootObj.isNull("code")) rootObj.optInt("code", 0) else 0
+            if (code != 0) return true
+            if (rootObj.has("data")) {
+                if (rootObj.isNull("data")) return true
+                val dataRaw = rootObj.opt("data")
+                if (dataRaw is String && (dataRaw.isBlank() || dataRaw.equals("null", ignoreCase = true))) return true
+                val dataObj = rootObj.optJSONObject("data")
+                if (dataObj != null && dataObj.length() == 0) return true
+                val dataArr = rootObj.optJSONArray("data")
+                if (dataArr != null && dataArr.length() == 0) return true
+            }
+            return rootObj.length() == 0
+        }
+        return rootArr == null || rootArr.length() == 0
     }
 
     fun parseAndMerge(
@@ -74,9 +83,22 @@ object GmgnJsonAnalystParser {
         url: String,
         rawJson: String,
         previousPrice: Double
-    ): TokenAnalysisResult {
+    ): TokenAnalysisResult = parseIfNonEmpty(current, url, rawJson, previousPrice).second
+
+    /**
+     * Single-pass parser returning `(isEmptyOrErrorPayload, mergedResult)` so callers avoid
+     * decoding the GMGN JSON payload multiple times on the hot path.
+     */
+    fun parseIfNonEmpty(
+        current: TokenAnalysisResult,
+        url: String,
+        rawJson: String,
+        previousPrice: Double
+    ): Pair<Boolean, TokenAnalysisResult> {
         val trimmed = rawJson.trim()
-        if (trimmed.isEmpty()) return current
+        if (trimmed.isEmpty() || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) {
+            return true to current
+        }
 
         val rootObj: JSONObject?
         val rootArr: JSONArray?
@@ -84,21 +106,19 @@ object GmgnJsonAnalystParser {
             if (trimmed.startsWith("{")) {
                 rootObj = JSONObject(trimmed)
                 rootArr = null
-            } else if (trimmed.startsWith("[")) {
+            } else {
                 rootObj = null
                 rootArr = JSONArray(trimmed)
-            } else {
-                return current
             }
         } catch (_: Exception) {
-            return current
+            return true to current
         }
 
         if (rootObj != null && rootObj.optBoolean("wsBinaryDiagnostic", false)) {
-            return current
+            return false to current
         }
-        if (isEmptyOrNullGmgnPayload(trimmed)) {
-            return current
+        if (isEmptyOrNullParsedRoot(rootObj, rootArr)) {
+            return true to current
         }
 
         val lowerUrl = url.lowercase(Locale.US)
@@ -148,7 +168,7 @@ object GmgnJsonAnalystParser {
             }
         }
 
-        return current.copy(
+        return false to current.copy(
             info = nextInfo,
             pool = nextPool,
             security = nextSecurity,
@@ -197,7 +217,7 @@ object GmgnJsonAnalystParser {
         depth: Int,
         out: MutableList<Pair<String, JSONObject>>
     ) {
-        if (depth > 7 || out.size > 400) return
+        if (depth > 5 || out.size > 160) return
         out.add(path to obj)
         val keys = obj.keys()
         while (keys.hasNext()) {
@@ -226,8 +246,9 @@ object GmgnJsonAnalystParser {
         depth: Int,
         out: MutableList<Pair<String, JSONObject>>
     ) {
-        if (depth > 7 || out.size > 400) return
-        for (i in 0 until arr.length()) {
+        if (depth > 5 || out.size > 160) return
+        val limit = arr.length().coerceAtMost(20)
+        for (i in 0 until limit) {
             when (val item = arr.opt(i)) {
                 is JSONObject -> walkObj(item, path, depth + 1, out)
                 is JSONArray -> walkArr(item, path, depth + 1, out)
@@ -394,13 +415,18 @@ object GmgnJsonAnalystParser {
 
         val change1mKeys = listOf(
             "price_change_percent1m",
+            "price_change_percent_1m",
             "price_change_1m",
             "priceChange1m",
+            "m1_price_change",
             "change_1m",
             "chg_1m"
         )
+        val nestedChangeMap = obj.optJSONObject("price_change_percent")
+            ?: nestedPriceObj?.optJSONObject("price_change_percent")
         val explicitChange1m = optSignedNum(obj, change1mKeys)
             ?: nestedPriceObj?.let { optSignedNum(it, change1mKeys) }
+            ?: nestedChangeMap?.let { optSignedNum(it, listOf("1m", "m1")) }
         val price1mRef = optNum(obj, listOf("price_1m"))
             .takeIf { it > 0.0 }
             ?: nestedPriceObj?.let { optNum(it, listOf("price_1m")) }?.takeIf { it > 0.0 }
@@ -496,11 +522,21 @@ object GmgnJsonAnalystParser {
                 val isSecSubnode = p.contains("security") || p.contains("rug") || p.endsWith("dev") ||
                     p.contains("holder") || p.contains("pool") || p.contains("stat") || p.contains("token")
                 val isSecCandidate = isSecSubnode || lowerUrl.contains("security") ||
-                    obj.has("rug_ratio") || TOP10_HOLDER_KEYS.any { obj.has(it) } ||
+                    obj.has("rug_ratio") || obj.has("rug_score") || obj.has("rug_rate") ||
+                    TOP10_HOLDER_KEYS.any { obj.has(it) } ||
                     obj.has("renounced_mint") || obj.has("renounced_freeze_account") ||
-                    obj.has("is_mintable") || obj.has("is_freezable") ||
+                    obj.has("mint_renounced") || obj.has("freeze_renounced") ||
+                    obj.has("renounced_freeze") || obj.has("mint_authority_renounced") ||
+                    obj.has("freeze_authority_renounced") || obj.has("disable_mint") ||
+                    obj.has("disable_freeze") || obj.has("renounced") || obj.has("is_renounced") ||
+                    obj.has("is_mintable") || obj.has("mintable") || obj.has("can_mint") || obj.has("mint_authority") ||
+                    obj.has("is_freezable") || obj.has("freezable") || obj.has("can_freeze") || obj.has("freeze_authority") ||
+                    obj.has("is_lp_burned") || obj.has("lp_burn") || obj.has("lp_burn_ratio") ||
                     obj.has("burn_ratio") || obj.has("burn_status") ||
-                    obj.has("is_honeypot") || obj.has("is_show_alert") ||
+                    obj.has("is_honeypot") || obj.has("honeypot_related") || obj.has("is_show_alert") ||
+                    obj.has("is_blacklisted") || obj.has("is_blacklist") ||
+                    obj.has("dev_risk_status") || obj.has("dev_action") ||
+                    obj.has("creator_status") || obj.has("rug_status") ||
                     obj.has("holders") || obj.has("top_holders")
                 isSecCandidate && matchesTargetMint(obj, targetMint, includeGenericAddress = !isSecSubnode)
             }
@@ -538,14 +574,16 @@ object GmgnJsonAnalystParser {
             else -> current.top10HolderPercent
         }
 
-        val isMintable = when {
-            obj.has("is_mintable") && !obj.isNull("is_mintable") -> optBool(obj, "is_mintable", current.isMintable)
+        val (mintableParsed, mintCheckedHere) = when {
+            obj.has("is_mintable") && !obj.isNull("is_mintable") -> optBool(obj, "is_mintable", current.isMintable) to true
+            obj.has("mintable") && !obj.isNull("mintable") -> optBool(obj, "mintable", current.isMintable) to true
+            obj.has("can_mint") && !obj.isNull("can_mint") -> optBool(obj, "can_mint", current.isMintable) to true
             obj.has("mint_authority") -> {
                 if (obj.isNull("mint_authority")) {
-                    false
+                    false to true
                 } else {
                     val authorityText = optText(obj, listOf("mint_authority"))
-                    when {
+                    val mintable = when {
                         authorityText.isBlank() ||
                             authorityText.equals("false", ignoreCase = true) ||
                             authorityText == "0" ||
@@ -554,20 +592,30 @@ object GmgnJsonAnalystParser {
                             authorityText.equals("disabled", ignoreCase = true) -> false
                         else -> true
                     }
+                    mintable to true
                 }
             }
-            obj.has("renounced_mint") && !obj.isNull("renounced_mint") -> !optBool(obj, "renounced_mint", true)
-            else -> current.isMintable
+            obj.has("renounced_mint") && !obj.isNull("renounced_mint") -> (!optBool(obj, "renounced_mint", true)) to true
+            obj.has("mint_renounced") && !obj.isNull("mint_renounced") -> (!optBool(obj, "mint_renounced", true)) to true
+            obj.has("mint_authority_renounced") && !obj.isNull("mint_authority_renounced") -> (!optBool(obj, "mint_authority_renounced", true)) to true
+            obj.has("disable_mint") && !obj.isNull("disable_mint") -> (!optBool(obj, "disable_mint", true)) to true
+            obj.has("is_renounced") && !obj.isNull("is_renounced") -> (!optBool(obj, "is_renounced", true)) to true
+            obj.has("renounced") && !obj.isNull("renounced") -> (!optBool(obj, "renounced", true)) to true
+            else -> current.isMintable to false
         }
+        val isMintable = mintableParsed
+        val mintAuthorityChecked = current.mintAuthorityChecked || mintCheckedHere
 
-        val isFreezable = when {
-            obj.has("is_freezable") && !obj.isNull("is_freezable") -> optBool(obj, "is_freezable", current.isFreezable)
+        val (freezableParsed, freezeCheckedHere) = when {
+            obj.has("is_freezable") && !obj.isNull("is_freezable") -> optBool(obj, "is_freezable", current.isFreezable) to true
+            obj.has("freezable") && !obj.isNull("freezable") -> optBool(obj, "freezable", current.isFreezable) to true
+            obj.has("can_freeze") && !obj.isNull("can_freeze") -> optBool(obj, "can_freeze", current.isFreezable) to true
             obj.has("freeze_authority") -> {
                 if (obj.isNull("freeze_authority")) {
-                    false
+                    false to true
                 } else {
                     val authorityText = optText(obj, listOf("freeze_authority"))
-                    when {
+                    val freezable = when {
                         authorityText.isBlank() ||
                             authorityText.equals("false", ignoreCase = true) ||
                             authorityText == "0" ||
@@ -576,33 +624,64 @@ object GmgnJsonAnalystParser {
                             authorityText.equals("disabled", ignoreCase = true) -> false
                         else -> true
                     }
+                    freezable to true
                 }
             }
             obj.has("renounced_freeze_account") && !obj.isNull("renounced_freeze_account") ->
-                !optBool(obj, "renounced_freeze_account", true)
-            else -> current.isFreezable
+                (!optBool(obj, "renounced_freeze_account", true)) to true
+            obj.has("renounced_freeze") && !obj.isNull("renounced_freeze") ->
+                (!optBool(obj, "renounced_freeze", true)) to true
+            obj.has("freeze_renounced") && !obj.isNull("freeze_renounced") ->
+                (!optBool(obj, "freeze_renounced", true)) to true
+            obj.has("freeze_authority_renounced") && !obj.isNull("freeze_authority_renounced") ->
+                (!optBool(obj, "freeze_authority_renounced", true)) to true
+            obj.has("disable_freeze") && !obj.isNull("disable_freeze") ->
+                (!optBool(obj, "disable_freeze", true)) to true
+            obj.has("is_renounced") && !obj.isNull("is_renounced") ->
+                (!optBool(obj, "is_renounced", true)) to true
+            obj.has("renounced") && !obj.isNull("renounced") ->
+                (!optBool(obj, "renounced", true)) to true
+            else -> current.isFreezable to false
         }
+        val isFreezable = freezableParsed
+        val freezeAuthorityChecked = current.freezeAuthorityChecked || freezeCheckedHere
 
         val burnRatio = optNum(obj, listOf("burn_ratio", "lp_burn_ratio"))
+        val burnText = optText(obj, listOf("burn_status"))
         val isLpBurned = when {
             obj.has("is_lp_burned") && !obj.isNull("is_lp_burned") -> optBool(obj, "is_lp_burned", current.isLpBurned)
             obj.has("lp_burn") && !obj.isNull("lp_burn") -> optBool(obj, "lp_burn", current.isLpBurned)
-            obj.has("burn_status") && !obj.isNull("burn_status") ->
-                optText(obj, listOf("burn_status")).contains("burn", ignoreCase = true)
+            burnText.isNotBlank() ->
+                burnText.contains("burn", ignoreCase = true) &&
+                    !burnText.contains("not", ignoreCase = true) &&
+                    !burnText.contains("unburn", ignoreCase = true) &&
+                    !burnText.equals("false", ignoreCase = true) &&
+                    !burnText.equals("none", ignoreCase = true)
             burnRatio > 0.0 -> burnRatio >= 0.9 || burnRatio >= 90.0
             else -> current.isLpBurned
         }
 
-        val isHoneypot = obj.has("is_honeypot") && !obj.isNull("is_honeypot") && optBool(obj, "is_honeypot", false)
+        val isHoneypot = (obj.has("is_honeypot") && !obj.isNull("is_honeypot") && optBool(obj, "is_honeypot", false)) ||
+            (obj.has("honeypot_related") && !obj.isNull("honeypot_related") && optBool(obj, "honeypot_related", false)) ||
+            (obj.has("is_blacklisted") && !obj.isNull("is_blacklisted") && optBool(obj, "is_blacklisted", false)) ||
+            (obj.has("is_blacklist") && !obj.isNull("is_blacklist") && optBool(obj, "is_blacklist", false))
         val isShowAlert = obj.has("is_show_alert") && !obj.isNull("is_show_alert") && optBool(obj, "is_show_alert", false)
-        val hasAnySecSignal = hasRugKey || top10DataAvailable ||
-            obj.has("is_mintable") || obj.has("mint_authority") || obj.has("renounced_mint") ||
-            obj.has("is_freezable") || obj.has("freeze_authority") || obj.has("renounced_freeze_account") ||
-            obj.has("is_lp_burned") || obj.has("lp_burn") || obj.has("burn_ratio") || obj.has("burn_status")
+        val hasAnySecSignal = hasRugKey || top10DataAvailable || mintAuthorityChecked || freezeAuthorityChecked ||
+            obj.has("is_lp_burned") || obj.has("lp_burn") || obj.has("burn_ratio") || obj.has("burn_status") ||
+            obj.has("is_honeypot") || obj.has("honeypot_related") || obj.has("is_show_alert") ||
+            obj.has("is_blacklisted") || obj.has("is_blacklist")
 
-        val explicitRiskStatus = optText(obj, listOf("dev_risk_status", "dev_action", "creator_status", "rug_status"))
+        val rawRiskStatus = optText(obj, listOf("dev_risk_status", "rug_status"))
+            .ifBlank {
+                optText(obj, listOf("dev_action", "creator_status")).takeIf { txt ->
+                    txt.contains("SAFE", true) || txt.contains("WARN", true) ||
+                        txt.contains("DANGER", true) || txt.contains("HIGH", true) ||
+                        txt.contains("MEDIUM", true) || txt.contains("LOW", true) ||
+                        txt.contains("RUG", true)
+                }.orEmpty()
+            }
         val devRiskStatus = when {
-            explicitRiskStatus.isNotBlank() -> explicitRiskStatus
+            rawRiskStatus.isNotBlank() -> rawRiskStatus
             isMintable || isFreezable || isHoneypot || rugRatio >= 50.0 -> "DANGER"
             isShowAlert || rugRatio >= 20.0 || top10Pct >= 35.0 -> "WARN"
             current.devRiskStatus != "UNKNOWN" -> current.devRiskStatus
@@ -617,7 +696,9 @@ object GmgnJsonAnalystParser {
             isMintable = isMintable,
             isFreezable = isFreezable,
             isLpBurned = isLpBurned,
-            top10DataAvailable = top10DataAvailable
+            top10DataAvailable = top10DataAvailable,
+            mintAuthorityChecked = mintAuthorityChecked,
+            freezeAuthorityChecked = freezeAuthorityChecked
         )
     }
 

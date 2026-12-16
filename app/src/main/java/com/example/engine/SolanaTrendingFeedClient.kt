@@ -30,7 +30,7 @@ data class TrendingFeedFetchResult(
  * community takeovers + live pair stats) and GeckoTerminal Solana trending pools.
  *
  * Strictly zero calls to `api.jup.ag` so the user's Jupiter Price V3 API key stays 100%
- * dedicated to RISK's 1,050ms open-position monitoring loop without shared-IP contention.
+ * dedicated to RISK's 1,000ms (1 RPS) open-position monitoring loop without shared-IP contention.
  */
 class SolanaTrendingFeedClient {
   companion object {
