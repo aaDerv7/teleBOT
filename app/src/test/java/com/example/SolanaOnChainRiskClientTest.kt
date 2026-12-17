@@ -1,6 +1,10 @@
 package com.example
 
+import com.example.engine.OnChainRiskSnapshot
 import com.example.engine.SolanaOnChainRiskClient
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -189,5 +193,89 @@ class SolanaOnChainRiskClientTest {
     )
     assertNotNull(fiveDecSnap)
     assertEquals(0.00015, fiveDecSnap!!.priceUsd, 1e-9)
+  }
+
+  @Test
+  fun routesMultipleOpenMintsIndependentlyOverWebSocketStream() = runBlocking {
+    val wsClient = SolanaOnChainRiskClient(
+      base64Decoder = { raw -> Base64.getDecoder().decode(raw) }
+    )
+    wsClient.seedSolPriceUsd(150.0)
+
+    val mintA = "MintAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    val mintB = "MintBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    val curveA = "CurveAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    val poolB = "PoolBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    val baseVaultB = "BaseBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    val quoteVaultB = "QuotBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+
+    wsClient.seedVerifiedMintMetaForTest(mintA, decimals = 6, totalSupply = 1_000_000_000.0)
+    wsClient.seedVerifiedMintMetaForTest(mintB, decimals = 5, totalSupply = 1_000_000_000.0)
+    wsClient.seedPumpSwapPoolForTest(mintB, poolB, baseVaultB, quoteVaultB, quoteIsUsdc = false)
+
+    wsClient.registerSubscriptionForTest(11L, curveA, mintA, SolanaOnChainRiskClient.SubscribedRole.PUMPFUN_CURVE)
+    wsClient.registerSubscriptionForTest(12L, baseVaultB, mintB, SolanaOnChainRiskClient.SubscribedRole.PUMPSWAP_BASE_VAULT)
+    wsClient.registerSubscriptionForTest(13L, quoteVaultB, mintB, SolanaOnChainRiskClient.SubscribedRole.PUMPSWAP_QUOTE_VAULT)
+
+    val emitted = mutableListOf<OnChainRiskSnapshot>()
+    val collector = launch {
+      wsClient.realtimeUpdates.collect { snap ->
+        emitted.add(snap)
+      }
+    }
+    yield()
+
+    // Mint A BondingCurve update at slot 400_000_001: 1B tokens, 50 SOL -> price = 50e-9 * 150 = 7.5e-6
+    val curveBuf = ByteBuffer.allocate(49).order(ByteOrder.LITTLE_ENDIAN).apply {
+      putLong(0x1122334455667788L)
+      putLong(1_000_000_000_000_000L)
+      putLong(50_000_000_000L)
+      putLong(793_100_000_000_000L)
+      putLong(0L)
+      putLong(1_000_000_000_000_000L)
+      put(0.toByte())
+    }
+    val curveB64 = Base64.getEncoder().encodeToString(curveBuf.array())
+    wsClient.processAccountNotification(11L, 400_000_001L, Base64.getDecoder().decode(curveB64))
+
+    // Mint B PumpSwap vaults at slot 400_000_002 (5 decimals): 100M tokens + 100 SOL -> $0.00015
+    val baseBuf = ByteBuffer.allocate(165).order(ByteOrder.LITTLE_ENDIAN).apply {
+      position(64)
+      putLong(10_000_000_000_000L)
+    }
+    val quoteBuf = ByteBuffer.allocate(165).order(ByteOrder.LITTLE_ENDIAN).apply {
+      position(64)
+      putLong(100_000_000_000L)
+    }
+
+    // Half-swap frame (only base vault) must wait for matching slot on quote vault
+    wsClient.processAccountNotification(12L, 400_000_002L, baseBuf.array())
+    yield()
+    assertEquals(1, emitted.size)
+
+    // Matching quote vault on slot 400_000_002 emits MintB independently alongside MintA
+    wsClient.processAccountNotification(13L, 400_000_002L, quoteBuf.array())
+    yield()
+
+    assertEquals(2, emitted.size)
+    val snapA = emitted.first { it.mint == mintA }
+    val snapB = emitted.first { it.mint == mintB }
+    assertEquals("RPC_PUMPFUN", snapA.sourceTag)
+    assertEquals(400_000_001L, snapA.slot)
+    assertEquals(0.0000075, snapA.priceUsd, 1e-10)
+    assertEquals("RPC_PUMPSWAP", snapB.sourceTag)
+    assertEquals(400_000_002L, snapB.slot)
+    assertEquals(0.00015, snapB.priceUsd, 1e-9)
+
+    // Evicting MintA on SELL must NOT disrupt MintB's pool/metadata or live WebSocket stream
+    wsClient.evictMint(mintA)
+    wsClient.processAccountNotification(12L, 400_000_003L, baseBuf.array())
+    wsClient.processAccountNotification(13L, 400_000_003L, quoteBuf.array())
+    yield()
+    assertEquals(3, emitted.size)
+    assertEquals(mintB, emitted.last().mint)
+    assertEquals(400_000_003L, emitted.last().slot)
+
+    collector.cancel()
   }
 }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -166,7 +167,7 @@ class SolanaOnChainRiskClient(
     val errorMessage: String? = null
   )
 
-  private enum class SubscribedRole {
+  internal enum class SubscribedRole {
     PYTH_SOL_USD,
     PUMPFUN_CURVE,
     PUMPSWAP_BASE_VAULT,
@@ -177,6 +178,11 @@ class SolanaOnChainRiskClient(
     val address: String,
     val canonicalMint: String,
     val role: SubscribedRole
+  )
+
+  private data class PendingSubscription(
+    val target: SubscribedTarget,
+    val sentAtMs: Long
   )
 
   private data class VaultReading(
@@ -199,7 +205,11 @@ class SolanaOnChainRiskClient(
 
   // Real-time WebSocket stream state
   private val wsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private val _realtimeUpdates = MutableSharedFlow<OnChainRiskSnapshot>(replay = 0, extraBufferCapacity = 96)
+  private val _realtimeUpdates = MutableSharedFlow<OnChainRiskSnapshot>(
+    replay = 0,
+    extraBufferCapacity = 128,
+    onBufferOverflow = BufferOverflow.DROP_OLDEST
+  )
   val realtimeUpdates: SharedFlow<OnChainRiskSnapshot> = _realtimeUpdates.asSharedFlow()
 
   private val wsLock = Any()
@@ -211,7 +221,7 @@ class SolanaOnChainRiskClient(
 
   private val activeWatchMints = ConcurrentHashMap<String, String>() // mintLower -> canonicalMint
   private val desiredTargetsByAddress = ConcurrentHashMap<String, SubscribedTarget>()
-  private val pendingReqIdToTarget = ConcurrentHashMap<Long, SubscribedTarget>()
+  private val pendingReqIdToTarget = ConcurrentHashMap<Long, PendingSubscription>()
   private val activeSubIdToTarget = ConcurrentHashMap<Long, SubscribedTarget>()
   private val addressToSubId = ConcurrentHashMap<String, Long>()
 
@@ -273,17 +283,19 @@ class SolanaOnChainRiskClient(
   fun evictMint(mint: String) {
     val key = mint.trim().lowercase(Locale.US)
     if (key.isEmpty()) return
-    activeWatchMints.remove(key)
-    pumpSwapPoolCache.remove(key)?.let { pair ->
-      vaultReadingsByAddress.remove(pair.baseVault)
-      vaultReadingsByAddress.remove(pair.quoteVault)
+    synchronized(wsLock) {
+      activeWatchMints.remove(key)
+      pumpSwapPoolCache.remove(key)?.let { pair ->
+        vaultReadingsByAddress.remove(pair.baseVault)
+        vaultReadingsByAddress.remove(pair.quoteVault)
+      }
+      seededPoolAddressByMint.remove(key)
+      bondingCurvePdaCache.remove(key)
+      canonicalPoolPdaCache.remove(key)
+      missingCanonicalPoolMints.remove(key)
+      mintMetaCache.remove(key)
+      syncWebSocketSubscriptionsLocked()
     }
-    seededPoolAddressByMint.remove(key)
-    bondingCurvePdaCache.remove(key)
-    canonicalPoolPdaCache.remove(key)
-    missingCanonicalPoolMints.remove(key)
-    mintMetaCache.remove(key)
-    syncWebSocketSubscriptions()
   }
 
   fun syncRealtimeWatchMints(mints: List<String>) {
@@ -295,9 +307,11 @@ class SolanaOnChainRiskClient(
       if (!next.containsKey(key)) next[key] = clean
       if (next.size >= MAX_MINTS_PER_BATCH) break
     }
-    activeWatchMints.clear()
-    activeWatchMints.putAll(next)
-    syncWebSocketSubscriptions()
+    synchronized(wsLock) {
+      activeWatchMints.clear()
+      activeWatchMints.putAll(next)
+      syncWebSocketSubscriptionsLocked()
+    }
   }
 
   private fun connectWebSocketLocked() {
@@ -355,83 +369,127 @@ class SolanaOnChainRiskClient(
 
   private fun syncWebSocketSubscriptions() {
     synchronized(wsLock) {
-      val ws = webSocket ?: return
-      val nextTargets = linkedMapOf<String, SubscribedTarget>()
-      if (activeWatchMints.isNotEmpty()) {
-        nextTargets[PYTH_SOL_USD_ACCOUNT] = SubscribedTarget(
-          address = PYTH_SOL_USD_ACCOUNT,
-          canonicalMint = WSOL_MINT,
-          role = SubscribedRole.PYTH_SOL_USD
-        )
-        for ((mintKey, canonicalMint) in activeWatchMints) {
-          val pair = pumpSwapPoolCache[mintKey]
-          if (pair != null) {
-            nextTargets[pair.baseVault] = SubscribedTarget(pair.baseVault, canonicalMint, SubscribedRole.PUMPSWAP_BASE_VAULT)
-            nextTargets[pair.quoteVault] = SubscribedTarget(pair.quoteVault, canonicalMint, SubscribedRole.PUMPSWAP_QUOTE_VAULT)
-          } else {
-            deriveBondingCurvePda(canonicalMint)?.let { curveAddr ->
-              nextTargets[curveAddr] = SubscribedTarget(curveAddr, canonicalMint, SubscribedRole.PUMPFUN_CURVE)
-            }
+      syncWebSocketSubscriptionsLocked()
+    }
+  }
+
+  private fun syncWebSocketSubscriptionsLocked() {
+    val ws = webSocket ?: return
+    val nowMs = System.currentTimeMillis()
+    pendingReqIdToTarget.entries.removeIf { (_, pending) -> nowMs - pending.sentAtMs > 4_000L }
+
+    val nextTargets = linkedMapOf<String, SubscribedTarget>()
+    if (activeWatchMints.isNotEmpty()) {
+      nextTargets[PYTH_SOL_USD_ACCOUNT] = SubscribedTarget(
+        address = PYTH_SOL_USD_ACCOUNT,
+        canonicalMint = WSOL_MINT,
+        role = SubscribedRole.PYTH_SOL_USD
+      )
+      for ((mintKey, canonicalMint) in activeWatchMints) {
+        val pair = pumpSwapPoolCache[mintKey]
+        if (pair != null) {
+          nextTargets[pair.baseVault] = SubscribedTarget(pair.baseVault, canonicalMint, SubscribedRole.PUMPSWAP_BASE_VAULT)
+          nextTargets[pair.quoteVault] = SubscribedTarget(pair.quoteVault, canonicalMint, SubscribedRole.PUMPSWAP_QUOTE_VAULT)
+        } else {
+          deriveBondingCurvePda(canonicalMint)?.let { curveAddr ->
+            nextTargets[curveAddr] = SubscribedTarget(curveAddr, canonicalMint, SubscribedRole.PUMPFUN_CURVE)
           }
         }
       }
+    }
 
-      // Unsubscribe removed accounts
-      val toRemove = desiredTargetsByAddress.keys.filter { !nextTargets.containsKey(it) }
-      for (addr in toRemove) {
-        desiredTargetsByAddress.remove(addr)
-        val subId = addressToSubId.remove(addr)
-        if (subId != null) {
-          activeSubIdToTarget.remove(subId)
-          val unsubPayload = JSONObject().apply {
-            put("jsonrpc", "2.0")
-            put("id", rpcReqId.getAndIncrement())
-            put("method", "accountUnsubscribe")
-            put("params", JSONArray().put(subId))
-          }.toString()
-          ws.send(unsubPayload)
-        }
-      }
-
-      // Subscribe newly added accounts
-      for ((addr, target) in nextTargets) {
-        if (desiredTargetsByAddress.containsKey(addr) &&
-          (addressToSubId.containsKey(addr) || pendingReqIdToTarget.values.any { it.address == addr })
-        ) {
-          continue
-        }
-        desiredTargetsByAddress[addr] = target
-        val reqId = rpcReqId.getAndIncrement()
-        pendingReqIdToTarget[reqId] = target
-        val subPayload = JSONObject().apply {
+    // Unsubscribe removed accounts
+    val toRemove = desiredTargetsByAddress.keys.filter { !nextTargets.containsKey(it) }
+    for (addr in toRemove) {
+      desiredTargetsByAddress.remove(addr)
+      val subId = addressToSubId.remove(addr)
+      if (subId != null) {
+        activeSubIdToTarget.remove(subId)
+        val unsubPayload = JSONObject().apply {
           put("jsonrpc", "2.0")
-          put("id", reqId)
-          put("method", "accountSubscribe")
-          put("params", JSONArray().apply {
-            put(addr)
-            put(JSONObject().apply {
-              put("encoding", "base64")
-              put("commitment", "processed")
-            })
-          })
+          put("id", rpcReqId.getAndIncrement())
+          put("method", "accountUnsubscribe")
+          put("params", JSONArray().put(subId))
         }.toString()
-        ws.send(subPayload)
+        ws.send(unsubPayload)
+      }
+    }
+
+    // Subscribe newly added accounts
+    for ((addr, target) in nextTargets) {
+      if (desiredTargetsByAddress.containsKey(addr) &&
+        (addressToSubId.containsKey(addr) || pendingReqIdToTarget.values.any { it.target.address == addr })
+      ) {
+        continue
+      }
+      desiredTargetsByAddress[addr] = target
+      val reqId = rpcReqId.getAndIncrement()
+      pendingReqIdToTarget[reqId] = PendingSubscription(target = target, sentAtMs = nowMs)
+      val subPayload = JSONObject().apply {
+        put("jsonrpc", "2.0")
+        put("id", reqId)
+        put("method", "accountSubscribe")
+        put("params", JSONArray().apply {
+          put(addr)
+          put(JSONObject().apply {
+            put("encoding", "base64")
+            put("commitment", "processed")
+          })
+        })
+      }.toString()
+      if (!ws.send(subPayload)) {
+        pendingReqIdToTarget.remove(reqId)
+        desiredTargetsByAddress.remove(addr)
       }
     }
   }
 
-  private fun handleWebSocketMessage(raw: String) {
+  internal fun registerSubscriptionForTest(subId: Long, address: String, canonicalMint: String, role: SubscribedRole) {
+    synchronized(wsLock) {
+      val target = SubscribedTarget(address = address, canonicalMint = canonicalMint, role = role)
+      desiredTargetsByAddress[address] = target
+      activeSubIdToTarget[subId] = target
+      addressToSubId[address] = subId
+    }
+  }
+
+  internal fun seedPumpSwapPoolForTest(
+    mint: String,
+    poolAddress: String,
+    baseVault: String,
+    quoteVault: String,
+    quoteIsUsdc: Boolean = false
+  ) {
+    val key = mint.trim().lowercase(Locale.US)
+    pumpSwapPoolCache[key] = PumpSwapVaultPair(
+      poolAddress = poolAddress,
+      baseVault = baseVault,
+      quoteVault = quoteVault,
+      quoteIsUsdc = quoteIsUsdc
+    )
+  }
+
+  internal fun seedVerifiedMintMetaForTest(mint: String, decimals: Int, totalSupply: Double) {
+    val key = mint.trim().lowercase(Locale.US)
+    mintMetaCache[key] = MintChainMeta(decimals = decimals, totalSupply = totalSupply, fromChain = true)
+  }
+
+  internal fun handleWebSocketMessage(raw: String) {
     try {
       val root = JSONObject(raw)
       // Handle accountSubscribe acknowledgment: {"jsonrpc":"2.0","result":12345,"id":101}
       val idOpt = if (root.has("id") && !root.isNull("id")) root.optLong("id", -1L) else -1L
       if (idOpt > 0L) {
-        val pendingTarget = pendingReqIdToTarget.remove(idOpt)
-        if (pendingTarget != null && root.has("result") && !root.isNull("result")) {
-          val subId = root.optLong("result", -1L)
-          if (subId > 0L && desiredTargetsByAddress.containsKey(pendingTarget.address)) {
-            activeSubIdToTarget[subId] = pendingTarget
-            addressToSubId[pendingTarget.address] = subId
+        synchronized(wsLock) {
+          val pendingSub = pendingReqIdToTarget.remove(idOpt)
+          if (pendingSub != null && root.has("result") && !root.isNull("result")) {
+            val subId = root.optLong("result", -1L)
+            if (subId > 0L && desiredTargetsByAddress.containsKey(pendingSub.target.address)) {
+              activeSubIdToTarget[subId] = pendingSub.target
+              addressToSubId[pendingSub.target.address] = subId
+            }
+          } else if (pendingSub != null && root.has("error")) {
+            desiredTargetsByAddress.remove(pendingSub.target.address)
           }
         }
         return
@@ -440,80 +498,84 @@ class SolanaOnChainRiskClient(
       if (root.optString("method") != "accountNotification") return
       val params = root.optJSONObject("params") ?: return
       val subId = params.optLong("subscription", -1L)
-      val target = activeSubIdToTarget[subId] ?: return
       val result = params.optJSONObject("result") ?: return
       val slot = result.optJSONObject("context")?.optLong("slot", -1L)?.takeIf { it > 0L } ?: return
       val value = result.optJSONObject("value") ?: return
       val b64 = value.optJSONArray("data")?.optString(0)?.takeIf { it.isNotBlank() } ?: return
       val bytes = runCatching { base64Decoder(b64) }.getOrNull() ?: return
-      val now = System.currentTimeMillis()
-      val mintKey = target.canonicalMint.lowercase(Locale.US)
+      processAccountNotification(subId = subId, slot = slot, bytes = bytes)
+    } catch (_: Exception) {
+    }
+  }
 
-      when (target.role) {
-        SubscribedRole.PYTH_SOL_USD -> {
-          decodePythSolUsdPrice(bytes)?.let { solUsd ->
-            latestKnownSolPriceUsd = solUsd
-          }
-        }
-        SubscribedRole.PUMPFUN_CURVE -> {
-          val decoded = decodePumpFunBondingCurve(bytes) ?: return
-          if (decoded.complete) {
-            // Curve just graduated! Next 1s reconciler or immediate Pool lookup will switch to PumpSwap vaults
-            missingCanonicalPoolMints.remove(mintKey)
-            return
-          }
-          val solPrice = latestKnownSolPriceUsd
-          if (solPrice <= 0.0) return
-          val meta = mintMetaCache[mintKey]
-          val decimals = meta?.decimals ?: 6
-          val divisor = 10.0.pow(decimals.toDouble())
-          val vTokens = decoded.virtualTokenReserves / divisor
-          val vSol = decoded.virtualSolReserves / 1_000_000_000.0
-          val supply = meta?.totalSupply ?: (decoded.tokenTotalSupply / divisor)
-          if (vTokens <= 0.0 || vSol <= 0.0) return
-          val priceUsd = (vSol / vTokens) * solPrice
-          val mcUsd = if (supply > 0.0) priceUsd * supply else null
-          val liqUsd = 2.0 * vSol * solPrice
-          if (priceUsd.isFinite() && priceUsd > 0.0) {
-            _realtimeUpdates.tryEmit(
-              OnChainRiskSnapshot(
-                mint = target.canonicalMint,
-                priceUsd = priceUsd,
-                marketCapUsd = mcUsd?.takeIf { it.isFinite() && it > 0.0 },
-                liquidityUsd = liqUsd.takeIf { it.isFinite() && it > 0.0 },
-                venue = "Pump.fun",
-                sourceTag = "RPC_PUMPFUN",
-                slot = slot,
-                totalSupply = supply.takeIf { it > 0.0 },
-                poolAddress = target.address,
-                fetchedAtMillis = now
-              )
-            )
-          }
-        }
-        SubscribedRole.PUMPSWAP_BASE_VAULT, SubscribedRole.PUMPSWAP_QUOTE_VAULT -> {
-          val amount = decodeTokenAccountAmount(bytes) ?: return
-          vaultReadingsByAddress[target.address] = VaultReading(amount = amount, slot = slot, updatedAtMs = now)
-          val pair = pumpSwapPoolCache[mintKey] ?: return
-          val baseReading = vaultReadingsByAddress[pair.baseVault] ?: return
-          val quoteReading = vaultReadingsByAddress[pair.quoteVault] ?: return
-          // Require identical Solana slot across both vaults on WebSocket frames so a single swap's
-          // two vault notifications never trigger a skewed half-updated AMM ratio.
-          if (baseReading.slot != quoteReading.slot) return
-          val snap = buildPumpSwapSnapshot(
-            mint = target.canonicalMint,
-            pool = pair,
-            baseRaw = baseReading.amount,
-            quoteRaw = quoteReading.amount,
-            meta = mintMetaCache[mintKey],
-            solPriceUsd = latestKnownSolPriceUsd,
-            slot = maxOf(baseReading.slot, quoteReading.slot),
-            fetchedAtMillis = now
-          ) ?: return
-          _realtimeUpdates.tryEmit(snap)
+  internal fun processAccountNotification(subId: Long, slot: Long, bytes: ByteArray) {
+    val target = activeSubIdToTarget[subId] ?: return
+    val now = System.currentTimeMillis()
+    val mintKey = target.canonicalMint.lowercase(Locale.US)
+
+    when (target.role) {
+      SubscribedRole.PYTH_SOL_USD -> {
+        decodePythSolUsdPrice(bytes)?.let { solUsd ->
+          latestKnownSolPriceUsd = solUsd
         }
       }
-    } catch (_: Exception) {
+      SubscribedRole.PUMPFUN_CURVE -> {
+        val decoded = decodePumpFunBondingCurve(bytes) ?: return
+        if (decoded.complete) {
+          // Curve just graduated! Next 1s reconciler or immediate Pool lookup will switch to PumpSwap vaults
+          missingCanonicalPoolMints.remove(mintKey)
+          return
+        }
+        val solPrice = latestKnownSolPriceUsd
+        if (solPrice <= 0.0) return
+        val meta = mintMetaCache[mintKey]
+        val decimals = meta?.decimals ?: 6
+        val divisor = 10.0.pow(decimals.toDouble())
+        val vTokens = decoded.virtualTokenReserves / divisor
+        val vSol = decoded.virtualSolReserves / 1_000_000_000.0
+        val supply = meta?.totalSupply ?: (decoded.tokenTotalSupply / divisor)
+        if (vTokens <= 0.0 || vSol <= 0.0) return
+        val priceUsd = (vSol / vTokens) * solPrice
+        val mcUsd = if (supply > 0.0) priceUsd * supply else null
+        val liqUsd = 2.0 * vSol * solPrice
+        if (priceUsd.isFinite() && priceUsd > 0.0) {
+          _realtimeUpdates.tryEmit(
+            OnChainRiskSnapshot(
+              mint = target.canonicalMint,
+              priceUsd = priceUsd,
+              marketCapUsd = mcUsd?.takeIf { it.isFinite() && it > 0.0 },
+              liquidityUsd = liqUsd.takeIf { it.isFinite() && it > 0.0 },
+              venue = "Pump.fun",
+              sourceTag = "RPC_PUMPFUN",
+              slot = slot,
+              totalSupply = supply.takeIf { it > 0.0 },
+              poolAddress = target.address,
+              fetchedAtMillis = now
+            )
+          )
+        }
+      }
+      SubscribedRole.PUMPSWAP_BASE_VAULT, SubscribedRole.PUMPSWAP_QUOTE_VAULT -> {
+        val amount = decodeTokenAccountAmount(bytes) ?: return
+        vaultReadingsByAddress[target.address] = VaultReading(amount = amount, slot = slot, updatedAtMs = now)
+        val pair = pumpSwapPoolCache[mintKey] ?: return
+        val baseReading = vaultReadingsByAddress[pair.baseVault] ?: return
+        val quoteReading = vaultReadingsByAddress[pair.quoteVault] ?: return
+        // Require identical Solana slot across both vaults on WebSocket frames so a single swap's
+        // two vault notifications never trigger a skewed half-updated AMM ratio.
+        if (baseReading.slot != quoteReading.slot) return
+        val snap = buildPumpSwapSnapshot(
+          mint = target.canonicalMint,
+          pool = pair,
+          baseRaw = baseReading.amount,
+          quoteRaw = quoteReading.amount,
+          meta = mintMetaCache[mintKey],
+          solPriceUsd = latestKnownSolPriceUsd,
+          slot = maxOf(baseReading.slot, quoteReading.slot),
+          fetchedAtMillis = now
+        ) ?: return
+        _realtimeUpdates.tryEmit(snap)
+      }
     }
   }
 
@@ -693,7 +755,7 @@ class SolanaOnChainRiskClient(
           newlyDiscoveredVaultMints += mint
           continue
         }
-      } else if (candidatePoolAddr != null && candidateBytes == null && seededPoolAddressByMint[mintKey] == null) {
+      } else if (decodedCurve == null && candidatePoolAddr != null && candidateBytes == null && seededPoolAddressByMint[mintKey] == null) {
         missingCanonicalPoolMints.add(mintKey)
       }
     }
@@ -993,6 +1055,7 @@ class SolanaOnChainRiskClient(
 
   private suspend fun postJsonRpc(payload: String): String? {
     val now = System.currentTimeMillis()
+    var lastErrorBody: String? = null
     for (idx in SOLANA_RPC_URLS.indices) {
       val rpcUrl = SOLANA_RPC_URLS[idx]
       val cooldown = rpcCooldownUntilMs[rpcUrl] ?: 0L
@@ -1016,9 +1079,18 @@ class SolanaOnChainRiskClient(
       } catch (_: Exception) {
         null
       }
-      if (!body.isNullOrBlank()) return body
+      if (!body.isNullOrBlank()) {
+        val errObj = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
+        if (errObj == null) return body
+        lastErrorBody = body
+        val code = errObj.optInt("code", 0)
+        val msg = errObj.optString("message", "")
+        if (code == 429 || msg.contains("rate", ignoreCase = true) || msg.contains("limit", ignoreCase = true)) {
+          rpcCooldownUntilMs[rpcUrl] = System.currentTimeMillis() + DEFAULT_429_COOLDOWN_MS
+        }
+      }
     }
-    return null
+    return lastErrorBody
   }
 
   private suspend fun <T> awaitCall(call: Call, transform: (Response) -> T): T =

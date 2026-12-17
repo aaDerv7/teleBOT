@@ -24,7 +24,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -288,6 +291,9 @@ class AgentOrchestrator(
   private val riskMintEvalMutexes = ConcurrentHashMap<String, Mutex>()
   private val lastRiskEvalByMint = ConcurrentHashMap<String, Pair<Long, Long?>>()
   private val postEntryRiskTickCounts = ConcurrentHashMap<Long, Int>()
+  private val latestRealtimeSnapByMint = ConcurrentHashMap<String, OnChainRiskSnapshot>()
+  private val realtimeMintWorkerJobs = ConcurrentHashMap<String, Job>()
+  private val realtimeWorkerSpawnLock = Any()
   private var reservedLiveEntrySol = 0.0
   @Volatile private var stoppingInProgress = false
   @Volatile private var recentConfirmationLatencyMs = 0L
@@ -508,7 +514,7 @@ class AgentOrchestrator(
     onChainRiskClient.startRealtimeStream()
     val realtimeRiskJob = scope.launch {
       onChainRiskClient.realtimeUpdates.collect { rpcSnap ->
-        handleRealtimeOnChainSnapshot(rpcSnap)
+        dispatchRealtimeOnChainSnapshot(rpcSnap)
       }
     }
 
@@ -756,6 +762,11 @@ class AgentOrchestrator(
 
       pipelineJobs.forEach { it.cancel() }
       pipelineJobs = emptyList()
+      synchronized(realtimeWorkerSpawnLock) {
+        realtimeMintWorkerJobs.values.forEach { it.cancel() }
+        realtimeMintWorkerJobs.clear()
+        latestRealtimeSnapByMint.clear()
+      }
       onChainRiskClient.stopRealtimeStream()
       lastRiskEvalByMint.clear()
       riskMintEvalMutexes.clear()
@@ -3254,7 +3265,7 @@ class AgentOrchestrator(
       watchEntries.forEach { (mint, watch) -> putIfAbsent(mint.lowercase(Locale.US), watch.pool) }
     }
 
-    val snapshots = linkedMapOf<String, JupiterRiskSnapshot>()
+    val phase1Snapshots = linkedMapOf<String, JupiterRiskSnapshot>()
     val onChainByMint = linkedMapOf<String, OnChainRiskSnapshot>()
     val freeFallbackByMint = linkedMapOf<String, FreeRiskSnapshot>()
     var primaryError: String? = null
@@ -3276,7 +3287,7 @@ class AgentOrchestrator(
     onChainBatch.snapshots.forEach { (mintKey, rpcSnap) ->
       onChainByMint[mintKey] = rpcSnap
       riskMintPool.cacheTotalSupply(rpcSnap.mint, rpcSnap.totalSupply)
-      snapshots[mintKey] = JupiterRiskSnapshot(
+      phase1Snapshots[mintKey] = JupiterRiskSnapshot(
         mint = rpcSnap.mint,
         priceUsd = rpcSnap.priceUsd,
         liquidityUsd = rpcSnap.liquidityUsd,
@@ -3286,7 +3297,7 @@ class AgentOrchestrator(
         fetchedAtMillis = rpcSnap.fetchedAtMillis
       )
     }
-    if (onChainBatch.snapshots.isEmpty() && onChainBatch.errorMessage != null) {
+    if (phase1Snapshots.isEmpty() && onChainBatch.errorMessage != null) {
       primaryError = onChainBatch.errorMessage
       logThrottledRiskWarning(
         key = "__rpc_risk_batch_error__",
@@ -3296,17 +3307,40 @@ class AgentOrchestrator(
       )
     }
 
+    // Evaluate resolved on-chain mints immediately in parallel per mint so slow fallback APIs
+    // for non-Pump/ungraduated coins never stall or expire snapshots for already-resolved coins.
+    if (phase1Snapshots.isNotEmpty()) {
+      val phase1MaxAt = phase1Snapshots.values.maxOf { it.fetchedAtMillis }
+      val phase1Slot = onChainBatch.slot ?: phase1Snapshots.values.mapNotNull { it.blockId }.maxOrNull()
+      _status.value = _status.value.copy(
+        riskPoolCount = riskMintPool.activeSize(),
+        riskLastQuoteAtMs = maxOf(_status.value.riskLastQuoteAtMs ?: 0L, phase1MaxAt),
+        riskLastBlockId = maxOf(_status.value.riskLastBlockId ?: 0L, phase1Slot ?: 0L).takeIf { it > 0L },
+        riskLastError = null
+      )
+      evaluatePollBatchForMints(
+        targetSnapshots = phase1Snapshots,
+        onChainByMint = onChainByMint,
+        freeFallbackByMint = freeFallbackByMint,
+        targetPositions = activePositions.filter { phase1Snapshots.containsKey(it.contractAddress.lowercase(Locale.US)) },
+        targetWatches = watchEntries.filter { phase1Snapshots.containsKey(it.key.lowercase(Locale.US)) },
+        effectiveConfig = effectiveConfig,
+        reportMissingAsUnavailable = false
+      )
+    }
+
     // Fallback only for any mint not yet resolved on Pump.fun/PumpSwap RPC (e.g. non-canonical pool or non-Pump DEX)
     val unresolvedMints = prioritizedMints.filter { mint ->
-      !snapshots.containsKey(mint.lowercase(Locale.US))
+      !phase1Snapshots.containsKey(mint.lowercase(Locale.US))
     }
+    val phase2Snapshots = linkedMapOf<String, JupiterRiskSnapshot>()
     if (unresolvedMints.isNotEmpty()) {
       if (hasJupiterKey) {
         val jupFallback = jupiterRisk.fetchMarketsBatch(unresolvedMints)
-        snapshots.putAll(jupFallback.snapshots)
+        phase2Snapshots.putAll(jupFallback.snapshots)
         val missingAfterJup = unresolvedMints.filter { mint ->
           val key = mint.lowercase(Locale.US)
-          val jSnap = snapshots[key]
+          val jSnap = phase2Snapshots[key]
           val pos = openByMint.firstOrNull { it.contractAddress.equals(mint, ignoreCase = true) }
           jSnap == null || (pos != null && resolveMarketCapUsd(pos, jSnap.priceUsd) == null)
         }
@@ -3318,7 +3352,7 @@ class AgentOrchestrator(
             if (freeSnap.dexName.equals("PumpSwap", ignoreCase = true)) {
               onChainRiskClient.seedPumpSwapPoolAddress(freeSnap.mint, freeSnap.pairAddress)
             }
-            snapshots[mintKey] = JupiterRiskSnapshot(
+            phase2Snapshots[mintKey] = JupiterRiskSnapshot(
               mint = freeSnap.mint,
               priceUsd = freeSnap.priceUsd,
               liquidityUsd = freeSnap.liquidityUsd,
@@ -3337,7 +3371,7 @@ class AgentOrchestrator(
           if (freeSnap.dexName.equals("PumpSwap", ignoreCase = true)) {
             onChainRiskClient.seedPumpSwapPoolAddress(freeSnap.mint, freeSnap.pairAddress)
           }
-          snapshots[mintKey] = JupiterRiskSnapshot(
+          phase2Snapshots[mintKey] = JupiterRiskSnapshot(
             mint = freeSnap.mint,
             priceUsd = freeSnap.priceUsd,
             liquidityUsd = freeSnap.liquidityUsd,
@@ -3353,80 +3387,118 @@ class AgentOrchestrator(
       }
     }
 
-    val now = System.currentTimeMillis()
-    val latestQuoteSnap = snapshots.values.firstOrNull()
-    if (latestQuoteSnap != null) {
+    if (phase2Snapshots.isNotEmpty()) {
+      val phase2MaxAt = phase2Snapshots.values.maxOf { it.fetchedAtMillis }
+      val phase2Slot = phase2Snapshots.values.mapNotNull { it.blockId }.maxOrNull()
       _status.value = _status.value.copy(
         riskPoolCount = riskMintPool.activeSize(),
-        riskLastQuoteAtMs = latestQuoteSnap.fetchedAtMillis,
-        riskLastBlockId = onChainBatch.slot
-          ?: snapshots.values.mapNotNull { it.blockId }.maxOrNull()
+        riskLastQuoteAtMs = maxOf(_status.value.riskLastQuoteAtMs ?: 0L, phase2MaxAt),
+        riskLastBlockId = maxOf(_status.value.riskLastBlockId ?: 0L, phase2Slot ?: 0L).takeIf { it > 0L }
           ?: _status.value.riskLastBlockId,
         riskLastError = null
       )
-    } else if (primaryError != null) {
+    } else if (phase1Snapshots.isEmpty() && primaryError != null) {
       _status.value = _status.value.copy(
         riskPoolCount = riskMintPool.activeSize(),
         riskLastError = primaryError
       )
     }
 
+    val remainingPositions = activePositions.filter { !phase1Snapshots.containsKey(it.contractAddress.lowercase(Locale.US)) }
+    val remainingWatches = watchEntries.filter { it.value.deferred.isActive }
+    if (remainingPositions.isNotEmpty() || remainingWatches.isNotEmpty()) {
+      evaluatePollBatchForMints(
+        targetSnapshots = phase2Snapshots,
+        onChainByMint = onChainByMint,
+        freeFallbackByMint = freeFallbackByMint,
+        targetPositions = remainingPositions,
+        targetWatches = remainingWatches,
+        effectiveConfig = effectiveConfig,
+        reportMissingAsUnavailable = true
+      )
+    }
+  }
+
+  private suspend fun evaluatePollBatchForMints(
+    targetSnapshots: Map<String, JupiterRiskSnapshot>,
+    onChainByMint: Map<String, OnChainRiskSnapshot>,
+    freeFallbackByMint: Map<String, FreeRiskSnapshot>,
+    targetPositions: List<PositionEntity>,
+    targetWatches: List<Map.Entry<String, ReentryRiskWatch>>,
+    effectiveConfig: AgentConfig,
+    reportMissingAsUnavailable: Boolean
+  ) {
+    val now = System.currentTimeMillis()
     val maxSnapshotAgeMs = 5_000L
     val acceptedByMint = linkedMapOf<String, CachedRiskQuote>()
+    val positionsByMint = targetPositions.groupBy { it.contractAddress.lowercase(Locale.US) }
 
-    for (position in activePositions) {
-      val mintKey = position.contractAddress.lowercase()
-      val rawSnapshot = snapshots[mintKey]
+    for ((mintKey, positionsForMint) in positionsByMint) {
+      val representative = positionsForMint.first()
+      val rawSnapshot = targetSnapshots[mintKey]
       if (rawSnapshot == null) {
-        exitConfirmationTracker.resetOnInvalidQuote(position.id)
-        logThrottledRiskWarning(
-          key = position.contractAddress,
-          nowMillis = now,
-          message = "RISK DATA UNAVAILABLE • ${position.symbol} • no valid quote in batch (${riskMintPool.totalPooledSize()}/${SolanaOnChainRiskClient.MAX_MINTS_PER_BATCH})"
-        )
+        if (reportMissingAsUnavailable) {
+          positionsForMint.forEach { pos ->
+            exitConfirmationTracker.resetOnInvalidQuote(pos.id)
+            logThrottledRiskWarning(
+              key = pos.contractAddress,
+              nowMillis = now,
+              message = "RISK DATA UNAVAILABLE • ${pos.symbol} • no valid quote in batch (${riskMintPool.totalPooledSize()}/${SolanaOnChainRiskClient.MAX_MINTS_PER_BATCH})"
+            )
+          }
+        }
         continue
       }
       val ageMs = now - rawSnapshot.fetchedAtMillis
       if (ageMs < 0L || ageMs > maxSnapshotAgeMs) {
-        exitConfirmationTracker.resetOnInvalidQuote(position.id)
-        repository.addLog(AgentType.RISK, LogLevel.WARN,
-          "RISK DATA STALE • ${position.symbol} • age ${ageMs}ms; exit evaluation skipped",
-          position.contractAddress)
+        positionsForMint.forEach { pos ->
+          exitConfirmationTracker.resetOnInvalidQuote(pos.id)
+          repository.addLog(
+            AgentType.RISK,
+            LogLevel.WARN,
+            "RISK DATA STALE • ${pos.symbol} • age ${ageMs}ms; exit evaluation skipped",
+            pos.contractAddress
+          )
+        }
         continue
       }
       val onChainMeta = onChainByMint[mintKey]
       val freeMeta = freeFallbackByMint[mintKey]
       val computedMarketCapUsd = onChainMeta?.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }
-        ?: resolveMarketCapUsd(position, rawSnapshot.priceUsd)
+        ?: positionsForMint.firstNotNullOfOrNull { resolveMarketCapUsd(it, rawSnapshot.priceUsd) }
         ?: freeMeta?.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }?.also { directMc ->
           if (rawSnapshot.priceUsd > 0.0) {
-            riskMintPool.cacheTotalSupply(position.contractAddress, directMc / rawSnapshot.priceUsd)
+            riskMintPool.cacheTotalSupply(representative.contractAddress, directMc / rawSnapshot.priceUsd)
           }
         }
       if (computedMarketCapUsd == null) {
-        exitConfirmationTracker.resetOnInvalidQuote(position.id)
-        logThrottledRiskWarning(
-          key = position.contractAddress,
-          nowMillis = now,
-          message = "RISK MC UNAVAILABLE • ${position.symbol} • usdPrice=${String.format(Locale.US, "%.8g", rawSnapshot.priceUsd)} missing totalSupply baseline"
-        )
+        positionsForMint.forEach { pos ->
+          exitConfirmationTracker.resetOnInvalidQuote(pos.id)
+          logThrottledRiskWarning(
+            key = pos.contractAddress,
+            nowMillis = now,
+            message = "RISK MC UNAVAILABLE • ${pos.symbol} • usdPrice=${String.format(Locale.US, "%.8g", rawSnapshot.priceUsd)} missing totalSupply baseline"
+          )
+        }
         continue
       }
       val (acceptStatus, cachedQuote) = riskMintPool.acceptQuote(rawSnapshot, computedMarketCapUsd)
       if (acceptStatus == RiskPoolAcceptStatus.STALE_BLOCK_REJECTED || cachedQuote == null) {
-        exitConfirmationTracker.resetOnInvalidQuote(position.id)
-        logThrottledRiskWarning(
-          key = position.contractAddress,
-          nowMillis = now,
-          message = "RISK STALE SLOT IGNORED • ${position.symbol} • slot ${rawSnapshot.blockId} < last accepted slot"
-        )
+        positionsForMint.forEach { pos ->
+          exitConfirmationTracker.resetOnInvalidQuote(pos.id)
+          logThrottledRiskWarning(
+            key = pos.contractAddress,
+            nowMillis = now,
+            message = "RISK STALE SLOT IGNORED • ${pos.symbol} • slot ${rawSnapshot.blockId} < last accepted slot"
+          )
+        }
         continue
       }
       acceptedByMint[mintKey] = cachedQuote
     }
 
-    for ((mint, watch) in watchEntries) {
-      val mintKey = mint.lowercase()
+    for ((mint, watch) in targetWatches) {
+      val mintKey = mint.lowercase(Locale.US)
       val alreadyAccepted = acceptedByMint[mintKey]
       if (alreadyAccepted != null) {
         val hasDirectLiquidity = alreadyAccepted.liquidityUsd != null && alreadyAccepted.liquidityUsd > 0.0
@@ -3448,7 +3520,7 @@ class AgentOrchestrator(
         ))
         continue
       }
-      val rawSnapshot = snapshots[mintKey] ?: continue
+      val rawSnapshot = targetSnapshots[mintKey] ?: continue
       val onChainMeta = onChainByMint[mintKey]
       val freeMeta = freeFallbackByMint[mintKey]
       val supply = resolveTotalSupply(mint, watch.totalSupply ?: onChainMeta?.totalSupply ?: freeMeta?.totalSupply)
@@ -3485,61 +3557,68 @@ class AgentOrchestrator(
       ))
     }
 
-    val activeByMint = activePositions.groupBy { it.contractAddress.lowercase() }
+    val mintEntriesToEvaluate = positionsByMint.entries.filter { acceptedByMint.containsKey(it.key) }
+    if (mintEntriesToEvaluate.isEmpty()) return
 
-    for (position in activePositions) {
-      val mintKey = position.contractAddress.lowercase()
-      val cachedQuote = acceptedByMint[mintKey] ?: continue
-      val rawSnapshot = snapshots[mintKey]
-      val onChainMeta = onChainByMint[mintKey]
-      val freeMeta = freeFallbackByMint[mintKey]
-      val sourceBucket = onChainMeta?.sourceTag
-        ?: if (freeMeta != null) "FREE_DEX" else "JUPITER_V3"
-      val tickSource = when {
-        onChainMeta != null -> onChainMeta.sourceTag
-        freeMeta != null -> "FREE_${freeMeta.dexName.uppercase(Locale.US).replace(".", "")}"
-        cachedQuote.liquidityUsd != null && cachedQuote.liquidityUsd > 0.0 -> "JUPITER_V3"
-        else -> "JUPITER_V3_NO_LIQ"
-      }
-
-      riskEvalMutexForMint(mintKey).withLock {
-        val evalNow = System.currentTimeMillis()
-        if (shouldSkipSameSlotEcho(mintKey, cachedQuote.blockId, evalNow)) return@withLock
-        lastRiskEvalByMint[mintKey] = evalNow to cachedQuote.blockId
-        val reportedLiquidityForCollapse = rawSnapshot?.liquidityUsd ?: 0.0
-        val liquidityHistory = riskMintPool.recordLiquiditySample(
-          mint = position.contractAddress,
-          reportedLiquidityUsd = rawSnapshot?.liquidityUsd,
-          sourceTag = sourceBucket
-        )
-        val persistedLiquidity = cachedQuote.liquidityUsd
-          ?: repository.getMarketTicks(position.contractAddress, 10).let { ticks ->
-            ticks.lastOrNull { it.liquidityUsd > 0.0 }?.liquidityUsd
+    coroutineScope {
+      mintEntriesToEvaluate.map { (mintKey, positionsForMint) ->
+        async {
+          val cachedQuote = acceptedByMint[mintKey] ?: return@async
+          val rawSnapshot = targetSnapshots[mintKey]
+          val onChainMeta = onChainByMint[mintKey]
+          val freeMeta = freeFallbackByMint[mintKey]
+          val sourceBucket = onChainMeta?.sourceTag
+            ?: if (freeMeta != null) "FREE_DEX" else "JUPITER_V3"
+          val tickSource = when {
+            onChainMeta != null -> onChainMeta.sourceTag
+            freeMeta != null -> "FREE_${freeMeta.dexName.uppercase(Locale.US).replace(".", "")}"
+            cachedQuote.liquidityUsd != null && cachedQuote.liquidityUsd > 0.0 -> "JUPITER_V3"
+            else -> "JUPITER_V3_NO_LIQ"
           }
-          ?: 0.0
+          val primaryMintAddress = positionsForMint.first().contractAddress
 
-        repository.recordMarketTick(com.example.data.local.MarketTickEntity(
-          mint = position.contractAddress,
-          timestampMillis = cachedQuote.fetchedAtMillis,
-          priceUsd = cachedQuote.priceUsd,
-          marketCapUsd = cachedQuote.marketCapUsd,
-          liquidityUsd = persistedLiquidity,
-          buyVolumeUsd = 0.0,
-          sellVolumeUsd = 0.0,
-          buyCount = 0,
-          sellCount = 0,
-          source = tickSource
-        ))
-        evaluateRiskOnMarketUpdate(
-          position = position,
-          marketCapUsd = cachedQuote.marketCapUsd,
-          reportedLiquidityForCollapseUsd = reportedLiquidityForCollapse,
-          jupiterLiquidityHistory = liquidityHistory,
-          displayLiquidityUsd = persistedLiquidity,
-          config = effectiveConfig,
-          sameMintActivePositions = activeByMint[mintKey].orEmpty()
-        )
-      }
+          riskEvalMutexForMint(mintKey).withLock {
+            val evalNow = System.currentTimeMillis()
+            if (shouldSkipSameSlotEcho(mintKey, cachedQuote.blockId, evalNow)) return@withLock
+            lastRiskEvalByMint[mintKey] = evalNow to cachedQuote.blockId
+            val reportedLiquidityForCollapse = rawSnapshot?.liquidityUsd ?: 0.0
+            val liquidityHistory = riskMintPool.recordLiquiditySample(
+              mint = primaryMintAddress,
+              reportedLiquidityUsd = rawSnapshot?.liquidityUsd,
+              sourceTag = sourceBucket
+            )
+            val persistedLiquidity = cachedQuote.liquidityUsd
+              ?: repository.getMarketTicks(primaryMintAddress, 10).let { ticks ->
+                ticks.lastOrNull { it.liquidityUsd > 0.0 }?.liquidityUsd
+              }
+              ?: 0.0
+
+            repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+              mint = primaryMintAddress,
+              timestampMillis = cachedQuote.fetchedAtMillis,
+              priceUsd = cachedQuote.priceUsd,
+              marketCapUsd = cachedQuote.marketCapUsd,
+              liquidityUsd = persistedLiquidity,
+              buyVolumeUsd = 0.0,
+              sellVolumeUsd = 0.0,
+              buyCount = 0,
+              sellCount = 0,
+              source = tickSource
+            ))
+            for (position in positionsForMint) {
+              evaluateRiskOnMarketUpdate(
+                position = position,
+                marketCapUsd = cachedQuote.marketCapUsd,
+                reportedLiquidityForCollapseUsd = reportedLiquidityForCollapse,
+                jupiterLiquidityHistory = liquidityHistory,
+                displayLiquidityUsd = persistedLiquidity,
+                config = effectiveConfig,
+                sameMintActivePositions = positionsForMint
+              )
+            }
+          }
+        }
+      }.awaitAll()
     }
   }
 
@@ -3550,6 +3629,48 @@ class AgentOrchestrator(
     if (slot == null) return false
     val (prevAt, prevSlot) = lastRiskEvalByMint[mintLower] ?: return false
     return prevSlot != null && slot == prevSlot && (nowMs - prevAt) < 850L
+  }
+
+  private fun dispatchRealtimeOnChainSnapshot(rpcSnap: OnChainRiskSnapshot) {
+    if (stoppingInProgress || !_currentConfig.value.engineEnabled) return
+    val mintKey = rpcSnap.mint.lowercase(Locale.US)
+    synchronized(realtimeWorkerSpawnLock) {
+      val existing = latestRealtimeSnapByMint[mintKey]
+      if (existing == null || existing.slot == null || rpcSnap.slot == null || rpcSnap.slot >= existing.slot) {
+        latestRealtimeSnapByMint[mintKey] = rpcSnap
+      }
+      val activeJob = realtimeMintWorkerJobs[mintKey]
+      if (activeJob == null || !activeJob.isActive) {
+        lateinit var createdJob: Job
+        createdJob = scope.launch(start = CoroutineStart.LAZY) {
+          try {
+            while (isActive && !stoppingInProgress && _currentConfig.value.engineEnabled) {
+              val nextSnap = synchronized(realtimeWorkerSpawnLock) {
+                val pending = latestRealtimeSnapByMint.remove(mintKey)
+                if (pending == null && realtimeMintWorkerJobs[mintKey] === createdJob) {
+                  realtimeMintWorkerJobs.remove(mintKey)
+                }
+                pending
+              } ?: break
+              try {
+                handleRealtimeOnChainSnapshot(nextSnap)
+              } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+              } catch (_: Exception) {
+              }
+            }
+          } finally {
+            synchronized(realtimeWorkerSpawnLock) {
+              if (realtimeMintWorkerJobs[mintKey] === createdJob) {
+                realtimeMintWorkerJobs.remove(mintKey)
+              }
+            }
+          }
+        }
+        realtimeMintWorkerJobs[mintKey] = createdJob
+        createdJob.start()
+      }
+    }
   }
 
   private suspend fun handleRealtimeOnChainSnapshot(rpcSnap: OnChainRiskSnapshot) {
@@ -3581,7 +3702,7 @@ class AgentOrchestrator(
 
       val firstPos = openSameMint.first()
       val computedMc = rpcSnap.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }
-        ?: resolveMarketCapUsd(firstPos, rpcSnap.priceUsd)
+        ?: openSameMint.firstNotNullOfOrNull { resolveMarketCapUsd(it, rpcSnap.priceUsd) }
         ?: return@withLock
 
       val (acceptStatus, cachedQuote) = riskMintPool.acceptQuote(jupCompatibleSnap, computedMc)
@@ -3590,31 +3711,33 @@ class AgentOrchestrator(
       lastRiskEvalByMint[mintKey] = now to cachedQuote.blockId
       _status.value = _status.value.copy(
         riskPoolCount = riskMintPool.activeSize(),
-        riskLastQuoteAtMs = cachedQuote.fetchedAtMillis,
-        riskLastBlockId = rpcSnap.slot ?: _status.value.riskLastBlockId,
+        riskLastQuoteAtMs = maxOf(_status.value.riskLastQuoteAtMs ?: 0L, cachedQuote.fetchedAtMillis),
+        riskLastBlockId = maxOf(_status.value.riskLastBlockId ?: 0L, rpcSnap.slot ?: 0L).takeIf { it > 0L }
+          ?: _status.value.riskLastBlockId,
         riskLastError = null
       )
 
+      val reportedLiq = rpcSnap.liquidityUsd ?: 0.0
+      val liqHistory = riskMintPool.recordLiquiditySample(
+        mint = firstPos.contractAddress,
+        reportedLiquidityUsd = rpcSnap.liquidityUsd,
+        sourceTag = rpcSnap.sourceTag
+      )
+      val persistedLiq = cachedQuote.liquidityUsd ?: 0.0
+      repository.recordMarketTick(com.example.data.local.MarketTickEntity(
+        mint = firstPos.contractAddress,
+        timestampMillis = cachedQuote.fetchedAtMillis,
+        priceUsd = cachedQuote.priceUsd,
+        marketCapUsd = cachedQuote.marketCapUsd,
+        liquidityUsd = persistedLiq,
+        buyVolumeUsd = 0.0,
+        sellVolumeUsd = 0.0,
+        buyCount = 0,
+        sellCount = 0,
+        source = rpcSnap.sourceTag
+      ))
+
       for (position in openSameMint) {
-        val reportedLiq = rpcSnap.liquidityUsd ?: 0.0
-        val liqHistory = riskMintPool.recordLiquiditySample(
-          mint = position.contractAddress,
-          reportedLiquidityUsd = rpcSnap.liquidityUsd,
-          sourceTag = rpcSnap.sourceTag
-        )
-        val persistedLiq = cachedQuote.liquidityUsd ?: 0.0
-        repository.recordMarketTick(com.example.data.local.MarketTickEntity(
-          mint = position.contractAddress,
-          timestampMillis = cachedQuote.fetchedAtMillis,
-          priceUsd = cachedQuote.priceUsd,
-          marketCapUsd = cachedQuote.marketCapUsd,
-          liquidityUsd = persistedLiq,
-          buyVolumeUsd = 0.0,
-          sellVolumeUsd = 0.0,
-          buyCount = 0,
-          sellCount = 0,
-          source = rpcSnap.sourceTag
-        ))
         evaluateRiskOnMarketUpdate(
           position = position,
           marketCapUsd = cachedQuote.marketCapUsd,
@@ -3917,6 +4040,9 @@ class AgentOrchestrator(
       if (!stillOpenSameMint) {
         onChainRiskClient.evictMint(closed.contractAddress)
         val closedKey = closed.contractAddress.lowercase(Locale.US)
+        synchronized(realtimeWorkerSpawnLock) {
+          latestRealtimeSnapByMint.remove(closedKey)
+        }
         lastRiskEvalByMint.remove(closedKey)
         riskMintEvalMutexes.remove(closedKey)
       }
