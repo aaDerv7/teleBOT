@@ -699,21 +699,21 @@ fun SettingsScreen(
       }
 
       item {
-        AgentConfigSection(title = "JUPITER PRICE API V3 • RISK ONLY", accentColor = AnalystTint) {
+        AgentConfigSection(title = "RISK ENGINE • PUBLICNODE WS + ON-CHAIN RPC (30)", accentColor = AnalystTint) {
           Text(
             text = if (jupiterApiKeySaved) {
-              "Price API V3 key saved securely on this device • Active pool: max 50 mints / 1,000ms (1 RPS)"
+              "Primary: solana-rpc.publicnode.com WS stream + 1s batch-30 reconciler (Pump.fun & PumpSwap) • Jupiter V3 fallback active"
             } else {
-              "No Jupiter API key saved • Price API V3 requires an x-api-key (free plan: 1 req / 1,000ms (1 RPS), max 50 mints)"
+              "Primary: solana-rpc.publicnode.com WS stream + 1s batch-30 reconciler (100% free) • Jupiter key optional"
             },
-            color = if (jupiterApiKeySaved) ProfitGreen else WarningAmber,
+            color = ProfitGreen,
             style = MaterialTheme.typography.bodySmall
           )
           OutlinedTextField(
             value = jupiterApiKeyInput,
             onValueChange = { jupiterApiKeyInput = it },
-            label = { Text("Jupiter Price V3 API Key") },
-            placeholder = { Text(if (jupiterApiKeySaved) "Enter a new key to replace saved key" else "Paste Jupiter API key") },
+            label = { Text("Jupiter Price V3 API Key (Optional Fallback)") },
+            placeholder = { Text(if (jupiterApiKeySaved) "Enter a new key to replace saved key" else "Optional: paste Jupiter API key") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -741,7 +741,7 @@ fun SettingsScreen(
             colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
           ) { Text("Save Jupiter API Key") }
           Text(
-            text = "RISK polls /price/v3 once every 1,000ms (1 RPS) for up to 50 open/watched mints. Closed positions leave the pool while retaining their last snapshot. Key is encrypted with Android Keystore.",
+            text = "RISK streams Pump.fun bonding curves, PumpSwap vaults, and Pyth SOL/USD live via PublicNode WebSocket (~400ms slots) plus a 1,000ms batch-30 RPC reconciler. Coins enter on BUY and exit on SELL.",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )

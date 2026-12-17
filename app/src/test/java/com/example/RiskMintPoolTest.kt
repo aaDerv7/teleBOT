@@ -116,4 +116,51 @@ class RiskMintPoolTest {
     pool.removeOnExit("MintLiq1", stillOpenOnSameMint = false)
     assertTrue(pool.liquiditySeries("MintLiq1").isEmpty())
   }
+
+  @Test
+  fun defaultsToMax30BatchAndManagesBuyEnterSellExitLifecycle() {
+    val pool = RiskMintPool()
+    val active = (1..28).map { "BuyMint$it" }
+    val watches = (1..5).map { "WatchMint$it" }
+
+    val batch = pool.syncPool(activeMints = active, watchMints = watches)
+    assertEquals(30, batch.size)
+    assertEquals(28, pool.activeSize())
+    assertTrue(batch.contains("WatchMint1"))
+    assertTrue(batch.contains("WatchMint2"))
+    assertFalse(batch.contains("WatchMint3"))
+
+    // Sniper BUY enters active pool; SELL removes mint from batch cleanly
+    pool.enrollActivePosition("BuyMint29", totalSupply = 1_000_000_000.0)
+    assertEquals(29, pool.activeSize())
+    assertTrue(pool.currentBatchMints().contains("BuyMint29"))
+
+    pool.removeOnExit("BuyMint29", stillOpenOnSameMint = false)
+    assertEquals(28, pool.activeSize())
+    assertFalse(pool.currentBatchMints().contains("BuyMint29"))
+  }
+
+  @Test
+  fun resetsLiquiditySeriesWhenSwitchingBetweenJupiterAndFreeDexSources() {
+    val pool = RiskMintPool()
+    pool.enrollActivePosition("MintSwitch1", totalSupply = 1_000_000_000.0)
+
+    pool.recordLiquiditySample("MintSwitch1", 20_000.0, sourceTag = "FREE_DEX")
+    pool.recordLiquiditySample("MintSwitch1", 20_000.0, sourceTag = "FREE_DEX")
+    val beforeSwitch = pool.recordLiquiditySample("MintSwitch1", 20_000.0, sourceTag = "FREE_DEX")
+    assertEquals(3, beforeSwitch.size)
+
+    // Switching to JUPITER_V3 (1-sided LP) must reset the series instead of triggering a false collapse
+    val afterSwitch = pool.recordLiquiditySample("MintSwitch1", 8_000.0, sourceTag = "JUPITER_V3")
+    assertEquals(listOf(8_000.0), afterSwitch)
+    assertFalse(LiquidityAwareExitEngine.assess(afterSwitch, 8_000.0).collapsed)
+
+    // Graduating from Pump.fun bonding curve to PumpSwap AMM also resets baseline cleanly
+    pool.recordLiquiditySample("MintGrad1", 34_000.0, sourceTag = "RPC_PUMPFUN")
+    pool.recordLiquiditySample("MintGrad1", 34_000.0, sourceTag = "RPC_PUMPFUN")
+    pool.recordLiquiditySample("MintGrad1", 34_000.0, sourceTag = "RPC_PUMPFUN")
+    val afterGrad = pool.recordLiquiditySample("MintGrad1", 15_000.0, sourceTag = "RPC_PUMPSWAP")
+    assertEquals(listOf(15_000.0), afterGrad)
+    assertFalse(LiquidityAwareExitEngine.assess(afterGrad, 15_000.0).collapsed)
+  }
 }

@@ -144,8 +144,11 @@ class FastRestAnalystClient(
 
   private val inFlightMutex = Mutex()
   private val inFlightAnalyses = HashMap<String, CompletableDeferred<SnapshotOutcome>>()
+  private val gmgnRequestPaceMutex = Mutex()
+  @Volatile private var lastGmgnOutboundAtMs = 0L
 
   @Volatile private var rateLimitCooldownUntilMs = 0L
+  @Volatile private var consecutive429Count = 0
   @Volatile private var preferredLane: GmgnEndpointLane = GmgnEndpointLane.QUOTATION_TOKENS
   @Volatile private var laneLocked: Boolean = false
 
@@ -225,14 +228,19 @@ class FastRestAnalystClient(
 
         if (resp.httpCode == 429) {
           saw429Response = true
-          val cooldown = maxOf(resp.cooldownMs, RATE_LIMIT_429_COOLDOWN_MS)
+          consecutive429Count = (consecutive429Count + 1).coerceAtMost(3)
+          val escalatedCooldown = (RATE_LIMIT_429_COOLDOWN_MS * consecutive429Count).coerceAtMost(36_000L)
+          val cooldown = maxOf(resp.cooldownMs, escalatedCooldown)
           rateLimitCooldownUntilMs = maxOf(rateLimitCooldownUntilMs, System.currentTimeMillis() + cooldown)
           return evaluateReadiness(mergedGmgn, fallbackMarketCapUsd)
         }
 
         val body = resp.body.orEmpty()
         val isHttpSuccess = resp.httpCode in 200..299
-        if (isHttpSuccess) saw2xxResponse = true
+        if (isHttpSuccess) {
+          saw2xxResponse = true
+          consecutive429Count = 0
+        }
         val isCloudflareHtml = !isHttpSuccess || GmgnSessionManager.isCloudflareChallengeBody(body)
         val (isEmptyParsed, nextMerged) = if (isHttpSuccess && !isCloudflareHtml) {
           GmgnJsonAnalystParser.parseIfNonEmpty(
@@ -261,51 +269,27 @@ class FastRestAnalystClient(
         val spec = endpointSpec(GmgnEndpointLane.TOKEN_INFO, cleanMint)
         processAttempt(LaneAttempt(GmgnEndpointLane.TOKEN_INFO, spec, fetchEndpoint(spec, cleanMint)))
       } else if (!laneLocked) {
-        // Cold start: probe primary web endpoints concurrently in 1 RTT and lock the richer lane.
-        val parallelAttempts = coroutineScope {
-          val qSpec = endpointSpec(GmgnEndpointLane.QUOTATION_TOKENS, cleanMint)
-          val mSpec = endpointSpec(GmgnEndpointLane.MUTIL_WINDOW, cleanMint)
-          val qAsync = async { LaneAttempt(qSpec.lane, qSpec, fetchEndpoint(qSpec, cleanMint)) }
-          val mAsync = async { LaneAttempt(mSpec.lane, mSpec, fetchEndpoint(mSpec, cleanMint)) }
-          listOf(qAsync.await(), mAsync.await())
-        }
-        var bestLane: GmgnEndpointLane? = null
-        var bestLaneScore = -1
-        for (attempt in parallelAttempts) {
-          val singleReadiness = if (attempt.response.httpCode in 200..299 &&
-            !GmgnSessionManager.isCloudflareChallengeBody(attempt.response.body)
-          ) {
-            val (emptySingle, singleParsed) = GmgnJsonAnalystParser.parseIfNonEmpty(
-              current = TokenAnalysisResult(contractAddress = cleanMint),
-              url = attempt.spec.fullUrl,
-              rawJson = attempt.response.body.orEmpty(),
-              previousPrice = 0.0
-            )
-            if (!emptySingle) evaluateReadiness(singleParsed, fallbackMarketCapUsd) else null
-          } else null
-          processAttempt(attempt)
-          if (singleReadiness != null) {
-            val score = (if (singleReadiness.infoReady) 2 else 0) +
-              (if (singleReadiness.securityReady) 2 else 0) +
-              (if (singleReadiness.authorityReady) 1 else 0)
-            if (score > bestLaneScore) {
-              bestLaneScore = score
-              bestLane = attempt.lane
-            }
-          }
-        }
-        val combinedReadiness = evaluateReadiness(mergedGmgn, fallbackMarketCapUsd)
-        if (combinedReadiness.infoReady && combinedReadiness.securityReady && bestLane != null) {
-          preferredLane = bestLane
+        // Probe single fastest lane first (avoids 2-3x cold-start burst hitting GMGN HTTP 429).
+        val firstSpec = endpointSpec(preferredLane, cleanMint)
+        val firstReadiness = processAttempt(
+          LaneAttempt(firstSpec.lane, firstSpec, fetchEndpoint(firstSpec, cleanMint))
+        )
+        if (firstReadiness.infoReady && firstReadiness.securityReady) {
           laneLocked = true
-        } else if (!saw429Response && (!combinedReadiness.infoReady || !combinedReadiness.securityReady)) {
-          val fallbackSpec = endpointSpec(GmgnEndpointLane.TOKEN_INFO, cleanMint)
-          val afterFallback = processAttempt(
-            LaneAttempt(fallbackSpec.lane, fallbackSpec, fetchEndpoint(fallbackSpec, cleanMint))
-          )
-          if (afterFallback.infoReady && afterFallback.securityReady) {
-            preferredLane = GmgnEndpointLane.TOKEN_INFO
-            laneLocked = true
+        } else if (!saw429Response) {
+          val fallbackLanes = listOf(
+            GmgnEndpointLane.MUTIL_WINDOW,
+            GmgnEndpointLane.TOKEN_INFO
+          ).filter { it != preferredLane }
+          for (lane in fallbackLanes) {
+            val spec = endpointSpec(lane, cleanMint)
+            val readiness = processAttempt(LaneAttempt(lane, spec, fetchEndpoint(spec, cleanMint)))
+            if (saw429Response) break
+            if (readiness.infoReady && readiness.securityReady) {
+              preferredLane = lane
+              laneLocked = true
+              break
+            }
           }
         }
       } else {
@@ -666,6 +650,13 @@ class FastRestAnalystClient(
     )
   }
 
+  private suspend fun paceOutboundGmgnCall() = gmgnRequestPaceMutex.withLock {
+    val now = System.currentTimeMillis()
+    val waitMs = ((lastGmgnOutboundAtMs + MIN_PACING_DELAY_MS) - now).coerceAtLeast(0L)
+    if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
+    lastGmgnOutboundAtMs = System.currentTimeMillis()
+  }
+
   private suspend fun fetchEndpoint(spec: EndpointSpec, cleanMint: String): HttpOutcome {
     val sessionMgr = sessionManagerProvider()
 
@@ -679,6 +670,8 @@ class FastRestAnalystClient(
       }
       return first
     }
+
+    paceOutboundGmgnCall()
 
     // 1. Primary Anti-Bot lane: 1 idle gmgn.ai WebView window.fetch() (genuine Chrome TLS + cf_clearance)
     if (sessionMgr != null) {

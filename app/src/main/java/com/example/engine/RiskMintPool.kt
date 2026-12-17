@@ -18,21 +18,22 @@ enum class RiskPoolAcceptStatus {
 }
 
 /**
- * Manages the active RISK mint pool (max 50 distinct mints) for the free-tier
- * 1,000ms (1 RPS) Jupiter Price V3 polling loop, while retaining each mint's last valid
+ * Manages the active RISK mint pool (max 30 distinct mints) for the fixed
+ * 1,000ms (1 RPS) RISK polling loop, while retaining each mint's last valid
  * snapshot & totalSupply after exit so closed trades and re-entries retain context.
  */
 class RiskMintPool(
-  private val maxPoolSize: Int = JupiterRiskClient.MAX_MINTS_PER_BATCH
+  private val maxPoolSize: Int = FreeRiskMarketClient.MAX_MINTS_PER_BATCH
 ) {
   private val activePool = linkedMapOf<String, String>() // lowercase mint -> canonical mint
   private val watchPool = linkedMapOf<String, String>()  // lowercase mint -> canonical mint
   private val totalSupplyByMint = linkedMapOf<String, Double>()
   private val lastQuoteByMint = linkedMapOf<String, CachedRiskQuote>()
   private val lastBlockIdByMint = linkedMapOf<String, Long>()
-  // Tracks only Jupiter Price V3 reported liquidity per mint so GMGN entry liquidity
-  // never skews LiquidityAwareExitEngine's collapse baseline.
+  // Tracks per-source reported liquidity per mint so switching sources or GMGN entry
+  // liquidity never skews LiquidityAwareExitEngine's collapse baseline.
   private val jupiterLiquiditySeriesByMint = linkedMapOf<String, MutableList<Double>>()
+  private val lastLiquiditySourceByMint = linkedMapOf<String, String>()
 
   @Synchronized
   fun enrollActivePosition(mint: String, totalSupply: Double? = null) {
@@ -88,15 +89,25 @@ class RiskMintPool(
     val key = mint.trim().lowercase(Locale.US)
     activePool.remove(key)
     jupiterLiquiditySeriesByMint.remove(key)
+    lastLiquiditySourceByMint.remove(key)
     // Intentionally keep lastQuoteByMint[key], totalSupplyByMint[key], and lastBlockIdByMint[key]
     // so closed position snapshots and re-entry calculations can use the last confirmed snapshot.
   }
 
   @Synchronized
-  fun recordLiquiditySample(mint: String, reportedLiquidityUsd: Double?): List<Double> {
+  fun recordLiquiditySample(
+    mint: String,
+    reportedLiquidityUsd: Double?,
+    sourceTag: String = "JUPITER_V3"
+  ): List<Double> {
     val key = mint.trim().lowercase(Locale.US)
     if (key.isEmpty()) return emptyList()
     val series = jupiterLiquiditySeriesByMint.getOrPut(key) { mutableListOf() }
+    val prevSource = lastLiquiditySourceByMint[key]
+    if (prevSource != null && prevSource != sourceTag) {
+      series.clear()
+    }
+    lastLiquiditySourceByMint[key] = sourceTag
     val sample = reportedLiquidityUsd?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
     series.add(sample)
     while (series.size > 12) series.removeAt(0)

@@ -395,16 +395,16 @@ fun DashboardScreen(
           )
           val riskTimeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
           val riskSummary = if (cfg.riskAutoEnabled) {
-            val jupQuoteTime = orch.riskLastQuoteAtMs?.let { riskTimeFormatter.format(Date(it)) }
+            val quoteTime = orch.riskLastQuoteAtMs?.let { riskTimeFormatter.format(Date(it)) }
             when {
               !orch.riskLastError.isNullOrBlank() ->
-                "AUTO • Jupiter V3: ${orch.riskLastError}"
+                "AUTO • RPC batch: ${orch.riskLastError}"
               state.activePositions.isNotEmpty() ->
-                "AUTO • ${state.activePositions.size} pos • Jup V3 ${jupQuoteTime ?: "polling"}${orch.riskLastBlockId?.let { " • blk $it" } ?: ""} • 1,000ms"
-              jupQuoteTime != null ->
-                "AUTO • idle (0 pos) • Jup V3 synced $jupQuoteTime"
+                "AUTO • ${orch.riskPoolCount.coerceAtLeast(state.activePositions.size)}/30 batch • ${quoteTime ?: "streaming"}${orch.riskLastBlockId?.let { " • slot $it" } ?: ""} • WS + 1s RPC"
+              quoteTime != null ->
+                "AUTO • idle (0/30 batch) • RPC synced $quoteTime"
               else ->
-                "AUTO • automatic position protection (1,000ms)"
+                "AUTO • on-chain WS + 1s RPC batch 30"
             }
           } else {
             state.activePositions.firstOrNull()?.let {

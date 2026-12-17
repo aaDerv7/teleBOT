@@ -209,6 +209,10 @@ class FastRestAnalystClientTest {
     assertEquals(SnapshotStatus.ERROR, outcome.result.snapshotStatus)
     assertEquals(429, outcome.endpointStatuses.first().httpStatus)
     assertTrue(client.currentCooldownRemainingMs() in 10_000L..FastRestAnalystClient.RATE_LIMIT_429_COOLDOWN_MS)
+
+    // Consecutive 429 escalates to 24s to stop repeated GMGN burst-recovery loops
+    client.analyzeToken(mint = mint)
+    assertTrue(client.currentCooldownRemainingMs() in 20_000L..24_000L)
   }
 
   @Test

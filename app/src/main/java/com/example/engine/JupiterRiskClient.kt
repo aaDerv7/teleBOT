@@ -45,12 +45,12 @@ data class JupiterBatchResponse(
 /**
  * Dedicated Jupiter Price API V3 lane for RISK.
  * Endpoint: https://api.jup.ag/price/v3?ids=<mints>
- * Fixed 1 RPS target: 1 request per 1,000ms, capped at 50 mint addresses per batch.
+ * Fixed 1 RPS target: 1 request per 1,000ms, capped at 30 mint addresses per batch.
  */
 class JupiterRiskClient(private val apiKeyProvider: () -> String?) {
   companion object {
     const val MIN_REQUEST_INTERVAL_MS = 1_000L
-    const val MAX_MINTS_PER_BATCH = 50
+    const val MAX_MINTS_PER_BATCH = 30
     private const val PRICE_V3_BASE_URL = "https://api.jup.ag/price/v3"
     private const val DEFAULT_429_COOLDOWN_MS = 2_000L
   }
