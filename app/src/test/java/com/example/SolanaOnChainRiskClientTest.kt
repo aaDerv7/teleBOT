@@ -129,7 +129,20 @@ class SolanaOnChainRiskClientTest {
       quoteVault = "Quot111111111111111111111111111111111111111",
       quoteIsUsdc = false
     )
-    val meta = SolanaOnChainRiskClient.MintChainMeta(decimals = 6, totalSupply = 1_000_000_000.0)
+    val meta = SolanaOnChainRiskClient.MintChainMeta(decimals = 6, totalSupply = 1_000_000_000.0, fromChain = true)
+
+    // Unverified seeded metadata (fromChain = false) must NOT be used to price PumpSwap pools
+    val unverified = client.buildPumpSwapSnapshot(
+      mint = mint,
+      pool = pool,
+      baseRaw = 100_000_000_000_000.0,
+      quoteRaw = 100_000_000_000.0,
+      meta = SolanaOnChainRiskClient.MintChainMeta(decimals = 6, totalSupply = 1_000_000_000.0, fromChain = false),
+      solPriceUsd = 150.0,
+      slot = 300_000_000L,
+      fetchedAtMillis = 1_000L
+    )
+    assertEquals(null, unverified)
 
     // 0.04 SOL quote depth (< 0.05 SOL dust threshold) must be rejected
     val dust = client.buildPumpSwapSnapshot(
@@ -161,5 +174,20 @@ class SolanaOnChainRiskClientTest {
     assertEquals(30_000.0, valid.liquidityUsd!!, 1.0)
     assertEquals("PumpSwap", valid.venue)
     assertEquals("RPC_PUMPSWAP", valid.sourceTag)
+
+    // 5-decimal SPL token must scale with 10^5 instead of hardcoded 10^6 (prevents 10x phantom price)
+    val meta5Dec = SolanaOnChainRiskClient.MintChainMeta(decimals = 5, totalSupply = 1_000_000_000.0, fromChain = true)
+    val fiveDecSnap = client.buildPumpSwapSnapshot(
+      mint = mint,
+      pool = pool,
+      baseRaw = 10_000_000_000_000.0, // 100M tokens @ 5 decimals
+      quoteRaw = 100_000_000_000.0,   // 100 SOL
+      meta = meta5Dec,
+      solPriceUsd = 150.0,
+      slot = 300_000_002L,
+      fetchedAtMillis = 3_000L
+    )
+    assertNotNull(fiveDecSnap)
+    assertEquals(0.00015, fiveDecSnap!!.priceUsd, 1e-9)
   }
 }

@@ -169,4 +169,32 @@ class DynamicHarvestPolicyTest {
     assertEquals(46.0, standard.targetCumulativePct, 0.0001)
     assertEquals(61.0, fastScalp.targetCumulativePct, 0.0001)
   }
+
+  @Test fun requiresAtLeastTwoPostEntryRiskTicksBeforeHarvesting() {
+    assertNull(DynamicHarvestPolicy.evaluate(
+      pnlPct = 150.0,
+      momentumPct = 0.0,
+      volatilityPct = 0.0,
+      liquidityDropPct = 0.0,
+      initialTokenAmount = 100.0,
+      confirmedSoldTokenAmount = 0.0,
+      remainingTokenAmount = 100.0,
+      cumulativeSoldPct = 0.0,
+      lastQuantSellTargetPct = 0.0,
+      postEntryRiskTicks = 1
+    ))
+    val secondTick = DynamicHarvestPolicy.evaluate(
+      pnlPct = 150.0,
+      momentumPct = 0.0,
+      volatilityPct = 0.0,
+      liquidityDropPct = 0.0,
+      initialTokenAmount = 100.0,
+      confirmedSoldTokenAmount = 0.0,
+      remainingTokenAmount = 100.0,
+      cumulativeSoldPct = 0.0,
+      lastQuantSellTargetPct = 0.0,
+      postEntryRiskTicks = 2
+    )
+    assertNotNull(secondTick)
+  }
 }

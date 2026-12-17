@@ -287,6 +287,7 @@ class AgentOrchestrator(
   private val mintEntryMutexes = ConcurrentHashMap<String, Mutex>()
   private val riskMintEvalMutexes = ConcurrentHashMap<String, Mutex>()
   private val lastRiskEvalByMint = ConcurrentHashMap<String, Pair<Long, Long?>>()
+  private val postEntryRiskTickCounts = ConcurrentHashMap<Long, Int>()
   private var reservedLiveEntrySol = 0.0
   @Volatile private var stoppingInProgress = false
   @Volatile private var recentConfirmationLatencyMs = 0L
@@ -758,6 +759,7 @@ class AgentOrchestrator(
       onChainRiskClient.stopRealtimeStream()
       lastRiskEvalByMint.clear()
       riskMintEvalMutexes.clear()
+      postEntryRiskTickCounts.clear()
       exitConfirmationTracker.clearAll()
       activeGmgnCounter.set(0)
       queuedGmgnCounter.set(0)
@@ -3640,6 +3642,7 @@ class AgentOrchestrator(
       newMarketCapUsd = marketCapUsd,
       solPriceUsd = config.solPriceUsd
     ) ?: return
+    val postEntryRiskTicks = postEntryRiskTickCounts.merge(updated.id, 1, Int::plus) ?: 1
 
     val mintPositions = if (sameMintActivePositions.isNotEmpty()) {
       sameMintActivePositions.map { if (it.id == updated.id) updated else it }
@@ -3765,8 +3768,12 @@ class AgentOrchestrator(
     // Dynamic Harvest is a QUANT target on the original token quantity, not a percentage of the remainder.
     val peakLearning = peakCaptureProfile(updated.isPaper)
     val fastScalpHarvest = config.harvestProfile == com.example.domain.model.HarvestProfile.FAST_SCALP
-    val minHarvestSamples = if (fastScalpHarvest) 2 else 4
-    val harvest = if (config.canAutoHarvest() && exitFeatures.sampleCount >= minHarvestSamples && remainingGrossPnlPct != null) {
+    val minHarvestSamples = if (fastScalpHarvest) 3 else 4
+    val harvest = if (config.canAutoHarvest() &&
+      postEntryRiskTicks >= DynamicHarvestPolicy.MIN_POST_ENTRY_RISK_TICKS &&
+      exitFeatures.sampleCount >= minHarvestSamples &&
+      remainingGrossPnlPct != null
+    ) {
       DynamicHarvestPolicy.evaluate(
         pnlPct = remainingGrossPnlPct,
         momentumPct = exitFeatures.momentumPct,
@@ -3778,7 +3785,8 @@ class AgentOrchestrator(
         cumulativeSoldPct = updated.cumulativeSoldPct,
         lastQuantSellTargetPct = updated.lastQuantSellTargetPct,
         learnedHarvestBiasPct = peakLearning.harvestBiasPct,
-        profile = config.harvestProfile
+        profile = config.harvestProfile,
+        postEntryRiskTicks = postEntryRiskTicks
       )
     } else null
     if (harvest != null) {
@@ -3902,6 +3910,7 @@ class AgentOrchestrator(
     exitConfirmationTracker.clear(closed.id)
 
     if (closed.status == "CLOSED") {
+      postEntryRiskTickCounts.remove(closed.id)
       if (closed.isPaper) cachedPaperPeakLearning = null else cachedLivePeakLearning = null
       val stillOpenSameMint = repository.findActiveByContract(closed.contractAddress, closed.isPaper) != null
       riskMintPool.removeOnExit(closed.contractAddress, stillOpenOnSameMint = stillOpenSameMint)

@@ -132,7 +132,8 @@ class SolanaOnChainRiskClient(
 
   internal data class MintChainMeta(
     val decimals: Int,
-    val totalSupply: Double
+    val totalSupply: Double,
+    val fromChain: Boolean = false
   )
 
   internal data class PumpSwapVaultPair(
@@ -252,7 +253,10 @@ class SolanaOnChainRiskClient(
     if (totalSupply == null || !totalSupply.isFinite() || totalSupply <= 0.0) return
     val key = mint.trim().lowercase(Locale.US)
     if (key.isEmpty()) return
-    mintMetaCache.putIfAbsent(key, MintChainMeta(decimals = decimals.coerceIn(0, 18), totalSupply = totalSupply))
+    mintMetaCache.putIfAbsent(
+      key,
+      MintChainMeta(decimals = decimals.coerceIn(0, 18), totalSupply = totalSupply, fromChain = false)
+    )
   }
 
   fun seedPumpSwapPoolAddress(mint: String, poolAddress: String?) {
@@ -551,7 +555,7 @@ class SolanaOnChainRiskClient(
 
     for (mint in validMints) {
       val mintKey = mint.lowercase(Locale.US)
-      if (!mintMetaCache.containsKey(mintKey)) {
+      if (mintMetaCache[mintKey]?.fromChain != true) {
         keysToFetch += mint
       }
       val cachedVaults = pumpSwapPoolCache[mintKey]
@@ -594,10 +598,10 @@ class SolanaOnChainRiskClient(
       ?: knownSolPriceUsd.takeIf { it.isFinite() && it in 5.0..5_000.0 }
       ?: latestKnownSolPriceUsd
 
-    // Cache on-chain Mint decimals & totalSupply
+    // Cache authentic on-chain Mint decimals & totalSupply (overwriting unverified BUY seed)
     for (mint in validMints) {
       val mintKey = mint.lowercase(Locale.US)
-      if (!mintMetaCache.containsKey(mintKey)) {
+      if (mintMetaCache[mintKey]?.fromChain != true) {
         val rawMint = batchRpc.accountsByAddress[mint]
         if (rawMint != null) {
           decodeMintAccountMeta(rawMint)?.let { meta -> mintMetaCache[mintKey] = meta }
@@ -648,7 +652,7 @@ class SolanaOnChainRiskClient(
         val vSol = decodedCurve.virtualSolReserves / 1_000_000_000.0
         val supply = meta?.totalSupply ?: (decodedCurve.tokenTotalSupply / divisor)
         if (meta == null && supply > 0.0) {
-          mintMetaCache[mintKey] = MintChainMeta(decimals = decimals, totalSupply = supply)
+          mintMetaCache[mintKey] = MintChainMeta(decimals = decimals, totalSupply = supply, fromChain = false)
         }
         if (vTokens > 0.0 && vSol > 0.0 && effectiveSolPriceUsd > 0.0) {
           val priceUsd = (vSol / vTokens) * effectiveSolPriceUsd
@@ -753,7 +757,8 @@ class SolanaOnChainRiskClient(
     slot: Long?,
     fetchedAtMillis: Long
   ): OnChainRiskSnapshot? {
-    val decimals = meta?.decimals ?: 6
+    if (meta == null || !meta.fromChain) return null
+    val decimals = meta.decimals
     val baseTokens = baseRaw / 10.0.pow(decimals.toDouble())
     val quoteAmount = quoteRaw / if (pool.quoteIsUsdc) 1_000_000.0 else 1_000_000_000.0
     val minQuoteDepth = if (pool.quoteIsUsdc) MIN_PUMPSWAP_QUOTE_USDC else MIN_PUMPSWAP_QUOTE_SOL
@@ -832,7 +837,7 @@ class SolanaOnChainRiskClient(
     if (decimals !in 0..18 || !rawSupply.isFinite() || rawSupply <= 0.0) return null
     val humanSupply = rawSupply / 10.0.pow(decimals.toDouble())
     if (!humanSupply.isFinite() || humanSupply <= 0.0) return null
-    return MintChainMeta(decimals = decimals, totalSupply = humanSupply)
+    return MintChainMeta(decimals = decimals, totalSupply = humanSupply, fromChain = true)
   }
 
   internal fun decodeTokenAccountAmount(data: ByteArray): Double? {

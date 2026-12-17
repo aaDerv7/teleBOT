@@ -16,6 +16,8 @@ data class DynamicHarvestDecision(
 )
 
 object DynamicHarvestPolicy {
+  const val MIN_POST_ENTRY_RISK_TICKS = 2
+
   /**
    * pnlPct is the remaining position's gross PnL percentage. The caller separately
    * validates the exact proposed tranche after estimated SELL costs. Settings Take Profit
@@ -33,8 +35,10 @@ object DynamicHarvestPolicy {
     lastQuantSellTargetPct: Double,
     learnedHarvestBiasPct: Double = 0.0,
     fastScalp: Boolean = false,
-    profile: HarvestProfile = HarvestProfile.ADAPTIVE
+    profile: HarvestProfile = HarvestProfile.ADAPTIVE,
+    postEntryRiskTicks: Int = MIN_POST_ENTRY_RISK_TICKS
   ): DynamicHarvestDecision? {
+    if (postEntryRiskTicks < MIN_POST_ENTRY_RISK_TICKS) return null
     if (!pnlPct.isFinite() || pnlPct <= 0.0) return null
     if (!initialTokenAmount.isFinite() || initialTokenAmount <= 0.0) return null
     if (!confirmedSoldTokenAmount.isFinite() || confirmedSoldTokenAmount < 0.0) return null
