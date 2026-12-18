@@ -376,4 +376,35 @@ class TradingMathAndStopTest {
     val latestMap = repository.getLatestLifecycleSnapshotsForPositions(listOf(opened.id))
     assertEquals("SELL", latestMap[opened.id]?.eventType)
   }
+
+  @Test
+  fun stopAndLiquidateReclaimsAndClosesStuckPaperPendingSellPosition() = runBlocking {
+    val orchestrator = AgentOrchestrator(
+      lightningClient = PumpPortalLightningClient(),
+      walletStore = LightningWalletStore(context),
+      repository = repository,
+      preferences = SettingsPreferencesRepository(context),
+      pumpPortal = PumpPortalWebSocketClient.getInstance()
+    )
+    val opened = repository.openPosition(
+      contractAddress = "9xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsV",
+      symbol = "PEND",
+      pool = "PumpSwap",
+      entryMarketCapUsd = 25_000.0,
+      investedSol = 0.02,
+      isPaper = true,
+      solPriceUsd = 150.0,
+      principalSol = 0.02
+    ).getOrThrow()
+    assertTrue(repository.claimPositionForSell(opened.id))
+
+    orchestrator.start()
+    val allClosed = orchestrator.stopAndLiquidate()
+    assertTrue(allClosed)
+    assertTrue(repository.getActivePositionsOnce(isPaper = true).isEmpty())
+
+    val closed = db.positionDao().getById(opened.id)!!
+    assertEquals(PositionStatus.CLOSED.name, closed.status)
+    assertEquals("BOT_STOP", closed.closeReason)
+  }
 }

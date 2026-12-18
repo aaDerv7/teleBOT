@@ -662,9 +662,18 @@ class AgentOrchestrator(
     }
     stoppingInProgress = true
     try {
-      // 1. Immediately halt discovery, new intake, and queued re-entries.
+      // 1. Immediately halt discovery, new intake, risk polling, and queued re-entries so no
+      // concurrent worker can claim or conflict with positions while stopAndLiquidate runs.
       intakeAndDiscoveryJobs.forEach { it.cancel() }
       intakeAndDiscoveryJobs = emptyList()
+      pipelineJobs.forEach { it.cancel() }
+      pipelineJobs = emptyList()
+      synchronized(realtimeWorkerSpawnLock) {
+        realtimeMintWorkerJobs.values.forEach { it.cancel() }
+        realtimeMintWorkerJobs.clear()
+        latestRealtimeSnapByMint.clear()
+      }
+      onChainRiskClient.stopRealtimeStream()
       pumpPortal.stop()
       gmgnSessionManager?.destroySession()
       val clearedQueue = analystIntakeQueue.clear()
@@ -724,8 +733,8 @@ class AgentOrchestrator(
                     sellFraction = 1.0,
                     reason = "BOT_STOP",
                     config = cfg,
-                    harvestSoldTokenAmount = if (remainingSynthetic != null && pos.initialTokenAmount != null) remainingSynthetic else null,
-                    harvestTargetCumulativePct = pos.initialTokenAmount?.let { 100.0 },
+                    harvestSoldTokenAmount = if (remainingSynthetic != null && remainingSynthetic > 0.0 && pos.initialTokenAmount != null && pos.initialTokenAmount > 0.0) remainingSynthetic else null,
+                    harvestTargetCumulativePct = pos.initialTokenAmount?.takeIf { it > 0.0 }?.let { 100.0 },
                     harvestMarketCapUsd = pos.currentMarketCapUsd
                   )
                 }
@@ -733,6 +742,26 @@ class AgentOrchestrator(
               "PENDING_SELL" -> {
                 if (!pos.isPaper) {
                   reconcilePendingLiveSell(pos, cfg, manualTrigger = true)
+                } else {
+                  // Paper sells are synchronous DB settlements; any leftover PENDING_SELL after
+                  // stopping Risk workers can be safely reclaimed and closed immediately.
+                  repository.releasePositionSellClaim(pos.id)
+                  val reclaimed = repository.getActivePositionsOnce(isPaper = true)
+                    .firstOrNull { it.id == pos.id && it.status == "OPEN" }
+                  if (reclaimed != null) {
+                    val remainingSynthetic = reclaimed.remainingTokenAmount
+                    processClosedPosition(
+                      position = reclaimed,
+                      exitPnlPct = reclaimed.pnlPct,
+                      exitPnlSol = reclaimed.pnlSol - reclaimed.realizedPnlSol,
+                      sellFraction = 1.0,
+                      reason = "BOT_STOP",
+                      config = cfg,
+                      harvestSoldTokenAmount = if (remainingSynthetic != null && remainingSynthetic > 0.0 && reclaimed.initialTokenAmount != null && reclaimed.initialTokenAmount > 0.0) remainingSynthetic else null,
+                      harvestTargetCumulativePct = reclaimed.initialTokenAmount?.takeIf { it > 0.0 }?.let { 100.0 },
+                      harvestMarketCapUsd = reclaimed.currentMarketCapUsd
+                    )
+                  }
                 }
               }
             }
@@ -743,14 +772,6 @@ class AgentOrchestrator(
         }
       }
 
-      pipelineJobs.forEach { it.cancel() }
-      pipelineJobs = emptyList()
-      synchronized(realtimeWorkerSpawnLock) {
-        realtimeMintWorkerJobs.values.forEach { it.cancel() }
-        realtimeMintWorkerJobs.clear()
-        latestRealtimeSnapByMint.clear()
-      }
-      onChainRiskClient.stopRealtimeStream()
       lastRiskEvalByMint.clear()
       riskMintEvalMutexes.clear()
       postEntryRiskTickCounts.clear()
@@ -3938,48 +3959,69 @@ class AgentOrchestrator(
   ) {
     val claimedHere = !alreadyClaimed && repository.claimPositionForSell(position.id)
     if (!alreadyClaimed && !claimedHere) return
-    // Paper settlement is calculated once and reused by both the position ledger
-    // and execution event, so the SELL fee cannot diverge or be deducted twice.
-    val fractionForPolicy = sellFraction.coerceIn(0.000001, 1.0)
-    val sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason == "MAX_DRAWDOWN" || reason.contains("TRAILING", true) || reason == "BREAKEVEN_STOP" || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
-    val (sellFeatures, sellLiquidityUsd) = marketContextForMint(position.contractAddress)
-    val executionQuote = AdaptiveExecutionPolicy.quote(
-      config.slippagePct, config.priorityFeeSol, position.principalSol * fractionForPolicy,
-      liquidityUsd = sellLiquidityUsd, volatilityPct = sellFeatures.volatilityPct,
-      urgency = sellUrgency, networkCongestion = networkCongestionEstimate()
-    )
-    repository.addLog(AgentType.RISK, LogLevel.INFO,
-      "PAPER EXIT EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}%",
-      position.contractAddress)
-    val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
-    val sellImpactPct = (estimatePriceImpactPct(sellLiquidityUsd, position.currentValueSol * fractionForPolicy, config) ?: 0.0).coerceIn(0.0, 50.0)
-    val paperSettlement = if (position.isPaper) {
-      val fraction = fractionForPolicy
-      val grossProceeds = position.currentValueSol * fraction * (1.0 - sellImpactPct / 100.0)
-      PaperExecutionMath.settleSell(
-        currentValueSol = position.currentValueSol,
-        investedCostBasisSol = position.investedSol,
-        sellFraction = fraction,
-        estimatedFeeSol = estimatedSideFeeSol(executionConfig, grossProceeds),
-        estimatedPriceImpactPct = sellImpactPct
+    var closedCommitted = false
+    val fractionForPolicy: Double
+    val sellUrgency: Double
+    val sellFeatures: MarketFeatures
+    val sellLiquidityUsd: Double?
+    val executionQuote: AdaptiveExecutionQuote
+    val paperSettlement: PaperSellSettlement?
+    val finalPnlPct: Double
+    val finalPnlSol: Double
+    val closed: PositionEntity?
+    try {
+      // Paper settlement is calculated once and reused by both the position ledger
+      // and execution event, so the SELL fee cannot diverge or be deducted twice.
+      fractionForPolicy = sellFraction.coerceIn(0.000001, 1.0)
+      sellUrgency = if (reason.contains("PANIC", true) || reason == "SL" || reason == "MAX_DRAWDOWN" || reason.contains("TRAILING", true) || reason == "BREAKEVEN_STOP" || reason == "LIQUIDITY_COLLAPSE") 1.0 else 0.65
+      val marketCtx = marketContextForMint(position.contractAddress)
+      sellFeatures = marketCtx.first
+      sellLiquidityUsd = marketCtx.second
+      executionQuote = AdaptiveExecutionPolicy.quote(
+        config.slippagePct, config.priorityFeeSol, position.principalSol * fractionForPolicy,
+        liquidityUsd = sellLiquidityUsd, volatilityPct = sellFeatures.volatilityPct,
+        urgency = sellUrgency, networkCongestion = networkCongestionEstimate()
       )
-    } else null
-    val finalPnlPct = paperSettlement?.netPnlPct ?: exitPnlPct
-    val finalPnlSol = paperSettlement?.netPnlSol ?: exitPnlSol
-    val closed = repository.closePosition(
-      positionId = position.id,
-      exitPnlPct = finalPnlPct,
-      exitPnlSol = finalPnlSol,
-      sellFraction = sellFraction,
-      reason = reason,
-      solPriceUsd = config.solPriceUsd,
-      harvestSoldTokenAmount = harvestSoldTokenAmount,
-      harvestTargetCumulativePct = harvestTargetCumulativePct,
-      harvestMarketCapUsd = harvestMarketCapUsd
-    ) ?: run {
-      if (claimedHere) repository.releasePositionSellClaim(position.id)
-      return
+      repository.addLog(AgentType.RISK, LogLevel.INFO,
+        "PAPER EXIT EXECUTION INTELLIGENCE • execution risk score ${String.format(Locale.US, "%.1f", executionQuote.executionRiskScorePct)}% • slippage ${String.format(Locale.US, "%.1f", executionQuote.slippagePct)}%",
+        position.contractAddress)
+      val executionConfig = config.copy(priorityFeeSol = executionQuote.priorityFeeSol)
+      val sellImpactPct = (estimatePriceImpactPct(sellLiquidityUsd, position.currentValueSol * fractionForPolicy, config) ?: 0.0).coerceIn(0.0, 50.0)
+      paperSettlement = if (position.isPaper) {
+        val fraction = fractionForPolicy
+        val grossProceeds = position.currentValueSol * fraction * (1.0 - sellImpactPct / 100.0)
+        PaperExecutionMath.settleSell(
+          currentValueSol = position.currentValueSol,
+          investedCostBasisSol = position.investedSol,
+          sellFraction = fraction,
+          estimatedFeeSol = estimatedSideFeeSol(executionConfig, grossProceeds),
+          estimatedPriceImpactPct = sellImpactPct
+        )
+      } else null
+      finalPnlPct = paperSettlement?.netPnlPct ?: exitPnlPct
+      finalPnlSol = paperSettlement?.netPnlSol ?: exitPnlSol
+      closed = repository.closePosition(
+        positionId = position.id,
+        exitPnlPct = finalPnlPct,
+        exitPnlSol = finalPnlSol,
+        sellFraction = sellFraction,
+        reason = reason,
+        solPriceUsd = config.solPriceUsd,
+        harvestSoldTokenAmount = harvestSoldTokenAmount,
+        harvestTargetCumulativePct = harvestTargetCumulativePct,
+        harvestMarketCapUsd = harvestMarketCapUsd
+      )
+      if (closed != null) {
+        closedCommitted = true
+      }
+    } finally {
+      if (claimedHere && !closedCommitted) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+          repository.releasePositionSellClaim(position.id)
+        }
+      }
     }
+    if (closed == null) return
     // Any successfully settled SELL resolves the RISK exit reservation, including partial harvests.
     exitConfirmationTracker.clear(closed.id)
 
