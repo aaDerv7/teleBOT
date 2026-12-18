@@ -284,11 +284,12 @@ class DynamicExitPolicyTest {
     assertNull(stillHolding)
   }
 
-  @Test fun adaptiveTimeStopReviewsAtTwoMinutesButNeverKillsByTimeAlone() {
-    assertTrue(DynamicExitPolicy.isTimeStopReviewDue(2L * 60_000L))
-    assertEquals(4L * 60_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(4.0, -2.0, 0.2, 0.0))
+  @Test fun adaptiveTimeStopReviewsAtFortyFiveSecondsAndExitsStaleCoinsInSixtyToNinetySeconds() {
+    assertTrue(DynamicExitPolicy.isTimeStopReviewDue(45_000L))
+    assertEquals(90_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(4.0, -2.0, 0.2, 0.0))
+    assertEquals(60_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(4.0, -2.0, -0.5, 0.0))
 
-    val atTwoMinutes = DynamicExitPolicy.evaluate(
+    val atFortyFiveSeconds = DynamicExitPolicy.evaluate(
       pnlPct = -2.0,
       drawdownFromPeakPct = 4.0,
       peakAboveEntry = true,
@@ -304,11 +305,11 @@ class DynamicExitPolicyTest {
       liquidityDropPct = 0.0,
       cumulativeSoldPct = 0.0,
       maxFavorableExcursionPct = 4.0,
-      holdDurationMillis = 2L * 60_000L + 1_000L
+      holdDurationMillis = 46_000L
     )
-    assertNull(atTwoMinutes)
+    assertNull(atFortyFiveSeconds)
 
-    val staleAtFourMinutes = DynamicExitPolicy.evaluate(
+    val staleAtNinetySeconds = DynamicExitPolicy.evaluate(
       pnlPct = -2.0,
       drawdownFromPeakPct = 4.0,
       peakAboveEntry = true,
@@ -324,15 +325,15 @@ class DynamicExitPolicyTest {
       liquidityDropPct = 0.0,
       cumulativeSoldPct = 0.0,
       maxFavorableExcursionPct = 4.0,
-      holdDurationMillis = 4L * 60_000L + 5_000L
+      holdDurationMillis = 90_000L
     )
-    assertEquals(DynamicExitTrigger.TIME_STOP, staleAtFourMinutes?.trigger)
-    assertEquals(100, staleAtFourMinutes?.sellPercent)
+    assertEquals(DynamicExitTrigger.TIME_STOP, staleAtNinetySeconds?.trigger)
+    assertEquals(100, staleAtNinetySeconds?.sellPercent)
   }
 
   @Test fun adaptiveTimeStopExtendsPositionsThatShowedProgress() {
-    assertEquals(6L * 60_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(18.0, 1.0, 0.2, 0.0))
-    assertEquals(8L * 60_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(18.0, 1.0, 12.0, 5.0))
+    assertEquals(3L * 60_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(18.0, 1.0, 0.2, 0.0))
+    assertEquals(5L * 60_000L, DynamicExitPolicy.adaptiveTimeStopThresholdMillis(18.0, 1.0, 12.0, 5.0))
 
     val activeMoonbag = DynamicExitPolicy.evaluate(
       pnlPct = 1.0,
@@ -350,11 +351,11 @@ class DynamicExitPolicyTest {
       liquidityDropPct = 0.0,
       cumulativeSoldPct = 25.0,
       maxFavorableExcursionPct = 18.0,
-      holdDurationMillis = 5L * 60_000L
+      holdDurationMillis = 2L * 60_000L + 30_000L
     )
     assertNull(activeMoonbag)
 
-    val staleRemainderAtSixMinutes = DynamicExitPolicy.evaluate(
+    val staleRemainderAtThreeMinutes = DynamicExitPolicy.evaluate(
       pnlPct = 1.0,
       drawdownFromPeakPct = 5.0,
       peakAboveEntry = true,
@@ -370,13 +371,13 @@ class DynamicExitPolicyTest {
       liquidityDropPct = 0.0,
       cumulativeSoldPct = 25.0,
       maxFavorableExcursionPct = 18.0,
-      holdDurationMillis = 6L * 60_000L
+      holdDurationMillis = 3L * 60_000L
     )
-    assertEquals(DynamicExitTrigger.TIME_STOP, staleRemainderAtSixMinutes?.trigger)
+    assertEquals(DynamicExitTrigger.TIME_STOP, staleRemainderAtThreeMinutes?.trigger)
   }
 
-  @Test fun fastScalpHasNoTwoMinuteKillButStillGetsAdaptiveStaleProtection() {
-    val heldBeyondTwoMinutes = DynamicExitPolicy.evaluate(
+  @Test fun fastScalpExitsStalePositionsAtSixtySecondsAndRespectsFortyFiveSecondReview() {
+    val heldAtFortyFiveSeconds = DynamicExitPolicy.evaluate(
       pnlPct = 0.8,
       drawdownFromPeakPct = 2.0,
       peakAboveEntry = true,
@@ -392,10 +393,10 @@ class DynamicExitPolicyTest {
       liquidityDropPct = 0.0,
       cumulativeSoldPct = 0.0,
       maxFavorableExcursionPct = 4.0,
-      holdDurationMillis = 2L * 60_000L + 1_000L,
+      holdDurationMillis = 46_000L,
       fastScalp = true
     )
-    assertNull(heldBeyondTwoMinutes)
+    assertNull(heldAtFortyFiveSeconds)
 
     val staleFastScalp = DynamicExitPolicy.evaluate(
       pnlPct = 0.8,
@@ -413,13 +414,13 @@ class DynamicExitPolicyTest {
       liquidityDropPct = 0.0,
       cumulativeSoldPct = 0.0,
       maxFavorableExcursionPct = 4.0,
-      holdDurationMillis = 4L * 60_000L + 1_000L,
+      holdDurationMillis = 61_000L,
       fastScalp = true
     )
     assertEquals(DynamicExitTrigger.TIME_STOP, staleFastScalp?.trigger)
   }
 
-  @Test fun fastScalpKeepsBreakevenProtectionWithoutTimeStop() {
+  @Test fun fastScalpKeepsBreakevenProtectionWithoutEarlyTimeStop() {
     val locked = DynamicExitPolicy.evaluate(
       pnlPct = 0.9,
       drawdownFromPeakPct = 10.0,
@@ -442,7 +443,7 @@ class DynamicExitPolicyTest {
     assertEquals(DynamicExitTrigger.BREAKEVEN_STOP, locked?.trigger)
     assertEquals(100, locked?.sellPercent)
 
-    val heldBeyondTwoMinutes = DynamicExitPolicy.evaluate(
+    val beforeSixtySeconds = DynamicExitPolicy.evaluate(
       pnlPct = 0.8,
       drawdownFromPeakPct = 2.0,
       peakAboveEntry = true,
@@ -458,9 +459,236 @@ class DynamicExitPolicyTest {
       liquidityDropPct = 0.0,
       cumulativeSoldPct = 0.0,
       maxFavorableExcursionPct = 4.0,
-      holdDurationMillis = 2L * 60_000L + 1_000L,
+      holdDurationMillis = 50_000L,
       fastScalp = true
     )
-    assertNull(heldBeyondTwoMinutes)
+    assertNull(beforeSixtySeconds)
+  }
+
+  @Test fun nearTpLowActivityStallTriggersTakeProfitBeforeWaitingFullTimeStop() {
+    // Actively climbing coin at +96% (TP = 100%, not stalled) keeps running toward +100%
+    val stillClimbing = DynamicExitPolicy.evaluate(
+      pnlPct = 96.0,
+      drawdownFromPeakPct = 1.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 100.0,
+      momentumPct = 6.0,
+      volatilityPct = 12.0,
+      liquidityDropPct = 0.0,
+      holdDurationMillis = 40_000L,
+      stagnantDurationMillis = 4_000L,
+      autoHarvestEnabled = false
+    )
+    assertNull(stillClimbing)
+
+    // Quiet tape (+96% with 100% TP, < 0.5% move for 20s, momentum <= 2%) locks TP immediately
+    val stalledNearTp = DynamicExitPolicy.evaluate(
+      pnlPct = 96.0,
+      drawdownFromPeakPct = 1.0,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 100.0,
+      momentumPct = 0.4,
+      volatilityPct = 3.0,
+      liquidityDropPct = 0.0,
+      holdDurationMillis = 40_000L,
+      stagnantDurationMillis = 20_500L,
+      autoHarvestEnabled = false
+    )
+    assertEquals(DynamicExitTrigger.TAKE_PROFIT, stalledNearTp?.trigger)
+    assertEquals(100, stalledNearTp?.sellPercent)
+  }
+
+  @Test fun stalledMidProfitTightensTrailingProtection() {
+    val locked = DynamicExitPolicy.evaluate(
+      pnlPct = 42.0,
+      drawdownFromPeakPct = 5.5,
+      peakAboveEntry = true,
+      liquidityCollapsed = false,
+      stopLossPct = 30.0,
+      maxDrawdownPct = 50.0,
+      trailingStopPct = 25.0,
+      takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false,
+      configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.2,
+      volatilityPct = 5.0,
+      liquidityDropPct = 0.0,
+      holdDurationMillis = 35_000L,
+      stagnantDurationMillis = 26_000L
+    )
+    assertEquals(DynamicExitTrigger.TRAILING_STOP, locked?.trigger)
+  }
+
+  @Test fun deadTapeExitMatchesProfileWindowsAndLocksTimeStop() {
+    assertEquals(5_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.FAST_SCALP))
+    assertEquals(8_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.ADAPTIVE))
+    assertEquals(10_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.MOMENTUM))
+    assertEquals(10_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.TREND_RIDE))
+
+    val beforeAdaptive = DynamicExitPolicy.evaluate(
+      pnlPct = 0.0, drawdownFromPeakPct = 0.0, peakAboveEntry = true, liquidityCollapsed = false,
+      stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.0, volatilityPct = 1.0, liquidityDropPct = 0.0,
+      holdDurationMillis = 7_000L, stagnantDurationMillis = 7_000L, exitProfile = HarvestProfile.ADAPTIVE
+    )
+    assertNull(beforeAdaptive)
+
+    val fastDeadTape = DynamicExitPolicy.evaluate(
+      pnlPct = 0.5, drawdownFromPeakPct = 0.5, peakAboveEntry = true, liquidityCollapsed = false,
+      stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
+      momentumPct = -0.2, volatilityPct = 0.5, liquidityDropPct = 0.0,
+      holdDurationMillis = 5_000L, stagnantDurationMillis = 5_000L, exitProfile = HarvestProfile.FAST_SCALP
+    )
+    assertEquals(DynamicExitTrigger.TIME_STOP, fastDeadTape?.trigger)
+    assertEquals(100, fastDeadTape?.sellPercent)
+    assertEquals("DEAD_TAPE", fastDeadTape?.detailReason)
+
+    // Small positive noise (+0.5%) must still exit stagnant coins at 8s under ADAPTIVE
+    val adaptiveDeadTape = DynamicExitPolicy.evaluate(
+      pnlPct = 1.5, drawdownFromPeakPct = 0.2, peakAboveEntry = true, liquidityCollapsed = false,
+      stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.5, volatilityPct = 0.5, liquidityDropPct = 0.0,
+      holdDurationMillis = 8_000L, stagnantDurationMillis = 8_000L, exitProfile = HarvestProfile.ADAPTIVE
+    )
+    assertEquals(DynamicExitTrigger.TIME_STOP, adaptiveDeadTape?.trigger)
+    assertEquals("DEAD_TAPE", adaptiveDeadTape?.detailReason)
+
+    val momentumBefore10s = DynamicExitPolicy.evaluate(
+      pnlPct = 0.0, drawdownFromPeakPct = 0.0, peakAboveEntry = true, liquidityCollapsed = false,
+      stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
+      momentumPct = 0.0, volatilityPct = 0.5, liquidityDropPct = 0.0,
+      holdDurationMillis = 9_000L, stagnantDurationMillis = 9_000L, exitProfile = HarvestProfile.MOMENTUM
+    )
+    assertNull(momentumBefore10s)
+
+    val trendDeadTape = DynamicExitPolicy.evaluate(
+      pnlPct = -1.0, drawdownFromPeakPct = 1.0, peakAboveEntry = true, liquidityCollapsed = false,
+      stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
+      takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
+      momentumPct = -1.0, volatilityPct = 0.5, liquidityDropPct = 0.0,
+      holdDurationMillis = 10_000L, stagnantDurationMillis = 10_000L, exitProfile = HarvestProfile.TREND_RIDE
+    )
+    assertEquals(DynamicExitTrigger.TIME_STOP, trendDeadTape?.trigger)
+    assertEquals("DEAD_TAPE", trendDeadTape?.detailReason)
+  }
+
+  @Test fun extremeDumpStopLossAndMaxDrawdownConfirmImmediatelyInOneTick() {
+    val tracker = ExitConfirmationTracker(requiredDestructiveTicks = 2)
+
+    val normalSl = evaluate(pnl = -31.0)!!
+    assertFalse(normalSl.requireImmediateExecution)
+    assertNull(normalSl.detailReason)
+    assertTrue(tracker.recordEvaluation(101L, normalSl) is ExitConfirmationDecision.AwaitingConfirmation)
+
+    // 30% SL * 1.35 = 40.5% -> immediate 1-tick confirmation
+    val extremeSl = evaluate(pnl = -41.0)!!
+    assertEquals(DynamicExitTrigger.STOP_LOSS, extremeSl.trigger)
+    assertTrue(extremeSl.requireImmediateExecution)
+    assertEquals("EXTREME_SL", extremeSl.detailReason)
+    val slDecision = tracker.recordEvaluation(102L, extremeSl)
+    assertTrue(slDecision is ExitConfirmationDecision.Confirmed)
+    assertEquals(1, (slDecision as ExitConfirmationDecision.Confirmed).confirmationTicks)
+
+    // ceiling 25%, neutral dynamic DD = 22.5%; 22.5 * 1.35 = 30.375%
+    val extremeDd = evaluate(drawdown = 31.0, ceiling = 25.0)!!
+    assertEquals(DynamicExitTrigger.MAX_DRAWDOWN, extremeDd.trigger)
+    assertTrue(extremeDd.requireImmediateExecution)
+    assertEquals("EXTREME_DD", extremeDd.detailReason)
+    val ddDecision = tracker.recordEvaluation(103L, extremeDd)
+    assertTrue(ddDecision is ExitConfirmationDecision.Confirmed)
+    assertEquals(1, (ddDecision as ExitConfirmationDecision.Confirmed).confirmationTicks)
+  }
+
+  @Test fun liquidityEngineConfirmsExtremeSingleDropAndEarlyPostBuyRugs() {
+    // 70%+ drop in 1 valid sample vs 3-sample baseline confirms immediately
+    val extremeEstablished = LiquidityAwareExitEngine.assess(
+      recentLiquidityUsd = listOf(100.0, 100.0, 100.0, 29.0),
+      currentLiquidityUsd = 29.0
+    )
+    assertTrue(extremeEstablished.collapsed)
+    assertEquals(71.0, extremeEstablished.dropPct, 0.0001)
+    assertEquals(1, extremeEstablished.confirmationSamples)
+
+    // Early post-BUY (< 3 baseline samples) without fallback stays unconfirmed
+    val earlyNoFallback = LiquidityAwareExitEngine.assess(
+      recentLiquidityUsd = listOf(30.0),
+      currentLiquidityUsd = 30.0
+    )
+    assertFalse(earlyNoFallback.collapsed)
+
+    // Early post-BUY with entry fallback: 65%+ drop in 1 sample confirms immediately
+    val earlyExtreme = LiquidityAwareExitEngine.assess(
+      recentLiquidityUsd = listOf(30.0),
+      currentLiquidityUsd = 30.0,
+      fallbackBaselineUsd = 100.0
+    )
+    assertTrue(earlyExtreme.collapsed)
+    assertEquals(70.0, earlyExtreme.dropPct, 0.0001)
+
+    // Early post-BUY with entry fallback: 1 normal 50% drop awaits confirmation; 2 consecutive confirm
+    val earlySuspected = LiquidityAwareExitEngine.assess(
+      recentLiquidityUsd = listOf(50.0),
+      currentLiquidityUsd = 50.0,
+      fallbackBaselineUsd = 100.0
+    )
+    assertFalse(earlySuspected.collapsed)
+    assertEquals(1, earlySuspected.confirmationSamples)
+
+    val earlyConfirmed = LiquidityAwareExitEngine.assess(
+      recentLiquidityUsd = listOf(50.0, 48.0),
+      currentLiquidityUsd = 48.0,
+      fallbackBaselineUsd = 100.0
+    )
+    assertTrue(earlyConfirmed.collapsed)
+    assertEquals(2, earlyConfirmed.confirmationSamples)
+  }
+
+  @Test fun adaptiveProfileTightensBreakevenAndTrailingUnderStress() {
+    // Healthy ADAPTIVE trade at 15% MFE does not trigger breakeven yet (threshold 20%)
+    val healthy = evaluate(
+      pnl = 0.4, drawdown = 12.0, momentum = 2.0, liquidityDrop = 0.0,
+      exitProfile = HarvestProfile.ADAPTIVE, mfe = 15.0
+    )
+    assertNull(healthy)
+
+    // Stressed momentum (<= -5%) lowers ADAPTIVE breakeven activation to 15% MFE
+    val weakMomentum = evaluate(
+      pnl = 0.4, drawdown = 12.0, momentum = -5.0, liquidityDrop = 0.0,
+      exitProfile = HarvestProfile.ADAPTIVE, mfe = 15.0
+    )
+    assertEquals(DynamicExitTrigger.BREAKEVEN_STOP, weakMomentum?.trigger)
+
+    // Stressed liquidity (>= 15% drop) also lowers ADAPTIVE breakeven activation to 15% MFE
+    val liqStress = evaluate(
+      pnl = 0.4, drawdown = 12.0, momentum = 0.0, liquidityDrop = 15.0,
+      exitProfile = HarvestProfile.ADAPTIVE, mfe = 15.0
+    )
+    assertEquals(DynamicExitTrigger.BREAKEVEN_STOP, liqStress?.trigger)
+
+    // Trailing stop tightens across 10/20/35% liquidity drop bands
+    val base = DynamicExitPolicy.dynamicTrailingThreshold(25.0, 50.0, 0.0, 0.0, 0.0)
+    val drop10 = DynamicExitPolicy.dynamicTrailingThreshold(25.0, 50.0, 0.0, 0.0, 10.0)
+    val drop20 = DynamicExitPolicy.dynamicTrailingThreshold(25.0, 50.0, 0.0, 0.0, 20.0)
+    val drop35 = DynamicExitPolicy.dynamicTrailingThreshold(25.0, 50.0, 0.0, 0.0, 35.0)
+    assertEquals(25.0, base, 0.0001)
+    assertEquals(22.5, drop10, 0.0001)
+    assertEquals(20.0, drop20, 0.0001)
+    assertEquals(17.5, drop35, 0.0001)
   }
 }

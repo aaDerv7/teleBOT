@@ -92,6 +92,7 @@ class SolanaOnChainRiskClient(
     const val PUMP_FUN_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
     const val PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
     const val PYTH_SOL_USD_ACCOUNT = "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE"
+    const val PUBLICNODE_RPC_URL = "https://solana-rpc.publicnode.com"
     const val PUBLICNODE_WS_URL = "wss://solana-rpc.publicnode.com"
 
     // Pyth SOL/USD Price Feed ID: ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d
@@ -102,10 +103,7 @@ class SolanaOnChainRiskClient(
       0x0f, 0x4c, 0xfa.toByte(), 0xc8.toByte(), 0xc2.toByte(), 0x80.toByte(), 0xb5.toByte(), 0x6d
     )
 
-    private val SOLANA_RPC_URLS = listOf(
-      "https://solana-rpc.publicnode.com",
-      "https://api.mainnet-beta.solana.com"
-    )
+    private val SOLANA_RPC_URLS = listOf(PUBLICNODE_RPC_URL)
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     private val PUMP_FUN_PROGRAM_KEY = PublicKey(PUMP_FUN_PROGRAM_ID)
@@ -202,6 +200,7 @@ class SolanaOnChainRiskClient(
   private val bondingCurvePdaCache = ConcurrentHashMap<String, String>()
   private val canonicalPoolPdaCache = ConcurrentHashMap<String, String>()
   private val missingCanonicalPoolMints = ConcurrentHashMap.newKeySet<String>()
+  private val healthyPoolSeenByMint = ConcurrentHashMap.newKeySet<String>()
 
   // Real-time WebSocket stream state
   private val wsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -250,6 +249,7 @@ class SolanaOnChainRiskClient(
       desiredTargetsByAddress.clear()
       activeWatchMints.clear()
       vaultReadingsByAddress.clear()
+      healthyPoolSeenByMint.clear()
     }
   }
 
@@ -293,6 +293,7 @@ class SolanaOnChainRiskClient(
       bondingCurvePdaCache.remove(key)
       canonicalPoolPdaCache.remove(key)
       missingCanonicalPoolMints.remove(key)
+      healthyPoolSeenByMint.remove(key)
       mintMetaCache.remove(key)
       syncWebSocketSubscriptionsLocked()
     }
@@ -820,12 +821,38 @@ class SolanaOnChainRiskClient(
     fetchedAtMillis: Long
   ): OnChainRiskSnapshot? {
     if (meta == null || !meta.fromChain) return null
+    val mintKey = mint.trim().lowercase(Locale.US)
     val decimals = meta.decimals
     val baseTokens = baseRaw / 10.0.pow(decimals.toDouble())
     val quoteAmount = quoteRaw / if (pool.quoteIsUsdc) 1_000_000.0 else 1_000_000_000.0
     val minQuoteDepth = if (pool.quoteIsUsdc) MIN_PUMPSWAP_QUOTE_USDC else MIN_PUMPSWAP_QUOTE_SOL
-    if (!baseTokens.isFinite() || baseTokens <= 0.0 || !quoteAmount.isFinite() || quoteAmount < minQuoteDepth) {
-      return null
+    val hasHealthyDepth = baseTokens.isFinite() && baseTokens > 0.0 && quoteAmount.isFinite() && quoteAmount >= minQuoteDepth
+    if (!hasHealthyDepth) {
+      // Ignore brand-new dust pools, but if an already-watched healthy pool suddenly drains
+      // below 0.05 SOL / 5 USDC, emit a real emergency low-liquidity snapshot so RISK triggers
+      // LIQUIDITY_COLLAPSE immediately instead of falling back to slower HTTP polling.
+      if (!healthyPoolSeenByMint.contains(mintKey)) return null
+      if (!pool.quoteIsUsdc && solPriceUsd <= 0.0) return null
+      val drainedLiquidityUsd = (if (pool.quoteIsUsdc) 2.0 * quoteAmount.coerceAtLeast(0.0) else 2.0 * quoteAmount.coerceAtLeast(0.0) * solPriceUsd)
+        .takeIf { it.isFinite() && it > 0.0 } ?: 0.01
+      val rawDrainedPriceUsd = if (baseTokens.isFinite() && baseTokens > 0.0 && quoteAmount.isFinite() && quoteAmount > 0.0) {
+        if (pool.quoteIsUsdc) quoteAmount / baseTokens else (quoteAmount / baseTokens) * solPriceUsd
+      } else 1e-12
+      val priceUsd = rawDrainedPriceUsd.takeIf { it.isFinite() && it > 0.0 } ?: 1e-12
+      val supply = meta.totalSupply
+      val marketCapUsd = if (supply > 0.0) (priceUsd * supply).takeIf { it.isFinite() && it > 0.0 } else null
+      return OnChainRiskSnapshot(
+        mint = mint,
+        priceUsd = priceUsd,
+        marketCapUsd = marketCapUsd,
+        liquidityUsd = drainedLiquidityUsd,
+        venue = "PumpSwap",
+        sourceTag = "RPC_PUMPSWAP",
+        slot = slot,
+        totalSupply = supply,
+        poolAddress = pool.poolAddress,
+        fetchedAtMillis = fetchedAtMillis
+      )
     }
     val priceUsd = if (pool.quoteIsUsdc) {
       quoteAmount / baseTokens
@@ -834,10 +861,11 @@ class SolanaOnChainRiskClient(
       (quoteAmount / baseTokens) * solPriceUsd
     }
     if (!priceUsd.isFinite() || priceUsd <= 0.0) return null
-    val supply = meta?.totalSupply
-    val marketCapUsd = if (supply != null && supply > 0.0) (priceUsd * supply).takeIf { it.isFinite() && it > 0.0 } else null
+    val supply = meta.totalSupply
+    val marketCapUsd = if (supply > 0.0) (priceUsd * supply).takeIf { it.isFinite() && it > 0.0 } else null
     val liquidityUsd = (if (pool.quoteIsUsdc) 2.0 * quoteAmount else 2.0 * quoteAmount * solPriceUsd)
       .takeIf { it.isFinite() && it > 0.0 }
+    healthyPoolSeenByMint.add(mintKey)
     return OnChainRiskSnapshot(
       mint = mint,
       priceUsd = priceUsd,

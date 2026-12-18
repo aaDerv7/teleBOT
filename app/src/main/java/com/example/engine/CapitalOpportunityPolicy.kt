@@ -49,10 +49,11 @@ object CapitalOpportunityPolicy {
     liquidityChangePct: Double,
     maxFavorableExcursionPct: Double,
     holdDurationMillis: Long,
-    cumulativeSoldPct: Double
+    cumulativeSoldPct: Double,
+    stagnantDurationMillis: Long = 0L
   ): Double? {
     val inputs = listOf(pnlPct, momentumPct, volatilityPct, liquidityChangePct, maxFavorableExcursionPct, cumulativeSoldPct)
-    if (inputs.any { !it.isFinite() } || holdDurationMillis < 0L) return null
+    if (inputs.any { !it.isFinite() } || holdDurationMillis < 0L || stagnantDurationMillis < 0L) return null
 
     val ageScore = when {
       holdDurationMillis < 2L * 60_000L -> 100.0
@@ -62,6 +63,15 @@ object CapitalOpportunityPolicy {
       else -> 25.0
     }
     val volatilityScore = 100.0 - scale(volatilityPct.coerceAtLeast(0.0), 0.0, 50.0)
+    // Dead/stuck flat coins (< 0.5% move while PnL <= 2%) get prioritized for capital rotation.
+    val stagnationPenalty = if (pnlPct <= 2.0) {
+      when {
+        stagnantDurationMillis >= 10_000L -> 50.0
+        stagnantDurationMillis >= 8_000L -> 40.0
+        stagnantDurationMillis >= 5_000L -> 25.0
+        else -> 0.0
+      }
+    } else 0.0
 
     return (
       scale(momentumPct, -20.0, 20.0) * 0.30 +
@@ -70,7 +80,8 @@ object CapitalOpportunityPolicy {
         volatilityScore * 0.10 +
         scale(maxFavorableExcursionPct.coerceAtLeast(0.0), 0.0, 50.0) * 0.10 +
         ageScore * 0.05 +
-        cumulativeSoldPct.coerceIn(0.0, 100.0) * 0.05
+        cumulativeSoldPct.coerceIn(0.0, 100.0) * 0.05 -
+        stagnationPenalty
       ).coerceIn(0.0, 100.0)
   }
 

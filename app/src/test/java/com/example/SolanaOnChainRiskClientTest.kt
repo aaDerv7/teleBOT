@@ -125,6 +125,7 @@ class SolanaOnChainRiskClientTest {
 
   @Test
   fun rejectsDustPumpSwapPoolsBelow005SolAndComputesValidPoolPrices() {
+    assertEquals("https://solana-rpc.publicnode.com", SolanaOnChainRiskClient.PUBLICNODE_RPC_URL)
     assertEquals("wss://solana-rpc.publicnode.com", SolanaOnChainRiskClient.PUBLICNODE_WS_URL)
     val mint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
     val pool = SolanaOnChainRiskClient.PumpSwapVaultPair(
@@ -277,5 +278,86 @@ class SolanaOnChainRiskClientTest {
     assertEquals(400_000_003L, emitted.last().slot)
 
     collector.cancel()
+  }
+
+  @Test
+  fun emitsEmergencySnapshotWhenPreviouslyHealthyPoolDrainsAndResetsOnEvict() {
+    val mint = "DrainMint1111111111111111111111111111111111"
+    val pool = SolanaOnChainRiskClient.PumpSwapVaultPair(
+      poolAddress = "DrainPool1111111111111111111111111111111111",
+      baseVault = "DrainBase1111111111111111111111111111111111",
+      quoteVault = "DrainQuot1111111111111111111111111111111111",
+      quoteIsUsdc = false
+    )
+    val meta = SolanaOnChainRiskClient.MintChainMeta(decimals = 6, totalSupply = 1_000_000_000.0, fromChain = true)
+
+    // Brand-new dust pool (0.01 SOL) must still be ignored
+    val brandNewDust = client.buildPumpSwapSnapshot(
+      mint = mint,
+      pool = pool,
+      baseRaw = 100_000_000_000_000.0,
+      quoteRaw = 10_000_000.0,
+      meta = meta,
+      solPriceUsd = 150.0,
+      slot = 500_000_001L,
+      fetchedAtMillis = 1_000L
+    )
+    assertEquals(null, brandNewDust)
+
+    // Healthy pool (50 SOL) registers the mint as previously healthy
+    val healthy = client.buildPumpSwapSnapshot(
+      mint = mint,
+      pool = pool,
+      baseRaw = 100_000_000_000_000.0,
+      quoteRaw = 50_000_000_000.0,
+      meta = meta,
+      solPriceUsd = 150.0,
+      slot = 500_000_002L,
+      fetchedAtMillis = 2_000L
+    )
+    assertNotNull(healthy)
+    assertEquals(15_000.0, healthy!!.liquidityUsd!!, 1.0)
+
+    // Sudden rug drain to 0.01 SOL emits an emergency low-liquidity snapshot
+    val drainedPartial = client.buildPumpSwapSnapshot(
+      mint = mint,
+      pool = pool,
+      baseRaw = 100_000_000_000_000.0,
+      quoteRaw = 10_000_000.0,
+      meta = meta,
+      solPriceUsd = 150.0,
+      slot = 500_000_003L,
+      fetchedAtMillis = 3_000L
+    )
+    assertNotNull(drainedPartial)
+    assertEquals(3.0, drainedPartial!!.liquidityUsd!!, 0.01)
+
+    // Complete drain to 0 SOL still emits sentinel floor liquidity so RISK triggers collapse
+    val drainedZero = client.buildPumpSwapSnapshot(
+      mint = mint,
+      pool = pool,
+      baseRaw = 100_000_000_000_000.0,
+      quoteRaw = 0.0,
+      meta = meta,
+      solPriceUsd = 150.0,
+      slot = 500_000_004L,
+      fetchedAtMillis = 4_000L
+    )
+    assertNotNull(drainedZero)
+    assertEquals(0.01, drainedZero!!.liquidityUsd!!, 0.001)
+
+    // Evicting the mint clears healthyPoolSeenByMint so a dust pool is ignored again
+    client.evictMint(mint)
+    val afterEvictDust = client.buildPumpSwapSnapshot(
+      mint = mint,
+      pool = pool,
+      baseRaw = 100_000_000_000_000.0,
+      quoteRaw = 10_000_000.0,
+      meta = meta,
+      solPriceUsd = 150.0,
+      slot = 500_000_005L,
+      fetchedAtMillis = 5_000L
+    )
+    assertEquals(null, afterEvictDust)
   }
 }

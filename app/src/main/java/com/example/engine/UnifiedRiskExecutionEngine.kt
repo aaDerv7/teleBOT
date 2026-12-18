@@ -112,15 +112,23 @@ data class LiquidityCollapseAssessment(
 )
 
 /**
- * Requires two consecutive valid RISK samples to confirm a 45%+ liquidity drop.
- * A single outlier is only suspected, never an exit trigger. This is a liquidity
- * signal only; it does not prove that an on-chain sell is executable.
+ * Detects liquidity collapses while filtering single-sample noise on normal moves.
+ * - Normal collapse: 45%+ drop across 2 consecutive valid RISK samples vs 3-sample baseline.
+ * - Extreme collapse: 70%+ drop in 1 valid sample vs established baseline confirms immediately.
+ * - Early post-BUY guard: before 3 RISK baseline samples accumulate, uses optional entry liquidity
+ *   as a fallback baseline (65%+ drop in 1 sample or 45%+ drop across 2 consecutive valid samples).
  */
 object LiquidityAwareExitEngine {
   private const val COLLAPSE_DROP_PCT = 45.0
+  private const val EXTREME_COLLAPSE_DROP_PCT = 70.0
+  private const val EARLY_EXTREME_COLLAPSE_DROP_PCT = 65.0
   private const val REQUIRED_CONFIRMATIONS = 2
 
-  fun assess(recentLiquidityUsd: List<Double>, currentLiquidityUsd: Double): LiquidityCollapseAssessment {
+  fun assess(
+    recentLiquidityUsd: List<Double>,
+    currentLiquidityUsd: Double,
+    fallbackBaselineUsd: Double = 0.0
+  ): LiquidityCollapseAssessment {
     val valid = recentLiquidityUsd.filter { it.isFinite() && it > 0.0 }
     if (!currentLiquidityUsd.isFinite() || currentLiquidityUsd <= 0.0 || valid.isEmpty()) {
       return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "liquidity unavailable; not treated as collapse")
@@ -138,8 +146,40 @@ object LiquidityAwareExitEngine {
       recentLiquidityUsd.dropLast(1)
         .filter { it.isFinite() && it > 0.0 }.takeLast(3)
     }
+
     if (baselineSamples.size < 3) {
-      return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "insufficient baseline history")
+      val entryBaseline = fallbackBaselineUsd.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+      if (entryBaseline <= 0.0) {
+        return LiquidityCollapseAssessment(false, 0.0, currentLiquidityUsd, "insufficient baseline history")
+      }
+      val earlyDropPct = ((entryBaseline - currentLiquidityUsd) / entryBaseline * 100.0).coerceAtLeast(0.0)
+      val earlyConfirmations = if (latestTwoAreValid) {
+        recentLiquidityUsd.takeLast(REQUIRED_CONFIRMATIONS).asReversed().takeWhile { sample ->
+          ((entryBaseline - sample) / entryBaseline * 100.0) >= COLLAPSE_DROP_PCT
+        }.size
+      } else {
+        if (earlyDropPct >= COLLAPSE_DROP_PCT) 1 else 0
+      }
+      val earlyCollapsed = earlyDropPct >= EARLY_EXTREME_COLLAPSE_DROP_PCT || earlyConfirmations >= REQUIRED_CONFIRMATIONS
+      val earlyReason = when {
+        earlyDropPct >= EARLY_EXTREME_COLLAPSE_DROP_PCT ->
+          "extreme early liquidity drop " + String.format(Locale.US, "%.1f", earlyDropPct) + "% vs entry baseline"
+        earlyCollapsed ->
+          "confirmed early liquidity drop " + String.format(Locale.US, "%.1f", earlyDropPct) +
+            "%; $earlyConfirmations/$REQUIRED_CONFIRMATIONS consecutive samples vs entry baseline"
+        earlyConfirmations == 1 ->
+          "suspected early liquidity drop " + String.format(Locale.US, "%.1f", earlyDropPct) +
+            "%; waiting for confirmation"
+        else -> "insufficient baseline history"
+      }
+      return LiquidityCollapseAssessment(
+        collapsed = earlyCollapsed,
+        dropPct = earlyDropPct,
+        currentLiquidityUsd = currentLiquidityUsd,
+        reason = earlyReason,
+        baselineLiquidityUsd = entryBaseline,
+        confirmationSamples = earlyConfirmations
+      )
     }
 
     val baseline = baselineSamples.average()
@@ -154,8 +194,11 @@ object LiquidityAwareExitEngine {
     } else {
       if (dropPct >= COLLAPSE_DROP_PCT) 1 else 0
     }
-    val collapsed = confirmationSamples >= REQUIRED_CONFIRMATIONS
+    val extremeSingleSample = dropPct >= EXTREME_COLLAPSE_DROP_PCT
+    val collapsed = extremeSingleSample || confirmationSamples >= REQUIRED_CONFIRMATIONS
     val reason = when {
+      extremeSingleSample -> "extreme liquidity drop " + String.format(Locale.US, "%.1f", dropPct) +
+        "%; immediate 1-sample emergency exit"
       collapsed -> "confirmed liquidity drop " + String.format(Locale.US, "%.1f", dropPct) +
         "%; $confirmationSamples/$REQUIRED_CONFIRMATIONS consecutive samples"
       confirmationSamples == 1 -> "suspected liquidity drop " + String.format(Locale.US, "%.1f", dropPct) +
@@ -168,7 +211,7 @@ object LiquidityAwareExitEngine {
       currentLiquidityUsd = currentLiquidityUsd,
       reason = reason,
       baselineLiquidityUsd = baseline,
-      confirmationSamples = confirmationSamples
+      confirmationSamples = if (extremeSingleSample) maxOf(confirmationSamples, 1) else confirmationSamples
     )
   }
 }

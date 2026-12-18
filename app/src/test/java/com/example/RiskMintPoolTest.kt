@@ -163,4 +163,23 @@ class RiskMintPoolTest {
     assertEquals(listOf(15_000.0), afterGrad)
     assertFalse(LiquidityAwareExitEngine.assess(afterGrad, 15_000.0).collapsed)
   }
+
+  @Test
+  fun seedsEntryLiquidityBaselineAndClearsOnExit() {
+    val pool = RiskMintPool()
+    pool.enrollActivePosition("MintBaseline1", totalSupply = 1_000_000_000.0)
+
+    // Non-positive or non-finite values are ignored
+    pool.seedEntryLiquidityBaseline("MintBaseline1", 0.0)
+    pool.seedEntryLiquidityBaseline("MintBaseline1", Double.NaN)
+    assertEquals(0.0, pool.entryLiquidityBaseline("MintBaseline1"), 0.0001)
+
+    // Valid entry liquidity is stored case-insensitively and usable immediately
+    pool.seedEntryLiquidityBaseline("MintBaseline1", 18_500.0)
+    assertEquals(18_500.0, pool.entryLiquidityBaseline("mintbaseline1"), 0.0001)
+
+    // Exit clears the entry baseline so subsequent re-entries start fresh
+    pool.removeOnExit("MintBaseline1", stillOpenOnSameMint = false)
+    assertEquals(0.0, pool.entryLiquidityBaseline("MintBaseline1"), 0.0001)
+  }
 }

@@ -16,7 +16,9 @@ enum class DynamicExitTrigger {
 data class DynamicExitPlan(
   val trigger: DynamicExitTrigger,
   val sellPercent: Int,
-  val effectiveMaxDrawdownPct: Double? = null
+  val effectiveMaxDrawdownPct: Double? = null,
+  val requireImmediateExecution: Boolean = false,
+  val detailReason: String? = null
 )
 
 /**
@@ -28,12 +30,23 @@ object DynamicExitPolicy {
   private const val FAST_SCALP_BREAKEVEN_MFE_PCT = 12.0
   private const val BREAKEVEN_FLOOR_PNL_PCT = 0.5
   private const val FAST_SCALP_BREAKEVEN_FLOOR_PNL_PCT = 1.0
-  private const val TIME_STOP_SOFT_REVIEW_MS = 2L * 60_000L
-  private const val TIME_STOP_BASE_HOLD_MS = 4L * 60_000L
-  private const val TIME_STOP_EXTENDED_HOLD_MS = 6L * 60_000L
-  private const val TIME_STOP_RUNNER_HOLD_MS = 8L * 60_000L
+  private const val TIME_STOP_SOFT_REVIEW_MS = 45_000L
+  private const val TIME_STOP_FAST_HOLD_MS = 60_000L
+  private const val TIME_STOP_BASE_HOLD_MS = 90_000L
+  private const val TIME_STOP_EXTENDED_HOLD_MS = 3L * 60_000L
+  private const val TIME_STOP_RUNNER_HOLD_MS = 5L * 60_000L
   private const val TIME_STOP_MAX_PNL_PCT = 2.0
   private const val TIME_STOP_MAX_MOMENTUM_PCT = 1.0
+  private const val NEAR_TP_RATIO = 0.90
+  private const val NEAR_TP_MIN_PNL_PCT = 10.0
+  private const val NEAR_TP_STALL_FAST_MS = 15_000L
+  private const val NEAR_TP_STALL_DEFAULT_MS = 20_000L
+  private const val PROFIT_STALL_TRAIL_MS = 25_000L
+  private const val DEAD_TAPE_FAST_MS = 5_000L
+  private const val DEAD_TAPE_ADAPTIVE_MS = 8_000L
+  private const val DEAD_TAPE_DEFAULT_MS = 10_000L
+  private const val EXTREME_DUMP_MULTIPLIER = 1.35
+  private const val ADAPTIVE_STRESSED_BREAKEVEN_MFE_PCT = 15.0
 
   fun evaluate(
     pnlPct: Double,
@@ -54,7 +67,8 @@ object DynamicExitPolicy {
     holdDurationMillis: Long = 0L,
     fastScalp: Boolean = false,
     exitProfile: HarvestProfile? = null,
-    autoHarvestEnabled: Boolean = true
+    autoHarvestEnabled: Boolean = true,
+    stagnantDurationMillis: Long = 0L
   ): DynamicExitPlan? {
     if (liquidityCollapsed) return DynamicExitPlan(DynamicExitTrigger.LIQUIDITY_COLLAPSE, 100)
 
@@ -66,18 +80,36 @@ object DynamicExitPolicy {
       cumulativeSoldPct = cumulativeSoldPct
     )
     if (dynamicMaxDrawdown > 0.0 && drawdownFromPeakPct >= dynamicMaxDrawdown) {
+      val extremeDump = drawdownFromPeakPct >= dynamicMaxDrawdown * EXTREME_DUMP_MULTIPLIER
       return DynamicExitPlan(
-        DynamicExitTrigger.MAX_DRAWDOWN, 100, dynamicMaxDrawdown
+        trigger = DynamicExitTrigger.MAX_DRAWDOWN,
+        sellPercent = 100,
+        effectiveMaxDrawdownPct = dynamicMaxDrawdown,
+        requireImmediateExecution = extremeDump,
+        detailReason = if (extremeDump) "EXTREME_DD" else null
       )
     }
-    if (pnlPct <= -stopLossPct) return DynamicExitPlan(DynamicExitTrigger.STOP_LOSS, 100)
+    if (pnlPct <= -stopLossPct) {
+      val extremeDump = stopLossPct > 0.0 && pnlPct <= -stopLossPct * EXTREME_DUMP_MULTIPLIER
+      return DynamicExitPlan(
+        trigger = DynamicExitTrigger.STOP_LOSS,
+        sellPercent = 100,
+        requireImmediateExecution = extremeDump,
+        detailReason = if (extremeDump) "EXTREME_SL" else null
+      )
+    }
 
     // The selected exit profile remains active independently of Auto Harvest.
     // Auto Harvest controls cumulative QUANT harvesting, not protective exit behavior.
     val selectedProfile = exitProfile ?: if (fastScalp) HarvestProfile.FAST_SCALP else HarvestProfile.ADAPTIVE
     val breakevenActivationMfe = when (selectedProfile) {
       HarvestProfile.FAST_SCALP -> FAST_SCALP_BREAKEVEN_MFE_PCT
-      HarvestProfile.MOMENTUM, HarvestProfile.ADAPTIVE -> BREAKEVEN_ACTIVATION_MFE_PCT
+      HarvestProfile.ADAPTIVE -> if (momentumPct <= -5.0 || liquidityDropPct >= 15.0) {
+        ADAPTIVE_STRESSED_BREAKEVEN_MFE_PCT
+      } else {
+        BREAKEVEN_ACTIVATION_MFE_PCT
+      }
+      HarvestProfile.MOMENTUM -> BREAKEVEN_ACTIVATION_MFE_PCT
       HarvestProfile.TREND_RIDE -> 25.0
     }
     val breakevenFloorPnl = when (selectedProfile) {
@@ -93,7 +125,7 @@ object DynamicExitPolicy {
     }
 
     val baseTrailingThreshold = dynamicTrailingThreshold(
-      trailingStopPct, maxDrawdownPct, volatilityPct, momentumPct
+      trailingStopPct, maxDrawdownPct, volatilityPct, momentumPct, liquidityDropPct
     )
     val profileTrailingMultiplier = when (selectedProfile) {
       HarvestProfile.FAST_SCALP -> 0.80
@@ -106,22 +138,52 @@ object DynamicExitPolicy {
       HarvestProfile.ADAPTIVE -> 1.0
     }
     val trailingHardCeiling = maxDrawdownPct.takeIf { it.isFinite() && it > 0.0 } ?: baseTrailingThreshold
-    val trailingThreshold = (baseTrailingThreshold * profileTrailingMultiplier)
+    val rawTrailingThreshold = (baseTrailingThreshold * profileTrailingMultiplier)
       .coerceIn(3.0, trailingHardCeiling.coerceAtLeast(3.0))
+    val stalledInProfit = stagnantDurationMillis >= PROFIT_STALL_TRAIL_MS &&
+      pnlPct.isFinite() && pnlPct >= 15.0 &&
+      momentumPct.isFinite() && momentumPct <= 0.5
+    val trailingThreshold = if (stalledInProfit) {
+      minOf(rawTrailingThreshold, 5.0).coerceAtLeast(3.0)
+    } else {
+      rawTrailingThreshold
+    }
     if (peakAboveEntry && drawdownFromPeakPct >= trailingThreshold) {
-      return DynamicExitPlan(DynamicExitTrigger.TRAILING_STOP, 100)
+      return DynamicExitPlan(
+        trigger = DynamicExitTrigger.TRAILING_STOP,
+        sellPercent = 100,
+        detailReason = if (stalledInProfit) "STALLED_PROFIT_TRAIL" else null
+      )
+    }
+
+    // Dead-Tape exit: if a flat/losing coin has essentially zero meaningful price movement
+    // (< 0.5%) for 5-10s straight and flat/weak momentum (<= 1.0%), cut/sell immediately
+    // to free capital instead of leaving it stuck waiting for a rug or 5m expiry.
+    val deadTapeThresholdMs = deadTapeThresholdMillis(selectedProfile)
+    if (stagnantDurationMillis >= deadTapeThresholdMs &&
+      holdDurationMillis >= deadTapeThresholdMs &&
+      pnlPct <= TIME_STOP_MAX_PNL_PCT &&
+      momentumPct.isFinite() &&
+      momentumPct <= TIME_STOP_MAX_MOMENTUM_PCT
+    ) {
+      return DynamicExitPlan(
+        trigger = DynamicExitTrigger.TIME_STOP,
+        sellPercent = 100,
+        detailReason = "DEAD_TAPE"
+      )
     }
 
     // Time is a review signal, never an unconditional kill switch.
-    // The 2m soft-review point only starts evaluating progress; the adaptive
-    // deadline extends weak-looking positions that previously showed upside,
-    // and gives strong runners up to 8m before a stale exit can be considered.
+    // Soft review starts at 45s; flat/stalled coins exit at 60-90s so they
+    // aren't left exposed to slow rugs, while coins with prior upside or strong
+    // momentum receive 3m–5m windows.
     val timeStopReviewDue = isTimeStopReviewDue(holdDurationMillis)
     val adaptiveTimeStopDeadline = adaptiveTimeStopThresholdMillis(
       maxFavorableExcursionPct = maxFavorableExcursionPct,
       pnlPct = pnlPct,
       momentumPct = momentumPct,
-      liquidityDropPct = liquidityDropPct
+      liquidityDropPct = liquidityDropPct,
+      fastScalp = selectedProfile == HarvestProfile.FAST_SCALP
     )
     if (timeStopReviewDue &&
       holdDurationMillis >= adaptiveTimeStopDeadline &&
@@ -132,35 +194,57 @@ object DynamicExitPolicy {
       return DynamicExitPlan(DynamicExitTrigger.TIME_STOP, 100)
     }
 
-    if (!takeProfitAlreadyTaken && pnlPct >= takeProfitPct) {
+    val nearTpThresholdPct = if (takeProfitPct.isFinite() && takeProfitPct > 0.0) {
+      maxOf(takeProfitPct * NEAR_TP_RATIO, NEAR_TP_MIN_PNL_PCT)
+    } else Double.POSITIVE_INFINITY
+    val nearTpStallMs = if (selectedProfile == HarvestProfile.FAST_SCALP) {
+      NEAR_TP_STALL_FAST_MS
+    } else {
+      NEAR_TP_STALL_DEFAULT_MS
+    }
+    val nearTpStalled = !takeProfitAlreadyTaken &&
+      takeProfitPct.isFinite() && takeProfitPct > 0.0 &&
+      pnlPct >= nearTpThresholdPct &&
+      momentumPct.isFinite() && momentumPct <= 2.0 &&
+      stagnantDurationMillis >= nearTpStallMs
+
+    if (!takeProfitAlreadyTaken && (pnlPct >= takeProfitPct || nearTpStalled)) {
       return DynamicExitPlan(
-        DynamicExitTrigger.TAKE_PROFIT,
-        if (autoHarvestEnabled) {
+        trigger = DynamicExitTrigger.TAKE_PROFIT,
+        sellPercent = if (autoHarvestEnabled) {
           dynamicTakeProfitSellPercent(
             configuredTakeProfitSellPct, momentumPct, volatilityPct, liquidityDropPct
           )
         } else {
           // Manual mode must honor the user's exact Sell % / Signal setting.
           configuredTakeProfitSellPct.takeIf { it.isFinite() }?.roundToInt()?.coerceIn(1, 100) ?: 100
-        }
+        },
+        detailReason = if (nearTpStalled && pnlPct < takeProfitPct) "NEAR_TP_STALL" else null
       )
     }
     return null
   }
 
   /**
-   * Soft review begins after two minutes; it never sells by itself.
-   * A position that has already shown upside or is still profitable gets more
-   * time, while a strong, liquid runner can use the full eight-minute window.
+   * Soft review begins at 45s; flat/stalled coins exit at 60-90s.
+   * Positions that previously showed upside or remain profitable get 3m,
+   * while strong liquid runners can use up to 5m.
    */
   fun isTimeStopReviewDue(holdDurationMillis: Long): Boolean =
     holdDurationMillis >= TIME_STOP_SOFT_REVIEW_MS
+
+  fun deadTapeThresholdMillis(profile: HarvestProfile): Long = when (profile) {
+    HarvestProfile.FAST_SCALP -> DEAD_TAPE_FAST_MS
+    HarvestProfile.ADAPTIVE -> DEAD_TAPE_ADAPTIVE_MS
+    HarvestProfile.MOMENTUM, HarvestProfile.TREND_RIDE -> DEAD_TAPE_DEFAULT_MS
+  }
 
   fun adaptiveTimeStopThresholdMillis(
     maxFavorableExcursionPct: Double,
     pnlPct: Double,
     momentumPct: Double,
-    liquidityDropPct: Double
+    liquidityDropPct: Double,
+    fastScalp: Boolean = false
   ): Long {
     val mfe = maxFavorableExcursionPct.takeIf { it.isFinite() } ?: 0.0
     val pnl = pnlPct.takeIf { it.isFinite() } ?: 0.0
@@ -171,6 +255,7 @@ object DynamicExitPolicy {
       momentum >= 10.0 && liquidityDrop < 10.0 -> TIME_STOP_RUNNER_HOLD_MS
       mfe >= 10.0 || pnl > TIME_STOP_MAX_PNL_PCT || momentum >= 2.0 ->
         TIME_STOP_EXTENDED_HOLD_MS
+      fastScalp || momentum <= 0.0 -> TIME_STOP_FAST_HOLD_MS
       else -> TIME_STOP_BASE_HOLD_MS
     }
   }
@@ -219,7 +304,8 @@ object DynamicExitPolicy {
     basePct: Double,
     maxDrawdownPct: Double,
     volatilityPct: Double,
-    momentumPct: Double
+    momentumPct: Double,
+    liquidityDropPct: Double = 0.0
   ): Double {
     val volatilityAdjustment = (volatilityPct.coerceIn(0.0, 100.0) / 100.0) * 0.35
     val momentumAdjustment = when {
@@ -227,8 +313,15 @@ object DynamicExitPolicy {
       momentumPct <= -10.0 -> -0.20
       else -> 0.0
     }
+    val safeLiqDrop = liquidityDropPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+    val liquidityAdjustment = when {
+      safeLiqDrop >= 35.0 -> -0.30
+      safeLiqDrop >= 20.0 -> -0.20
+      safeLiqDrop >= 10.0 -> -0.10
+      else -> 0.0
+    }
     val hardCeiling = maxDrawdownPct.takeIf { it.isFinite() && it > 0.0 } ?: basePct
-    return (basePct.coerceAtLeast(3.0) * (1.0 + volatilityAdjustment + momentumAdjustment))
+    return (basePct.coerceAtLeast(3.0) * (1.0 + volatilityAdjustment + momentumAdjustment + liquidityAdjustment))
       .coerceIn(3.0, hardCeiling.coerceAtLeast(3.0))
   }
 
@@ -283,6 +376,11 @@ class ExitConfirmationTracker(
     if (plan == null) {
       destructiveStreaks.remove(positionId)
       return ExitConfirmationDecision.Hold
+    }
+    if (plan.requireImmediateExecution) {
+      destructiveStreaks.remove(positionId)
+      confirmedExitRequests.add(positionId)
+      return ExitConfirmationDecision.Confirmed(plan = plan, confirmationTicks = 1)
     }
     return when (plan.trigger) {
       DynamicExitTrigger.LIQUIDITY_COLLAPSE,

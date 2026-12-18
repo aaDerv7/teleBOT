@@ -36,7 +36,9 @@ object DynamicHarvestPolicy {
     learnedHarvestBiasPct: Double = 0.0,
     fastScalp: Boolean = false,
     profile: HarvestProfile = HarvestProfile.ADAPTIVE,
-    postEntryRiskTicks: Int = MIN_POST_ENTRY_RISK_TICKS
+    postEntryRiskTicks: Int = MIN_POST_ENTRY_RISK_TICKS,
+    stagnantDurationMillis: Long = 0L,
+    configuredTakeProfitPct: Double? = null
   ): DynamicHarvestDecision? {
     if (postEntryRiskTicks < MIN_POST_ENTRY_RISK_TICKS) return null
     if (!pnlPct.isFinite() || pnlPct <= 0.0) return null
@@ -71,9 +73,16 @@ object DynamicHarvestPolicy {
       // and changes the legacy cumulative-harvest baseline.
       HarvestProfile.ADAPTIVE -> 0.0
     }
-    val marketTarget = (45.0 + profileAdjustment + momentumRisk + volatilityRisk + liquidityRisk + profitProgress +
+    val rawMarketTarget = (45.0 + profileAdjustment + momentumRisk + volatilityRisk + liquidityRisk + profitProgress +
       learnedHarvestBiasPct.coerceIn(0.0, 15.0))
       .roundToInt().toDouble().coerceIn(10.0, 100.0)
+    val nearTpStallMs = if (selectedProfile == HarvestProfile.FAST_SCALP) 15_000L else 20_000L
+    val nearTpLock = configuredTakeProfitPct != null &&
+      configuredTakeProfitPct.isFinite() && configuredTakeProfitPct > 0.0 &&
+      pnlPct >= maxOf(configuredTakeProfitPct * 0.90, 10.0) &&
+      momentumPct <= 2.0 &&
+      stagnantDurationMillis >= nearTpStallMs
+    val marketTarget = if (nearTpLock) 100.0 else rawMarketTarget
     val target = maxOf(
       marketTarget,
       soldPct,

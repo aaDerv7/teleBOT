@@ -110,7 +110,7 @@ class AutomaticCapitalRotationCoordinator(
       return decision(candidate, holding, null, "Candidate expired or stale")
     }
     if (!isFresh(holding.snapshotAtMillis, nowMillis)) {
-      return decision(candidate, holding, null, "Held-position Jupiter snapshot stale")
+      return decision(candidate, holding, null, "Held-position PublicNode RPC snapshot stale")
     }
     if (holding.hasPendingTransaction || holding.hardRiskExitActive) {
       return decision(candidate, holding, null, "Holding is not rotation-eligible")

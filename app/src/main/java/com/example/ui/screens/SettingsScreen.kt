@@ -73,8 +73,6 @@ fun SettingsScreen(
   onSaveSettings: (AgentConfig) -> Unit,
   onResetPaperAccount: () -> Unit,
   onShowFeedback: (String) -> Unit,
-  jupiterApiKeySaved: Boolean,
-  onSaveJupiterApiKey: (String) -> Unit,
   rugCheckApiKeySaved: Boolean = false,
   onSaveRugCheckApiKey: (String) -> Unit = {},
   modifier: Modifier = Modifier
@@ -122,7 +120,6 @@ fun SettingsScreen(
   var autoCompound by remember { mutableStateOf(config.autoCompoundEnabled) }
   var automaticCapitalRotation by remember { mutableStateOf(config.automaticCapitalRotationEnabled) }
   var reinvestRate by remember { mutableStateOf(formatNumberInput(config.profitReinvestRatePct)) }
-  var jupiterApiKeyInput by remember { mutableStateOf("") }
   var lastSyncedConfig by remember { mutableStateOf(config) }
 
   LaunchedEffect(config) {
@@ -523,7 +520,7 @@ fun SettingsScreen(
             Text("POSITION PROTECTION • RISK", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
             Text("LOCKED ON", color = ProfitGreen, style = MaterialTheme.typography.labelMedium)
           }
-          Text("RISK cannot be disabled. Jupiter monitoring, stop loss, dynamic drawdown, trailing protection and emergency exits continue for all open positions, even when Full Auto or other agents are OFF.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+          Text("RISK cannot be disabled. PublicNode on-chain monitoring, stop loss, dynamic drawdown, trailing protection and emergency exits continue for all open positions, even when Full Auto or other agents are OFF.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TerminalNumberField(label = "Stop Loss (%)", value = stopLossPct, onValueChange = { stopLossPct = it }, enabled = !fullAutoMode, modifier = Modifier.weight(1f))
             TerminalNumberField(label = "Trailing Stop (%)", value = trailingStopPct, onValueChange = { trailingStopPct = it }, enabled = !fullAutoMode, modifier = Modifier.weight(1f))
@@ -585,7 +582,7 @@ fun SettingsScreen(
             enabled = true
           )
           Text(
-            "ON: when Sniper reaches position capacity, QUANT compares a fresh Analyst PASS with the weakest eligible position. Requires two distinct Jupiter RISK ticks and no pending RISK exit. PAPER uses the simulated ledger; LIVE uses PumpPortal Lightning and waits for on-chain confirmation plus wallet settlement. The candidate is checked again after SELL, and normal Sniper BUY is capped by confirmed proceeds including execution fees. If any check fails, no BUY is sent and proceeds stay SOL. OFF by default.",
+            "ON: when Sniper reaches position capacity, QUANT compares a fresh Analyst PASS with the weakest eligible position. Requires two distinct PublicNode RPC RISK ticks and no pending RISK exit. PAPER uses the simulated ledger; LIVE uses PumpPortal Lightning and waits for on-chain confirmation plus wallet settlement. The candidate is checked again after SELL, and normal Sniper BUY is capped by confirmed proceeds including execution fees. If any check fails, no BUY is sent and proceeds stay SOL. OFF by default.",
             color = TextSecondary, style = MaterialTheme.typography.bodySmall
           )
           TerminalSwitchRow(
@@ -699,49 +696,14 @@ fun SettingsScreen(
       }
 
       item {
-        AgentConfigSection(title = "RISK ENGINE • PUBLICNODE WS + ON-CHAIN RPC (30)", accentColor = AnalystTint) {
+        AgentConfigSection(title = "RISK ENGINE • 100% PUBLICNODE WS + RPC (NO FALLBACK)", accentColor = AnalystTint) {
           Text(
-            text = if (jupiterApiKeySaved) {
-              "Primary: solana-rpc.publicnode.com WS stream + 1s batch-30 reconciler (Pump.fun & PumpSwap) • Jupiter V3 fallback active"
-            } else {
-              "Primary: solana-rpc.publicnode.com WS stream + 1s batch-30 reconciler (100% free) • Jupiter key optional"
-            },
+            text = "100% Free • https://solana-rpc.publicnode.com + wss://solana-rpc.publicnode.com • No fallback providers",
             color = ProfitGreen,
             style = MaterialTheme.typography.bodySmall
           )
-          OutlinedTextField(
-            value = jupiterApiKeyInput,
-            onValueChange = { jupiterApiKeyInput = it },
-            label = { Text("Jupiter Price V3 API Key (Optional Fallback)") },
-            placeholder = { Text(if (jupiterApiKeySaved) "Enter a new key to replace saved key" else "Optional: paste Jupiter API key") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
-            colors = terminalTextFieldColors(),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("jupiter_api_key_input")
-          )
-          Button(
-            onClick = {
-              val key = jupiterApiKeyInput.trim()
-              if (key.isNotBlank()) {
-                onSaveJupiterApiKey(key)
-                jupiterApiKeyInput = ""
-                onShowFeedback("Jupiter API key saved securely")
-              }
-            },
-            enabled = jupiterApiKeyInput.isNotBlank(),
-            modifier = Modifier
-              .fillMaxWidth()
-              .minimumInteractiveComponentSize()
-              .testTag("save_jupiter_api_key_button"),
-            colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen, contentColor = TerminalBackground)
-          ) { Text("Save Jupiter API Key") }
           Text(
-            text = "RISK streams Pump.fun bonding curves, PumpSwap vaults, and Pyth SOL/USD live via PublicNode WebSocket (~400ms slots) plus a 1,000ms batch-30 RPC reconciler. Coins enter on BUY and exit on SELL.",
+            text = "RISK streams Pump.fun bonding curves, PumpSwap vaults, and Pyth SOL/USD live via PublicNode WebSocket (~400ms slots) plus a 1,000ms batch-30 RPC reconciler. Re-entry immediately fetches a fresh PublicNode quote and checks Net EV after TP (cancelled if unavailable or rejected).",
             color = TextSecondary,
             style = MaterialTheme.typography.bodySmall
           )

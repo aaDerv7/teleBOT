@@ -404,7 +404,7 @@ fun DashboardScreen(
               quoteTime != null ->
                 "AUTO • idle (0/30 batch) • RPC synced $quoteTime"
               else ->
-                "AUTO • on-chain WS + 1s RPC batch 30"
+                "AUTO • PublicNode WS + 1s RPC batch 30"
             }
           } else {
             state.activePositions.firstOrNull()?.let {

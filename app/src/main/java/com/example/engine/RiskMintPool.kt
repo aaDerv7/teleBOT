@@ -23,7 +23,7 @@ enum class RiskPoolAcceptStatus {
  * snapshot & totalSupply after exit so closed trades and re-entries retain context.
  */
 class RiskMintPool(
-  private val maxPoolSize: Int = FreeRiskMarketClient.MAX_MINTS_PER_BATCH
+  private val maxPoolSize: Int = SolanaOnChainRiskClient.MAX_MINTS_PER_BATCH
 ) {
   private val activePool = linkedMapOf<String, String>() // lowercase mint -> canonical mint
   private val watchPool = linkedMapOf<String, String>()  // lowercase mint -> canonical mint
@@ -34,6 +34,7 @@ class RiskMintPool(
   // liquidity never skews LiquidityAwareExitEngine's collapse baseline.
   private val jupiterLiquiditySeriesByMint = linkedMapOf<String, MutableList<Double>>()
   private val lastLiquiditySourceByMint = linkedMapOf<String, String>()
+  private val entryLiquidityBaselineByMint = linkedMapOf<String, Double>()
 
   @Synchronized
   fun enrollActivePosition(mint: String, totalSupply: Double? = null) {
@@ -90,9 +91,21 @@ class RiskMintPool(
     activePool.remove(key)
     jupiterLiquiditySeriesByMint.remove(key)
     lastLiquiditySourceByMint.remove(key)
+    entryLiquidityBaselineByMint.remove(key)
     // Intentionally keep lastQuoteByMint[key], totalSupplyByMint[key], and lastBlockIdByMint[key]
     // so closed position snapshots and re-entry calculations can use the last confirmed snapshot.
   }
+
+  @Synchronized
+  fun seedEntryLiquidityBaseline(mint: String, entryLiquidityUsd: Double) {
+    if (!entryLiquidityUsd.isFinite() || entryLiquidityUsd <= 0.0) return
+    val key = mint.trim().lowercase(Locale.US)
+    if (key.isNotEmpty()) entryLiquidityBaselineByMint[key] = entryLiquidityUsd
+  }
+
+  @Synchronized
+  fun entryLiquidityBaseline(mint: String): Double =
+    entryLiquidityBaselineByMint[mint.trim().lowercase(Locale.US)] ?: 0.0
 
   @Synchronized
   fun recordLiquiditySample(

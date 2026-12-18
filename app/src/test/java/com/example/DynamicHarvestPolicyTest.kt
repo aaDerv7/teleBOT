@@ -197,4 +197,24 @@ class DynamicHarvestPolicyTest {
     )
     assertNotNull(secondTick)
   }
+
+  @Test fun nearTpLowActivityStallCompletesFullHarvest() {
+    val decision = DynamicHarvestPolicy.evaluate(
+      pnlPct = 96.0,
+      momentumPct = 0.5,
+      volatilityPct = 2.0,
+      liquidityDropPct = 0.0,
+      initialTokenAmount = 100.0,
+      confirmedSoldTokenAmount = 55.0,
+      remainingTokenAmount = 45.0,
+      cumulativeSoldPct = 55.0,
+      lastQuantSellTargetPct = 55.0,
+      postEntryRiskTicks = 4,
+      stagnantDurationMillis = 20_500L,
+      configuredTakeProfitPct = 100.0
+    )
+    assertNotNull(decision)
+    assertEquals(100.0, decision!!.targetCumulativePct, 0.0001)
+    assertEquals(1.0, decision.sellFractionOfRemaining, 0.0001)
+  }
 }
