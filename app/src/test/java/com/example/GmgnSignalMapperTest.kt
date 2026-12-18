@@ -503,4 +503,76 @@ class GmgnSignalMapperTest {
     assertFalse(mapped.reasons.any { it.contains("Mint authority data unavailable", ignoreCase = true) })
     assertFalse(mapped.reasons.any { it.contains("Freeze authority data unavailable", ignoreCase = true) })
   }
+
+  @Test
+  fun meteoraPoolIsRejectedByStrictPumpOnlyFilter() {
+    val base = completeCleanResult()
+    val meteoraResult = base.copy(
+      info = base.info.copy(symbol = "METE", liquidity = 45_000.0),
+      pool = base.pool.copy(
+        poolAddress = "MeteoraPool1111111111111111111111111111111",
+        dexName = "Meteora",
+        liquidityDepthUsd = 45_000.0
+      )
+    )
+    val outcome = SnapshotOutcome(
+      mint = meteoraResult.contractAddress,
+      result = meteoraResult,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 150L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = completeStatuses(meteoraResult.contractAddress)
+    )
+    val strictPumpConfig = AgentConfig(
+      targetPool = TargetPool.PUMPSWAP,
+      allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN)
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = meteoraResult.contractAddress,
+      fallbackSymbol = "METE",
+      fallbackPool = "",
+      outcome = outcome,
+      config = strictPumpConfig
+    )
+
+    assertEquals("Meteora", mapped.market.pool)
+    assertEquals(AnalystDecision.REJECTED, mapped.decision)
+    assertEquals("SKIP", mapped.signalAction)
+    assertTrue(mapped.reasons.any { it.contains("excluded by filter", ignoreCase = true) })
+  }
+
+  @Test
+  fun unknownPoolIsRejectedUnderStrictPumpOnlyFilter() {
+    val base = completeCleanResult()
+    val unknownPoolResult = base.copy(pool = base.pool.copy(dexName = "Unknown"))
+    val outcome = SnapshotOutcome(
+      mint = unknownPoolResult.contractAddress,
+      result = unknownPoolResult,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 140L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = completeStatuses(unknownPoolResult.contractAddress)
+    )
+    val strictPumpConfig = AgentConfig(
+      targetPool = TargetPool.PUMPSWAP,
+      allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN)
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = unknownPoolResult.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "Unknown",
+      outcome = outcome,
+      config = strictPumpConfig
+    )
+
+    assertEquals(AnalystDecision.REJECTED, mapped.decision)
+    assertEquals("SKIP", mapped.signalAction)
+    assertTrue(mapped.reasons.any { it.contains("excluded by filter", ignoreCase = true) })
+  }
 }

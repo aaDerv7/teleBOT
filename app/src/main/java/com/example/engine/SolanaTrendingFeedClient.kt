@@ -309,14 +309,12 @@ class SolanaTrendingFeedClient {
       val lower = rawDex.lowercase(Locale.US)
       return when {
         lower.contains("raydium") -> "Raydium"
-        lower.contains("pumpswap") || lower.contains("pump_swap") || lower.contains("pump-amm") -> "PumpSwap"
+        lower.contains("pumpswap") || lower.contains("pump_swap") || lower.contains("pump_amm") || lower.contains("pump-amm") -> "PumpSwap"
+        lower.contains("meteora") || lower.contains("dlmm") || lower.contains("damm") ||
+          lower == "dbc" || lower.contains("_dbc") || lower.contains("-dbc") -> "Meteora"
+        lower.contains("orca") || lower.contains("whirlpool") -> "Orca"
         lower.contains("pump") -> "Pump.fun"
-        rawDex.isBlank() -> when {
-          TargetPool.PUMPSWAP in effectivePools -> "PumpSwap"
-          TargetPool.PUMPFUN in effectivePools -> "Pump.fun"
-          TargetPool.RAYDIUM in effectivePools -> "Raydium"
-          else -> if (fallbackTargetPool == TargetPool.RAYDIUM) "Raydium" else "PumpSwap"
-        }
+        rawDex.isBlank() -> "Unknown"
         else -> rawDex
       }
     }

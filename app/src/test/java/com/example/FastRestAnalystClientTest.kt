@@ -766,4 +766,93 @@ class FastRestAnalystClientTest {
     }
     assertEquals(FastRestAnalystClient.MIN_PACING_DELAY_MS, client.currentMinPacingIntervalMs())
   }
+
+  @Test
+  fun missingDexDefaultsToUnknownInsteadOfPumpSwapAndDbcMapsToMeteora() = runBlocking {
+    val mint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val jsonNoDex = """
+      {
+        "code": 0,
+        "msg": "success",
+        "data": {
+          "address": "$mint",
+          "symbol": "NODEX",
+          "price": 0.0001,
+          "liquidity": 25000.0,
+          "total_supply": 1000000000.0,
+          "renounced_mint": true,
+          "renounced_freeze_account": true
+        }
+      }
+    """.trimIndent()
+    val noDexClient = FastRestAnalystClient(
+      customTransport = object : FastRestAnalystClient.GmgnTokenTransport {
+        override suspend fun fetchTokenInfo(mint: String, url: String, headers: Map<String, String>) =
+          FastRestAnalystClient.HttpOutcome(body = jsonNoDex, httpCode = 200)
+      }
+    )
+    val noDexOutcome = noDexClient.analyzeToken(mint = mint, fallbackSymbol = "NODEX")
+    assertEquals("Unknown", noDexOutcome.result.pool.dexName)
+
+    val jsonDbc = """
+      {
+        "code": 0,
+        "msg": "success",
+        "data": {
+          "address": "$mint",
+          "symbol": "DBC",
+          "price": 0.0001,
+          "liquidity": 35000.0,
+          "total_supply": 1000000000.0,
+          "launchpad": "pump",
+          "renounced_mint": true,
+          "renounced_freeze_account": true,
+          "pool_info": {
+            "pool_address": "DbcPool11111111111111111111111111111111111",
+            "dex_type": "meteora_dbc",
+            "liquidity": 35000.0
+          }
+        }
+      }
+    """.trimIndent()
+    val dbcClient = FastRestAnalystClient(
+      customTransport = object : FastRestAnalystClient.GmgnTokenTransport {
+        override suspend fun fetchTokenInfo(mint: String, url: String, headers: Map<String, String>) =
+          FastRestAnalystClient.HttpOutcome(body = jsonDbc, httpCode = 200)
+      }
+    )
+    val dbcOutcome = dbcClient.analyzeToken(mint = mint, fallbackSymbol = "DBC")
+    assertEquals("Meteora", dbcOutcome.result.pool.dexName)
+
+    val strictPumpConfig = AgentConfig(
+      targetPool = TargetPool.PUMPSWAP,
+      allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN)
+    )
+    val dbcEval = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "DBC",
+      fallbackPool = "",
+      outcome = dbcOutcome,
+      config = strictPumpConfig,
+      securityJson = jsonDbc,
+      infoJson = jsonDbc
+    )
+    assertEquals("Meteora", dbcEval.market.pool)
+    assertEquals(AnalystDecision.REJECTED, dbcEval.decision)
+    assertEquals("SKIP", dbcEval.signalAction)
+    assertTrue(dbcEval.reasons.any { it.contains("excluded by filter", ignoreCase = true) })
+
+    val noDexEval = GmgnSignalMapper.mapOutcome(
+      mint = mint,
+      fallbackSymbol = "NODEX",
+      fallbackPool = "",
+      outcome = noDexOutcome,
+      config = strictPumpConfig,
+      securityJson = jsonNoDex,
+      infoJson = jsonNoDex
+    )
+    assertEquals("Unknown", noDexEval.market.pool)
+    assertEquals(AnalystDecision.REJECTED, noDexEval.decision)
+    assertEquals("SKIP", noDexEval.signalAction)
+  }
 }

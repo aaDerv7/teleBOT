@@ -93,7 +93,7 @@ object GmgnSignalMapper {
     )
     val resolvedSymbol = result.info.symbol.ifBlank { fallbackSymbol }
     val resolvedPool = result.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) }
-      ?: fallbackPool
+      ?: fallbackPool.ifBlank { "Unknown" }
 
     val market = AnalystMarketData(
       mint = mint,

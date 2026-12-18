@@ -319,12 +319,13 @@ class FreeRiskMarketClient(
     val lower = rawDex.lowercase(Locale.US)
     return when {
       lower.contains("pumpswap") || lower.contains("pump_swap") || lower.contains("pump_amm") || lower.contains("pump-amm") -> "PumpSwap"
-      lower.contains("pump") -> "Pump.fun"
       lower.contains("raydium") -> "Raydium"
-      lower.contains("meteora") -> "Meteora"
-      lower.contains("orca") -> "Orca"
+      lower.contains("meteora") || lower.contains("dlmm") || lower.contains("damm") ||
+        lower == "dbc" || lower.contains("_dbc") || lower.contains("-dbc") -> "Meteora"
+      lower.contains("orca") || lower.contains("whirlpool") -> "Orca"
+      lower.contains("pump") -> "Pump.fun"
       rawDex.isNotBlank() -> rawDex
-      else -> "PumpSwap"
+      else -> "Unknown"
     }
   }
 

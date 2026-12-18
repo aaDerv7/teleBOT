@@ -465,15 +465,20 @@ object GmgnJsonAnalystParser {
                 val isPoolCandidate = obj.has("pool_address") || obj.has("pair_address") ||
                     obj.has("base_reserve") || obj.has("quote_reserve") ||
                     ((p.contains("pool") || p.contains("pair") || lowerUrl.contains("pool")) &&
-                        (obj.has("dex") || obj.has("dex_name") || obj.has("exchange") || obj.has("liquidity") || obj.has("address")))
+                        (obj.has("dex") || obj.has("dex_name") || obj.has("dex_type") ||
+                            obj.has("exchange") || obj.has("exchange_name") || obj.has("pool_type") ||
+                            obj.has("protocol") || obj.has("amm") || obj.has("liquidity") || obj.has("address")))
                 isPoolCandidate && matchesTargetMint(obj, targetMint, includeGenericAddress = false)
             }
             .sortedBy { (path, obj) ->
+                val p = path.lowercase(Locale.US)
                 var score = 0
-                if (obj.has("pool_address") || obj.has("pair_address")) score += 3
-                if (obj.has("base_reserve") || obj.has("quote_reserve")) score += 2
-                if (obj.has("dex") || obj.has("dex_name") || obj.has("exchange")) score += 2
-                if (path.contains("pool", ignoreCase = true)) score += 1
+                if (obj.has("pool_address") || obj.has("pair_address")) score += 2
+                if (obj.has("base_reserve") || obj.has("quote_reserve")) score += 1
+                if (obj.has("dex") || obj.has("dex_name") || obj.has("dex_type") ||
+                    obj.has("exchange") || obj.has("exchange_name") || obj.has("pool_type") ||
+                    obj.has("protocol") || obj.has("amm")) score += 4
+                if (p.contains("pool") || p.contains("pair")) score += 3
                 score
             }
             .map { it.second }
@@ -482,15 +487,29 @@ object GmgnJsonAnalystParser {
     private fun mergeTokenPool(current: TokenPool, obj: JSONObject, fallbackLiquidity: Double): TokenPool {
         val poolAddr = optText(obj, listOf("pool_address", "pair_address", "pool", "address"))
             .ifBlank { current.poolAddress }
-        val rawDex = optText(obj, listOf("dex_name", "dex", "exchange", "pool_type", "launchpad"))
+        val explicitDex = optText(
+            obj,
+            listOf("dex_name", "dex", "dex_type", "exchange", "exchange_name", "pool_type", "pool_dex", "protocol", "amm", "market_name")
+        )
+        val launchpad = optText(obj, listOf("launchpad", "launchpad_name"))
+        val rawDex = explicitDex.ifBlank {
+            if (current.dexName.isBlank()) launchpad else ""
+        }
         val dexName = when {
             rawDex.contains("pumpswap", ignoreCase = true) ||
                 rawDex.contains("pump_swap", ignoreCase = true) ||
                 rawDex.contains("pump_amm", ignoreCase = true) ||
                 rawDex.contains("pump-amm", ignoreCase = true) -> "PumpSwap"
             rawDex.contains("raydium", ignoreCase = true) -> "Raydium"
-            rawDex.contains("meteora", ignoreCase = true) -> "Meteora"
-            rawDex.contains("orca", ignoreCase = true) -> "Orca"
+            rawDex.contains("meteora", ignoreCase = true) ||
+                rawDex.contains("dlmm", ignoreCase = true) ||
+                rawDex.contains("damm", ignoreCase = true) ||
+                rawDex.equals("dbc", ignoreCase = true) ||
+                rawDex.contains("_dbc", ignoreCase = true) ||
+                rawDex.contains("-dbc", ignoreCase = true) ||
+                rawDex.contains("dynamic_bonding_curve", ignoreCase = true) -> "Meteora"
+            rawDex.contains("orca", ignoreCase = true) ||
+                rawDex.contains("whirlpool", ignoreCase = true) -> "Orca"
             rawDex.contains("pump", ignoreCase = true) -> "Pump.fun"
             rawDex.isNotBlank() -> rawDex
             else -> current.dexName

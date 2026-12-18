@@ -235,7 +235,7 @@ class FastRestAnalystClient(
   suspend fun analyzeToken(
     mint: String,
     fallbackSymbol: String = "",
-    fallbackPool: String = "PumpSwap",
+    fallbackPool: String = "",
     poolAddressHint: String? = null,
     fallbackPriceUsd: Double = 0.0,
     fallbackLiquidityUsd: Double = 0.0,
@@ -441,7 +441,8 @@ class FastRestAnalystClient(
       val resolvedPool = mergedGmgn.pool.copy(
         poolAddress = mergedGmgn.pool.poolAddress.ifBlank { poolAddressHint?.trim().orEmpty() },
         dexName = mergedGmgn.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) }
-          ?: fallbackPool.ifBlank { "PumpSwap" },
+          ?: fallbackPool.takeIf { it.isNotBlank() && !it.equals("Unknown", true) }
+          ?: "Unknown",
         liquidityDepthUsd = if (anyGmgnDataReady) {
           mergedGmgn.pool.liquidityDepthUsd.takeIf { it > 0.0 } ?: resolvedInfo.liquidity
         } else {

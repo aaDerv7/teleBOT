@@ -223,7 +223,7 @@ class PumpPortalWebSocketClient private constructor() {
         val emitted = _newPairs.tryEmit(
           PumpPortalNewPair(
             mint = mint,
-            pool = firstString("pool").ifBlank { "PumpSwap" },
+            pool = firstString("pool").ifBlank { "Unknown" },
             signature = signature,
             cachedName = name,
             cachedSymbol = symbol

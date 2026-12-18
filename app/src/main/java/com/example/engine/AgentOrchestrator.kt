@@ -56,7 +56,8 @@ private data class JupiterRiskMarketData(
   val quoteCreatedAtMillis: Long? = null,
   val fetchedAtMillis: Long = System.currentTimeMillis(),
   val hasDirectLiquidity: Boolean = true,
-  val sourceTag: String = "RPC_ONCHAIN"
+  val sourceTag: String = "RPC_ONCHAIN",
+  val cleanRpcMiss: Boolean = false
 )
 
 private data class ReentryRiskWatch(
@@ -868,13 +869,18 @@ class AgentOrchestrator(
     if (isMintBlockedFromEntry(migration.mint, isPaper = !config.isLiveMode)) return
     gmgnScoutCooldowns[mintLower] = System.currentTimeMillis()
     if (activeSnapshotLabels.keys.any { it.equals(migration.mint, ignoreCase = true) }) return
+    val rawPool = migration.pool.trim()
     val pool = when {
-      migration.pool.contains("raydium", true) -> "Raydium"
-      migration.pool.contains("pumpswap", true) || migration.pool.contains("pump_swap", true) || migration.pool.contains("pump-amm", true) -> "PumpSwap"
-      migration.pool.contains("pump", true) -> "Pump.fun"
-      else -> "PumpSwap"
+      rawPool.contains("raydium", true) -> "Raydium"
+      rawPool.contains("pumpswap", true) || rawPool.contains("pump_swap", true) || rawPool.contains("pump_amm", true) || rawPool.contains("pump-amm", true) -> "PumpSwap"
+      rawPool.contains("meteora", true) || rawPool.contains("dlmm", true) || rawPool.contains("damm", true) ||
+        rawPool.equals("dbc", true) || rawPool.contains("_dbc", true) || rawPool.contains("-dbc", true) -> "Meteora"
+      rawPool.contains("orca", true) || rawPool.contains("whirlpool", true) -> "Orca"
+      rawPool.contains("pump", true) -> "Pump.fun"
+      rawPool.isBlank() || rawPool.equals("Unknown", true) -> "Unknown"
+      else -> rawPool
     }
-    if (!config.matchesAllowedPool(pool)) return
+    if (!pool.equals("Unknown", true) && !config.matchesAllowedPool(pool)) return
     val symbol = migration.cachedSymbol?.takeIf { it.isNotBlank() }
       ?: migration.cachedName?.takeIf { it.isNotBlank() }
       ?: migration.mint.take(4)
@@ -1439,6 +1445,11 @@ class AgentOrchestrator(
         "BUY BLOCKED • ${report.symbol} • invalid market/config data: $invalidReason", report.mint)
       return
     }
+    if (!effectiveConfig.matchesAllowedPool(report.pool)) {
+      repository.addLog(AgentType.SNIPER, LogLevel.WARN,
+        "BUY BLOCKED • ${report.symbol} • Pool ${report.pool} excluded by filter (${effectiveConfig.allowedPoolsSummary()})", report.mint)
+      return
+    }
 
     val currentMintExposure = active
       .filter { it.contractAddress.equals(report.mint, ignoreCase = true) }
@@ -1811,8 +1822,12 @@ class AgentOrchestrator(
     report: AnalystAuditRecord,
     config: AgentConfig
   ): Pair<AnalystAuditRecord, Boolean> {
+    val activeConfig = _currentConfig.value
+    val pumpOnlyStrictFilter = !activeConfig.allowsAllPools() &&
+      com.example.domain.model.TargetPool.RAYDIUM !in activeConfig.effectiveAllowedPools()
     var sourceTag = "RPC_ONCHAIN"
     var verifiedSupply: Double? = null
+    var verifiedPool: String = report.pool
     val snap: JupiterRiskSnapshot = if (riskMintPool.activeSize() > 0) {
       // RISK is already polling PublicNode RPC every 1,000ms (1 RPS) for open positions.
       // Piggyback inside the very next RISK batch via reentryRiskWatchlist instead of
@@ -1838,7 +1853,7 @@ class AgentOrchestrator(
           totalSupply = report.totalSupply,
           timeoutMillis = 1_350L
         )
-        if (watchData == null) {
+        if (watchData == null || watchData.cleanRpcMiss) {
           val unsupportedQuote = onChainRiskClient.unsupportedQuoteMint(report.mint)
           if (unsupportedQuote != null) {
             repository.addLog(
@@ -1849,9 +1864,29 @@ class AgentOrchestrator(
             )
             return report to false
           }
+          if (watchData?.cleanRpcMiss == true && pumpOnlyStrictFilter) {
+            repository.addLog(
+              AgentType.SNIPER,
+              LogLevel.WARN,
+              "FIRST ENTRY BLOCKED • ${report.symbol} • No active Pump.fun or PumpSwap pool found on-chain (filter: ${activeConfig.allowedPoolsSummary()})",
+              report.mint
+            )
+            return report to false
+          }
           return report to true
         }
         sourceTag = watchData.sourceTag
+        val onChainVenue = if (sourceTag == "RPC_PUMPFUN") "Pump.fun" else "PumpSwap"
+        if (!activeConfig.allowsAllPools() && !activeConfig.matchesAllowedPool(onChainVenue)) {
+          repository.addLog(
+            AgentType.SNIPER,
+            LogLevel.WARN,
+            "FIRST ENTRY BLOCKED • ${report.symbol} • On-chain pool is $onChainVenue (excluded by ${activeConfig.allowedPoolsSummary()})",
+            report.mint
+          )
+          return report to false
+        }
+        verifiedPool = onChainVenue
         JupiterRiskSnapshot(
           mint = report.mint,
           priceUsd = watchData.priceUsd ?: return report to true,
@@ -1866,7 +1901,7 @@ class AgentOrchestrator(
       val batch = withTimeoutOrNull(2_500L) {
         onChainRiskClient.fetchMarketsBatch(
           mints = listOf(report.mint),
-          knownSolPriceUsd = config.solPriceUsd,
+          knownSolPriceUsd = activeConfig.solPriceUsd,
           includeSolPrice = true
         )
       } ?: return report to true
@@ -1876,7 +1911,7 @@ class AgentOrchestrator(
 
       val solPrice = batch.resolvedSolPriceUsd
       if (solPrice != null && solPrice.isFinite() && solPrice in 5.0..5_000.0) {
-        syncLiveSolPrice(solPrice, config)
+        syncLiveSolPrice(solPrice, activeConfig)
       }
 
       val mintKey = report.mint.lowercase(Locale.US)
@@ -1891,8 +1926,30 @@ class AgentOrchestrator(
         return report to false
       }
 
-      val rpcSnap = batch.snapshots[mintKey] ?: return report to true
+      val rpcSnap = batch.snapshots[mintKey] ?: run {
+        if (pumpOnlyStrictFilter && !batch.rateLimited && batch.errorMessage == null) {
+          repository.addLog(
+            AgentType.SNIPER,
+            LogLevel.WARN,
+            "FIRST ENTRY BLOCKED • ${report.symbol} • No active Pump.fun or PumpSwap pool found on-chain (filter: ${activeConfig.allowedPoolsSummary()})",
+            report.mint
+          )
+          return report to false
+        }
+        return report to true
+      }
       sourceTag = rpcSnap.sourceTag
+      val onChainVenue = if (sourceTag == "RPC_PUMPFUN") "Pump.fun" else "PumpSwap"
+      if (!activeConfig.allowsAllPools() && !activeConfig.matchesAllowedPool(onChainVenue)) {
+        repository.addLog(
+          AgentType.SNIPER,
+          LogLevel.WARN,
+          "FIRST ENTRY BLOCKED • ${report.symbol} • On-chain pool is $onChainVenue (excluded by ${activeConfig.allowedPoolsSummary()})",
+          report.mint
+        )
+        return report to false
+      }
+      verifiedPool = onChainVenue
       verifiedSupply = rpcSnap.totalSupply?.takeIf { it.isFinite() && it > 0.0 }
       if (verifiedSupply != null) {
         riskMintPool.cacheTotalSupply(rpcSnap.mint, verifiedSupply)
@@ -1979,6 +2036,7 @@ class AgentOrchestrator(
     }
 
     return report.copy(
+      pool = verifiedPool,
       marketCapUsd = resolvedMc ?: report.marketCapUsd,
       liquidityUsd = liveLiquidity,
       checkedAtMillis = snap.fetchedAtMillis
@@ -3360,12 +3418,31 @@ class AgentOrchestrator(
 
     val remainingPositions = activePositions.filter { !phase1Snapshots.containsKey(it.contractAddress.lowercase(Locale.US)) }
     val remainingWatches = watchEntries.filter { it.value.deferred.isActive }
+    if (!onChainBatch.rateLimited && onChainBatch.errorMessage == null && remainingWatches.isNotEmpty()) {
+      val polledMintKeys = prioritizedMints.mapTo(HashSet()) { it.lowercase(Locale.US) }
+      remainingWatches.forEach { (watchMintKey, watch) ->
+        if (watchMintKey.lowercase(Locale.US) in polledMintKeys) {
+          watch.deferred.complete(
+            JupiterRiskMarketData(
+              symbol = watch.symbol,
+              liquidityUsd = 0.0,
+              marketCapUsd = 0.0,
+              priceUsd = null,
+              pool = "Unknown",
+              sourceTag = "RPC_MISS",
+              hasDirectLiquidity = false,
+              cleanRpcMiss = true
+            )
+          )
+        }
+      }
+    }
     if (remainingPositions.isNotEmpty() || remainingWatches.isNotEmpty()) {
       evaluatePollBatchForMints(
         targetSnapshots = emptyMap(),
         onChainByMint = onChainByMint,
         targetPositions = remainingPositions,
-        targetWatches = remainingWatches,
+        targetWatches = remainingWatches.filter { it.value.deferred.isActive },
         effectiveConfig = effectiveConfig,
         reportMissingAsUnavailable = true
       )
@@ -4366,7 +4443,7 @@ class AgentOrchestrator(
       }
       return report
     }
-    if (market.marketCapUsd <= 0.0 || market.liquidityUsd <= 0.0 || !market.sourceTag.startsWith("RPC_")) {
+    if (market.cleanRpcMiss || market.marketCapUsd <= 0.0 || market.liquidityUsd <= 0.0 || !market.sourceTag.startsWith("RPC_")) {
       if (report.isReentryQuant) {
         repository.discardUnattachedPrediction(report.predictionId)
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,

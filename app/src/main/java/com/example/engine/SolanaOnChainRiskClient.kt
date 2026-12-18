@@ -89,6 +89,8 @@ class SolanaOnChainRiskClient(
     private const val MIN_PUMPSWAP_QUOTE_USDC = 5.0
 
     const val SYSTEM_PROGRAM_ID = "11111111111111111111111111111111"
+    const val TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+    const val TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
     const val WSOL_MINT = "So11111111111111111111111111111111111111112"
     const val USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
     const val PUMP_FUN_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
@@ -162,12 +164,20 @@ class SolanaOnChainRiskClient(
     val quoteVault: String
   )
 
-  private data class RpcResult(
+  internal data class RpcAccountData(
+    val data: ByteArray,
+    val owner: String?
+  )
+
+  internal data class RpcResult(
     val slot: Long? = null,
-    val accountsByAddress: Map<String, ByteArray?> = emptyMap(),
+    val accountsByAddress: Map<String, RpcAccountData?> = emptyMap(),
     val rateLimited: Boolean = false,
     val errorMessage: String? = null
   )
+
+  private fun isTokenProgramOwner(owner: String?): Boolean =
+    owner == null || owner == TOKEN_PROGRAM_ID || owner == TOKEN_2022_PROGRAM_ID
 
   internal enum class SubscribedRole {
     PYTH_SOL_USD,
@@ -647,6 +657,7 @@ class SolanaOnChainRiskClient(
     val fetchedAt = System.currentTimeMillis()
     var latestSlot = batchRpc.slot
     val effectiveSolPriceUsd = batchRpc.accountsByAddress[PYTH_SOL_USD_ACCOUNT]
+      ?.data
       ?.let { decodePythSolUsdPrice(it) }
       ?.takeIf { it.isFinite() && it in 5.0..5_000.0 }
       ?.also { latestKnownSolPriceUsd = it }
@@ -657,9 +668,9 @@ class SolanaOnChainRiskClient(
     for (mint in validMints) {
       val mintKey = mint.lowercase(Locale.US)
       if (mintMetaCache[mintKey]?.fromChain != true) {
-        val rawMint = batchRpc.accountsByAddress[mint]
-        if (rawMint != null) {
-          decodeMintAccountMeta(rawMint)?.let { meta -> mintMetaCache[mintKey] = meta }
+        val rawMintAcct = batchRpc.accountsByAddress[mint]
+        if (rawMintAcct != null && isTokenProgramOwner(rawMintAcct.owner)) {
+          decodeMintAccountMeta(rawMintAcct.data)?.let { meta -> mintMetaCache[mintKey] = meta }
         }
       }
     }
@@ -673,8 +684,14 @@ class SolanaOnChainRiskClient(
       val meta = mintMetaCache[mintKey]
       val cachedVaults = pumpSwapPoolCache[mintKey]
       if (cachedVaults != null) {
-        val baseRaw = batchRpc.accountsByAddress[cachedVaults.baseVault]?.let { decodeTokenAccountAmount(it) }
-        val quoteRaw = batchRpc.accountsByAddress[cachedVaults.quoteVault]?.let { decodeTokenAccountAmount(it) }
+        val baseVaultAcct = batchRpc.accountsByAddress[cachedVaults.baseVault]
+        val quoteVaultAcct = batchRpc.accountsByAddress[cachedVaults.quoteVault]
+        val baseRaw = baseVaultAcct
+          ?.takeIf { isTokenProgramOwner(it.owner) }
+          ?.let { decodeTokenAccountAmount(it.data) }
+        val quoteRaw = quoteVaultAcct
+          ?.takeIf { isTokenProgramOwner(it.owner) }
+          ?.let { decodeTokenAccountAmount(it.data) }
         if (baseRaw != null && quoteRaw != null) {
           val slotNow = latestSlot ?: 0L
           vaultReadingsByAddress[cachedVaults.baseVault] = VaultReading(baseRaw, slotNow, fetchedAt)
@@ -695,10 +712,12 @@ class SolanaOnChainRiskClient(
         }
       }
 
-      // Check active Pump.fun bonding curve (only while incomplete == false)
+      // Check active Pump.fun bonding curve (only while owner == PUMP_FUN_PROGRAM_ID && incomplete == false)
       val curvePda = curvePdaByMintKey[mintKey]
-      val curveBytes = curvePda?.let { batchRpc.accountsByAddress[it] }
-      val decodedCurve = curveBytes?.let { decodePumpFunBondingCurve(it) }
+      val curveAcct = curvePda?.let { batchRpc.accountsByAddress[it] }
+      val decodedCurve = curveAcct
+        ?.takeIf { it.owner == null || it.owner == PUMP_FUN_PROGRAM_ID }
+        ?.let { decodePumpFunBondingCurve(it.data) }
       if (decodedCurve != null && !decodedCurve.complete && curvePda != null) {
         val quoteMint = decodedCurve.quoteMint
         if (!isSupportedBondingCurveQuote(quoteMint)) {
@@ -723,10 +742,15 @@ class SolanaOnChainRiskClient(
         unsupportedQuoteMintByMint.remove(mintKey)
       }
 
-      // Check canonical or seeded PumpSwap pool discovered in this batch
+      // Check canonical or seeded PumpSwap pool discovered in this batch (must be owned by PUMP_AMM_PROGRAM_ID)
       val candidatePoolAddr = candidatePoolByMintKey[mintKey]
-      val candidateBytes = candidatePoolAddr?.let { batchRpc.accountsByAddress[it] }
-      val decodedPool = candidateBytes?.let { decodePumpSwapPoolAccount(it) }
+      val candidateAcct = candidatePoolAddr?.let { batchRpc.accountsByAddress[it] }
+      if (candidateAcct != null && candidateAcct.owner != null && candidateAcct.owner != PUMP_AMM_PROGRAM_ID) {
+        seededPoolAddressByMint.remove(mintKey)
+      }
+      val decodedPool = candidateAcct
+        ?.takeIf { it.owner == null || it.owner == PUMP_AMM_PROGRAM_ID }
+        ?.let { decodePumpSwapPoolAccount(it.data) }
       if (decodedPool != null && candidatePoolAddr != null && decodedPool.baseMint == mint) {
         val quoteIsUsdc = decodedPool.quoteMint == USDC_MINT
         val quoteSupported = quoteIsUsdc || decodedPool.quoteMint == WSOL_MINT
@@ -740,7 +764,7 @@ class SolanaOnChainRiskClient(
           newlyDiscoveredVaultMints += mint
           continue
         }
-      } else if (decodedCurve == null && candidatePoolAddr != null && candidateBytes == null && seededPoolAddressByMint[mintKey] == null) {
+      } else if (decodedCurve == null && candidatePoolAddr != null && candidateAcct == null && seededPoolAddressByMint[mintKey] == null) {
         missingCanonicalPoolMints.add(mintKey)
       }
     }
@@ -763,8 +787,14 @@ class SolanaOnChainRiskClient(
           val mintKey = mint.lowercase(Locale.US)
           val pair = pumpSwapPoolCache[mintKey] ?: continue
           val meta = mintMetaCache[mintKey]
-          val baseRaw = vaultRpc.accountsByAddress[pair.baseVault]?.let { decodeTokenAccountAmount(it) } ?: continue
-          val quoteRaw = vaultRpc.accountsByAddress[pair.quoteVault]?.let { decodeTokenAccountAmount(it) } ?: continue
+          val baseRaw = vaultRpc.accountsByAddress[pair.baseVault]
+            ?.takeIf { isTokenProgramOwner(it.owner) }
+            ?.let { decodeTokenAccountAmount(it.data) }
+            ?: continue
+          val quoteRaw = vaultRpc.accountsByAddress[pair.quoteVault]
+            ?.takeIf { isTokenProgramOwner(it.owner) }
+            ?.let { decodeTokenAccountAmount(it.data) }
+            ?: continue
           val slotNow = latestSlot ?: 0L
           vaultReadingsByAddress[pair.baseVault] = VaultReading(baseRaw, slotNow, vaultFetchedAt)
           vaultReadingsByAddress[pair.quoteVault] = VaultReading(quoteRaw, slotNow, vaultFetchedAt)
@@ -1067,7 +1097,7 @@ class SolanaOnChainRiskClient(
     ByteBuffer.wrap(data, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
   private suspend fun fetchMultipleAccountsChunked(addresses: List<String>): RpcResult {
-    val merged = linkedMapOf<String, ByteArray?>()
+    val merged = linkedMapOf<String, RpcAccountData?>()
     var maxSlot: Long? = null
     var lastError: String? = null
     var rateLimited = false
@@ -1102,11 +1132,11 @@ class SolanaOnChainRiskClient(
       slot = maxSlot,
       accountsByAddress = merged,
       rateLimited = rateLimited,
-      errorMessage = if (merged.isEmpty()) lastError else null
+      errorMessage = if (merged.isEmpty() || lastError != null && merged.size < addresses.size) lastError else null
     )
   }
 
-  private fun parseMultipleAccountsResponse(rawJson: String, requestedKeys: List<String>): RpcResult {
+  internal fun parseMultipleAccountsResponse(rawJson: String, requestedKeys: List<String>): RpcResult {
     return try {
       val root = JSONObject(rawJson)
       val errObj = root.optJSONObject("error")
@@ -1121,7 +1151,7 @@ class SolanaOnChainRiskClient(
       val resultObj = root.optJSONObject("result") ?: return RpcResult(errorMessage = "Missing RPC result")
       val slot = resultObj.optJSONObject("context")?.optLong("slot", -1L)?.takeIf { it > 0L }
       val values = resultObj.optJSONArray("value") ?: return RpcResult(slot = slot, errorMessage = "Missing RPC values")
-      val map = linkedMapOf<String, ByteArray?>()
+      val map = linkedMapOf<String, RpcAccountData?>()
       val count = minOf(values.length(), requestedKeys.size)
       for (i in 0 until count) {
         val key = requestedKeys[i]
@@ -1130,9 +1160,11 @@ class SolanaOnChainRiskClient(
           map[key] = null
           continue
         }
+        val owner = item.optString("owner").trim().takeIf { it.isNotBlank() && it != "null" }
         val dataArr = item.optJSONArray("data")
         val b64 = dataArr?.optString(0)?.takeIf { it.isNotBlank() }
-        map[key] = b64?.let { runCatching { base64Decoder(it) }.getOrNull() }
+        val decoded = b64?.let { runCatching { base64Decoder(it) }.getOrNull() }
+        map[key] = decoded?.let { RpcAccountData(data = it, owner = owner) }
       }
       RpcResult(slot = slot, accountsByAddress = map)
     } catch (e: Exception) {

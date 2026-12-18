@@ -158,7 +158,7 @@ data class AgentConfig(
     val lower = rawOrNormalizedPool.trim().lowercase()
     if (lower.isBlank() || lower == "unknown") return false
     val active = effectiveAllowedPools()
-    val isPumpSwap = lower.contains("pumpswap") || lower.contains("pump_swap") || lower.contains("pump-amm")
+    val isPumpSwap = lower.contains("pumpswap") || lower.contains("pump_swap") || lower.contains("pump_amm") || lower.contains("pump-amm")
     val isPumpFun = !isPumpSwap && (lower.contains("pump.fun") || lower.contains("pumpfun") || lower == "pump")
     val isRaydium = lower.contains("raydium")
     return when {

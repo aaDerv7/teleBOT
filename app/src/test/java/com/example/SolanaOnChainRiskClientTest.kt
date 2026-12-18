@@ -10,11 +10,16 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import org.sol4k.Base58
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class SolanaOnChainRiskClientTest {
 
   private val client = SolanaOnChainRiskClient(
@@ -467,5 +472,99 @@ class SolanaOnChainRiskClientTest {
     assertEquals(0.00001, validUsdcSnap!!.priceUsd, 1e-10)
     assertEquals(10_000.0, validUsdcSnap.marketCapUsd!!, 1.0)
     assertEquals(20_000.0, validUsdcSnap.liquidityUsd!!, 1.0)
+  }
+
+  @Test
+  fun rejectsNonPumpProgramOwnedAccountsFromPublicNodeGetMultipleAccounts() = runBlocking {
+    val mint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val seededMeteoraPool = "9W79P2FpzvtB1nkjFLs4a12XptuUnwndz6zmirq3qJwL"
+    val curvePda = client.deriveBondingCurvePda(mint)!!
+
+    val mintBuf = ByteBuffer.allocate(82).order(ByteOrder.LITTLE_ENDIAN).apply {
+      position(36)
+      putLong(1_000_000_000_000_000L)
+      put(6.toByte())
+    }
+    val completedCurveBuf = ByteBuffer.allocate(49).order(ByteOrder.LITTLE_ENDIAN).apply {
+      putLong(0x60acd86037f8b717L)
+      putLong(1_000_000_000_000_000L)
+      putLong(50_000_000_000L)
+      putLong(0L)
+      putLong(0L)
+      putLong(1_000_000_000_000_000L)
+      put(1.toByte()) // complete = true
+    }
+    val fakePoolOwnedByMeteora = ByteArray(211).also { buf ->
+      System.arraycopy(Base58.decode(mint), 0, buf, 43, 32)
+      System.arraycopy(Base58.decode(SolanaOnChainRiskClient.WSOL_MINT), 0, buf, 75, 32)
+      System.arraycopy(ByteArray(32) { 4 }, 0, buf, 139, 32)
+      System.arraycopy(ByteArray(32) { 5 }, 0, buf, 171, 32)
+    }
+
+    val mintB64 = Base64.getEncoder().encodeToString(mintBuf.array())
+    val curveB64 = Base64.getEncoder().encodeToString(completedCurveBuf.array())
+    val fakePoolB64 = Base64.getEncoder().encodeToString(fakePoolOwnedByMeteora)
+    val meteoraProgramOwner = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"
+
+    val fakeRpcHttp = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        val reqBody = org.json.JSONObject(
+          okio.Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+        )
+        val keys = reqBody.getJSONArray("params").getJSONArray(0)
+        val valueArr = org.json.JSONArray()
+        for (i in 0 until keys.length()) {
+          val k = keys.getString(i)
+          val item = when (k) {
+            mint -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.TOKEN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(mintB64).put("base64"))
+            }
+            curvePda -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.PUMP_FUN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(curveB64).put("base64"))
+            }
+            seededMeteoraPool -> org.json.JSONObject().apply {
+              put("owner", meteoraProgramOwner)
+              put("data", org.json.JSONArray().put(fakePoolB64).put("base64"))
+            }
+            else -> org.json.JSONObject.NULL
+          }
+          valueArr.put(item)
+        }
+        val respJson = org.json.JSONObject().apply {
+          put("jsonrpc", "2.0")
+          put("id", 1)
+          put("result", org.json.JSONObject().apply {
+            put("context", org.json.JSONObject().put("slot", 500_000_123L))
+            put("value", valueArr)
+          })
+        }.toString()
+        okhttp3.Response.Builder()
+          .request(chain.request())
+          .protocol(okhttp3.Protocol.HTTP_1_1)
+          .code(200)
+          .message("OK")
+          .body(okhttp3.ResponseBody.create(null, respJson))
+          .build()
+      }
+      .build()
+
+    val guardedClient = SolanaOnChainRiskClient(
+      http = fakeRpcHttp,
+      base64Decoder = { raw -> Base64.getDecoder().decode(raw) }
+    )
+    guardedClient.seedPumpSwapPoolAddress(mint, seededMeteoraPool)
+
+    val batch = guardedClient.fetchMarketsBatch(
+      mints = listOf(mint),
+      knownSolPriceUsd = 150.0,
+      includeSolPrice = false
+    )
+
+    assertEquals(null, batch.errorMessage)
+    assertFalse(batch.rateLimited)
+    assertTrue("Meteora-owned account must NEVER produce a PumpSwap snapshot", batch.snapshots.isEmpty())
+    assertTrue(batch.missingMints.contains(mint))
   }
 }

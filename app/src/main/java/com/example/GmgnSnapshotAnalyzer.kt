@@ -54,7 +54,7 @@ class GmgnSnapshotAnalyzer(
         val outcome = analystClient.analyzeToken(
             mint = mint,
             fallbackSymbol = initialResult.info.symbol,
-            fallbackPool = initialResult.pool.dexName.takeIf { !it.equals("Unknown", true) } ?: "PumpSwap",
+            fallbackPool = initialResult.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) }.orEmpty(),
             poolAddressHint = initialResult.pool.poolAddress.takeIf { it.isNotBlank() }
         )
         if (outcome.rawPayloadJson.isNotBlank()) {
