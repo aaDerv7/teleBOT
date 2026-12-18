@@ -24,6 +24,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -66,6 +67,19 @@ class FastRestAnalystClient(
     val totalSupply: Double? = null
   )
 
+  data class BatchTokenRequest(
+    val mint: String,
+    val fallbackSymbol: String = "",
+    val fallbackPool: String = "",
+    val poolAddressHint: String? = null,
+    val fallbackPriceUsd: Double = 0.0,
+    val fallbackLiquidityUsd: Double = 0.0,
+    val fallbackMarketCapUsd: Double = 0.0,
+    val fallbackBuysCount: Int = 0,
+    val fallbackSellsCount: Int = 0,
+    val fallbackVolumeUsd: Double = 0.0
+  )
+
   private enum class GmgnEndpointLane {
     TOKEN_INFO,
     QUOTATION_TOKENS,
@@ -103,6 +117,7 @@ class FastRestAnalystClient(
     const val ADAPTIVE_PENALTY_STEP_MS = 250L
     const val ADAPTIVE_MAX_PENALTY_LEVEL = 4
     const val ADAPTIVE_RECOVERY_SUCCESS_COUNT = 6
+    const val MAX_MUTIL_WINDOW_BATCH_SIZE = 8
     const val SOLANA_MAINNET_BETA_RPC_URL = "https://api.mainnet-beta.solana.com"
     const val RPC_MIN_INTERVAL_MS = 200L // 5 RPS cap for mainnet-beta authority lookups
     const val RPC_429_COOLDOWN_MS = 10_000L
@@ -119,13 +134,9 @@ class FastRestAnalystClient(
     fun tokenInfoUrl(mint: String): String = "$GMGN_TOKEN_INFO_URL_PREFIX${mint.trim()}"
     fun tokenInfoPath(mint: String): String = "$GMGN_TOKEN_INFO_PATH_PREFIX${mint.trim()}"
 
-    internal fun parseSolanaMintAccountRpc(body: String): OnChainAuthorityInfo? {
-      if (body.isBlank()) return null
+    internal fun parseSolanaMintAccountValue(value: JSONObject?): OnChainAuthorityInfo? {
       return try {
-        val root = JSONObject(body)
-        if (root.optJSONObject("error") != null) return null
-        val value = root.optJSONObject("result")?.optJSONObject("value") ?: return null
-        val info = value.optJSONObject("data")
+        val info = value?.optJSONObject("data")
           ?.optJSONObject("parsed")
           ?.optJSONObject("info")
           ?: return null
@@ -156,6 +167,36 @@ class FastRestAnalystClient(
         )
       } catch (_: Exception) {
         null
+      }
+    }
+
+    internal fun parseSolanaMintAccountRpc(body: String): OnChainAuthorityInfo? {
+      if (body.isBlank()) return null
+      return try {
+        val root = JSONObject(body)
+        if (root.optJSONObject("error") != null) return null
+        val value = root.optJSONObject("result")?.optJSONObject("value") ?: return null
+        parseSolanaMintAccountValue(value)
+      } catch (_: Exception) {
+        null
+      }
+    }
+
+    internal fun parseSolanaMintsBatchRpc(body: String, mints: List<String>): Map<String, OnChainAuthorityInfo> {
+      if (body.isBlank() || mints.isEmpty()) return emptyMap()
+      return try {
+        val root = JSONObject(body)
+        if (root.optJSONObject("error") != null) return emptyMap()
+        val values = root.optJSONObject("result")?.optJSONArray("value") ?: return emptyMap()
+        val out = linkedMapOf<String, OnChainAuthorityInfo>()
+        val count = minOf(values.length(), mints.size)
+        for (i in 0 until count) {
+          val info = parseSolanaMintAccountValue(values.optJSONObject(i)) ?: continue
+          out[mints[i]] = info
+        }
+        out
+      } catch (_: Exception) {
+        emptyMap()
       }
     }
 
@@ -534,6 +575,271 @@ class FastRestAnalystClient(
     }
   }
 
+  /**
+   * Batches up to [MAX_MUTIL_WINDOW_BATCH_SIZE] (8) Scout candidates into **1** GMGN
+   * `POST /api/v1/mutil_window_token_info` request alongside **1** Solana RPC
+   * `getMultipleAccounts` (`jsonParsed`) call on `api.mainnet-beta.solana.com`.
+   * Reduces GMGN request volume by ~85% for bulk Trending feeds.
+   */
+  suspend fun analyzeTokensBatch(
+    requests: List<BatchTokenRequest>
+  ): Map<String, SnapshotOutcome> = withContext(Dispatchers.IO) {
+    val deduped = requests
+      .map { it.copy(mint = it.mint.trim()) }
+      .filter { it.mint.isNotEmpty() }
+      .distinctBy { it.mint.lowercase(Locale.US) }
+    if (deduped.isEmpty()) return@withContext emptyMap()
+
+    val results = linkedMapOf<String, SnapshotOutcome>()
+    for (chunk in deduped.chunked(MAX_MUTIL_WINDOW_BATCH_SIZE)) {
+      if (chunk.size == 1) {
+        val single = chunk.first()
+        results[single.mint.lowercase(Locale.US)] = analyzeToken(
+          mint = single.mint,
+          fallbackSymbol = single.fallbackSymbol,
+          fallbackPool = single.fallbackPool,
+          poolAddressHint = single.poolAddressHint,
+          fallbackPriceUsd = single.fallbackPriceUsd,
+          fallbackLiquidityUsd = single.fallbackLiquidityUsd,
+          fallbackMarketCapUsd = single.fallbackMarketCapUsd,
+          fallbackBuysCount = single.fallbackBuysCount,
+          fallbackSellsCount = single.fallbackSellsCount,
+          fallbackVolumeUsd = single.fallbackVolumeUsd
+        )
+        continue
+      }
+
+      val startMs = System.currentTimeMillis()
+      val useOnChainLookup = (customTransport == null) || (onChainAuthorityLookup != null)
+      val cachedAuthorities = mutableMapOf<String, OnChainAuthorityInfo>()
+      val uncachedMints = ArrayList<String>(chunk.size)
+      if (useOnChainLookup) {
+        for (req in chunk) {
+          val cached = getCachedAuthority(req.mint, startMs)
+          if (cached != null) {
+            cachedAuthorities[req.mint] = cached
+          } else {
+            uncachedMints += req.mint
+          }
+        }
+      }
+      val rpcBatchDeferred = if (useOnChainLookup && uncachedMints.isNotEmpty()) {
+        async { fetchMintsAuthorityBatch(uncachedMints) }
+      } else null
+
+      val chunkMints = chunk.map { it.mint }
+      val batchSpec = mutilWindowBatchSpec(chunkMints)
+      val batchResp = try {
+        fetchEndpoint(batchSpec, chunkMints.first())
+      } catch (t: Throwable) {
+        rpcBatchDeferred?.cancel()
+        throw t
+      }
+
+      val is429 = batchResp.httpCode == 429
+      val body = batchResp.body.orEmpty()
+      val isHttpSuccess = batchResp.httpCode in 200..299
+      val isCloudflareHtml = !isHttpSuccess || GmgnSessionManager.isCloudflareChallengeBody(body)
+
+      if (is429) {
+        consecutive429Count = (consecutive429Count + 1).coerceAtMost(3)
+        adaptivePenaltyLevel = (adaptivePenaltyLevel + 1).coerceAtMost(ADAPTIVE_MAX_PENALTY_LEVEL)
+        consecutiveSuccessForRecovery = 0
+        val escalatedCooldown = (RATE_LIMIT_429_COOLDOWN_MS * consecutive429Count).coerceAtMost(36_000L)
+        val cooldown = maxOf(batchResp.cooldownMs, escalatedCooldown)
+        rateLimitCooldownUntilMs = maxOf(rateLimitCooldownUntilMs, System.currentTimeMillis() + cooldown)
+      } else if (isHttpSuccess && !isCloudflareHtml) {
+        consecutive429Count = 0
+      }
+
+      val perMintPayloads = if (!is429 && isHttpSuccess && !isCloudflareHtml) {
+        GmgnJsonAnalystParser.extractBatchTokenPayloads(body, chunkMints)
+      } else {
+        emptyMap()
+      }
+
+      val needAnyAuthority = perMintPayloads.isNotEmpty()
+      val batchAuthorities = if (needAnyAuthority && rpcBatchDeferred != null) {
+        val elapsedSoFar = System.currentTimeMillis() - startMs
+        val tailWaitMs = (TOTAL_AUTHORITY_WAIT_BUDGET_MS - elapsedSoFar)
+          .coerceIn(MIN_RPC_TAIL_WAIT_MS, TOTAL_AUTHORITY_WAIT_BUDGET_MS)
+        withTimeoutOrNull(tailWaitMs) { rpcBatchDeferred.await() }.orEmpty()
+      } else {
+        rpcBatchDeferred?.cancel()
+        emptyMap()
+      }
+      val allAuthorities = cachedAuthorities + batchAuthorities
+
+      var batchSawUsable = false
+      val batchSourceTag = if (batchResp.viaWebView) "GMGN_WEBVIEW_FETCH" else "GMGN_DIRECT"
+      val nowEndMs = System.currentTimeMillis()
+      val elapsedMs = (nowEndMs - startMs).coerceAtLeast(1L)
+
+      for (req in chunk) {
+        val mintKey = req.mint.lowercase(Locale.US)
+        val mintJson = perMintPayloads[mintKey]
+        var mergedGmgn = TokenAnalysisResult(contractAddress = req.mint)
+        var sawUsableMint = false
+        if (mintJson != null) {
+          val (isEmptyParsed, parsedMint) = GmgnJsonAnalystParser.parseIfNonEmpty(
+            current = mergedGmgn,
+            url = batchSpec.fullUrl,
+            rawJson = mintJson,
+            previousPrice = 0.0
+          )
+          if (!isEmptyParsed) {
+            mergedGmgn = parsedMint
+            sawUsableMint = true
+          }
+        }
+
+        if (sawUsableMint) {
+          val needMintAuth = !mergedGmgn.security.mintAuthorityChecked ||
+            !mergedGmgn.security.freezeAuthorityChecked ||
+            mergedGmgn.info.totalSupply <= 0.0
+          val authInfo = if (needMintAuth) allAuthorities[req.mint] else null
+          if (authInfo != null) {
+            val sec = mergedGmgn.security
+            val nextMintable = if (sec.mintAuthorityChecked) sec.isMintable else authInfo.isMintable
+            val nextFreezable = if (sec.freezeAuthorityChecked) sec.isFreezable else authInfo.isFreezable
+            val nextRiskStatus = when {
+              nextMintable || nextFreezable -> "DANGER"
+              sec.devRiskStatus == "UNKNOWN" -> "SAFE"
+              else -> sec.devRiskStatus
+            }
+            val nextSupply = if (mergedGmgn.info.totalSupply > 0.0) {
+              mergedGmgn.info.totalSupply
+            } else {
+              authInfo.totalSupply ?: 0.0
+            }
+            mergedGmgn = mergedGmgn.copy(
+              info = mergedGmgn.info.copy(totalSupply = nextSupply),
+              security = sec.copy(
+                isMintable = nextMintable,
+                isFreezable = nextFreezable,
+                mintAuthorityChecked = true,
+                freezeAuthorityChecked = true,
+                devRiskStatus = nextRiskStatus
+              )
+            )
+          }
+        }
+
+        val readiness = evaluateReadiness(mergedGmgn, req.fallbackMarketCapUsd)
+        val infoReady = sawUsableMint && readiness.infoReady
+        val securityReady = sawUsableMint && readiness.securityReady
+        val anyDataReady = infoReady || securityReady
+        if (anyDataReady) batchSawUsable = true
+
+        val isRateLimited = is429 && !anyDataReady
+        val isHttpError = !isRateLimited && (!isHttpSuccess || isCloudflareHtml)
+        val isEmpty200 = !isRateLimited && isHttpSuccess && !isCloudflareHtml && !anyDataReady
+
+        val resolvedInfo = mergedGmgn.info.copy(
+          symbol = mergedGmgn.info.symbol.ifBlank { req.fallbackSymbol },
+          totalSupply = if (anyDataReady) readiness.resolvedSupply else 0.0
+        )
+        val resolvedPool = mergedGmgn.pool.copy(
+          poolAddress = mergedGmgn.pool.poolAddress.ifBlank { req.poolAddressHint?.trim().orEmpty() },
+          dexName = mergedGmgn.pool.dexName.takeIf { it.isNotBlank() && !it.equals("Unknown", true) }
+            ?: req.fallbackPool.takeIf { it.isNotBlank() && !it.equals("Unknown", true) }
+            ?: "Unknown",
+          liquidityDepthUsd = if (anyDataReady) {
+            mergedGmgn.pool.liquidityDepthUsd.takeIf { it > 0.0 } ?: resolvedInfo.liquidity
+          } else {
+            0.0
+          }
+        )
+
+        val completedNames = linkedSetOf<String>().apply {
+          if (infoReady) add("TokenInfo & Pool")
+          if (securityReady) add("Security")
+        }
+        val effectiveHttpStatus = when {
+          isRateLimited -> 429
+          anyDataReady || (isHttpSuccess && !isCloudflareHtml) -> 200
+          else -> batchResp.httpCode
+        }
+        val previewBody = (mintJson ?: body).take(1_200)
+        val statuses = listOf(
+          EndpointFetchStatus(
+            key = "info",
+            label = "GMGN Info & Pool (Batch)",
+            url = batchSpec.fullUrl,
+            httpStatus = effectiveHttpStatus,
+            ok = infoReady,
+            hasData = infoReady,
+            responsePreview = previewBody,
+            contractAddress = req.mint
+          ),
+          EndpointFetchStatus(
+            key = "security",
+            label = "GMGN Security (Batch)",
+            url = batchSpec.fullUrl,
+            httpStatus = effectiveHttpStatus,
+            ok = securityReady,
+            hasData = securityReady,
+            responsePreview = previewBody,
+            contractAddress = req.mint
+          )
+        )
+        val didError = isRateLimited || isHttpError || isEmpty200
+        val finalStatus = when {
+          completedNames.size >= 2 -> SnapshotStatus.DONE
+          didError -> SnapshotStatus.ERROR
+          else -> SnapshotStatus.TIMEOUT_PARTIAL
+        }
+        val finalResult = mergedGmgn.copy(
+          contractAddress = req.mint,
+          info = resolvedInfo,
+          pool = resolvedPool,
+          isAnalyzing = false,
+          lastUpdatedAt = nowEndMs,
+          analysisSource = batchSourceTag,
+          snapshotStatus = finalStatus,
+          snapshotCompletedModules = completedNames.size,
+          snapshotTotalModules = 2,
+          snapshotElapsedMs = elapsedMs,
+          completedModuleNames = completedNames,
+          endpointStatuses = statuses
+        )
+        results[mintKey] = SnapshotOutcome(
+          mint = req.mint,
+          result = finalResult,
+          isTimeout = false,
+          didError = didError,
+          elapsedMs = elapsedMs,
+          completedModules = completedNames.size,
+          totalModules = 2,
+          endpointStatuses = statuses,
+          rawPayloadJson = mintJson ?: body,
+          isEmpty200 = isEmpty200
+        )
+      }
+
+      if (batchSawUsable && adaptivePenaltyLevel > 0) {
+        consecutiveSuccessForRecovery++
+        if (consecutiveSuccessForRecovery >= ADAPTIVE_RECOVERY_SUCCESS_COUNT) {
+          adaptivePenaltyLevel = (adaptivePenaltyLevel - 1).coerceAtLeast(0)
+          consecutiveSuccessForRecovery = 0
+        }
+      }
+    }
+
+    results
+  }
+
+  private fun mutilWindowBatchSpec(mints: List<String>): EndpointSpec = EndpointSpec(
+    lane = GmgnEndpointLane.MUTIL_WINDOW,
+    apiPath = GMGN_MUTIL_WINDOW_PATH,
+    fullUrl = "$GMGN_BASE_URL$GMGN_MUTIL_WINDOW_PATH",
+    method = "POST",
+    jsonBody = JSONObject().apply {
+      put("chain", "sol")
+      put("addresses", JSONArray(mints))
+    }.toString()
+  )
+
   private fun getCachedAuthority(mint: String, nowMs: Long = System.currentTimeMillis()): OnChainAuthorityInfo? {
     val cached = authorityCache[mint] ?: return null
     if (nowMs >= cached.expiresAtMs) {
@@ -543,17 +849,7 @@ class FastRestAnalystClient(
     return cached.info
   }
 
-  private suspend fun resolveAuthorityWithCache(mint: String): OnChainAuthorityInfo? {
-    val info = try {
-      if (onChainAuthorityLookup != null) {
-        onChainAuthorityLookup.invoke(mint)
-      } else {
-        fetchSolanaMintAuthorityViaRpc(mint)
-      }
-    } catch (_: Exception) {
-      null
-    } ?: return null
-
+  private fun cacheAuthorityEntry(mint: String, info: OnChainAuthorityInfo) {
     val now = System.currentTimeMillis()
     if (authorityCache.size >= MAX_AUTHORITY_CACHE_ENTRIES) {
       authorityCache.entries.removeIf { it.value.expiresAtMs <= now }
@@ -567,6 +863,85 @@ class FastRestAnalystClient(
       ACTIVE_AUTHORITY_CACHE_MS
     }
     authorityCache[mint] = CachedAuthority(info = info, expiresAtMs = now + ttl)
+  }
+
+  private suspend fun fetchMintsAuthorityBatch(mints: List<String>): Map<String, OnChainAuthorityInfo> {
+    if (mints.isEmpty()) return emptyMap()
+    val customLookup = onChainAuthorityLookup
+    if (customLookup != null) {
+      val resolved = linkedMapOf<String, OnChainAuthorityInfo>()
+      for (m in mints) {
+        val info = runCatching { customLookup.invoke(m) }.getOrNull() ?: continue
+        cacheAuthorityEntry(m, info)
+        resolved[m] = info
+      }
+      return resolved
+    }
+    if (System.currentTimeMillis() < rpcCooldownUntilMs) return emptyMap()
+    if (!paceOutboundRpcCall()) return emptyMap()
+
+    val payload = JSONObject().apply {
+      put("jsonrpc", "2.0")
+      put("id", 1)
+      put("method", "getMultipleAccounts")
+      put(
+        "params",
+        JSONArray()
+          .put(JSONArray(mints))
+          .put(
+            JSONObject()
+              .put("encoding", "jsonParsed")
+              .put("commitment", "confirmed")
+          )
+      )
+    }.toString()
+
+    return try {
+      val req = Request.Builder()
+        .url(SOLANA_MAINNET_BETA_RPC_URL)
+        .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+        .build()
+      rpcHttpClient.newCall(req).execute().use { resp ->
+        if (resp.code == 429) {
+          val retrySec = resp.header("Retry-After")?.trim()?.toLongOrNull()
+          val cooldown = (retrySec?.times(1_000L) ?: RPC_429_COOLDOWN_MS)
+            .coerceIn(RPC_429_COOLDOWN_MS, RPC_MAX_COOLDOWN_MS)
+          rpcCooldownUntilMs = maxOf(rpcCooldownUntilMs, System.currentTimeMillis() + cooldown)
+          return emptyMap()
+        }
+        if (!resp.isSuccessful) return emptyMap()
+        val body = resp.body?.string().orEmpty()
+        if (body.isBlank()) return emptyMap()
+        val errObj = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
+        if (errObj != null) {
+          val code = errObj.optInt("code", 0)
+          val msg = errObj.optString("message", "")
+          if (code == 429 || msg.contains("rate", ignoreCase = true) || msg.contains("limit", ignoreCase = true)) {
+            rpcCooldownUntilMs = maxOf(rpcCooldownUntilMs, System.currentTimeMillis() + RPC_429_COOLDOWN_MS)
+          }
+          return emptyMap()
+        }
+        val parsed = parseSolanaMintsBatchRpc(body, mints)
+        parsed.forEach { (mint, info) -> cacheAuthorityEntry(mint, info) }
+        parsed
+      }
+    } catch (_: Exception) {
+      emptyMap()
+    }
+  }
+
+  private suspend fun resolveAuthorityWithCache(mint: String): OnChainAuthorityInfo? {
+    val info = try {
+      if (onChainAuthorityLookup != null) {
+        onChainAuthorityLookup.invoke(mint)
+      } else {
+        fetchSolanaMintAuthorityViaRpc(mint)
+      }
+    } catch (_: Exception) {
+      null
+    } ?: return null
+
+    cacheAuthorityEntry(mint, info)
     return info
   }
 

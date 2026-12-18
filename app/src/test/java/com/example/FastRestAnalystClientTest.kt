@@ -855,4 +855,275 @@ class FastRestAnalystClientTest {
     assertEquals(AnalystDecision.REJECTED, noDexEval.decision)
     assertEquals("SKIP", noDexEval.signalAction)
   }
+
+  @Test
+  fun analyzeTokensBatchSendsSingleGmgnRequestIsolatesTokensAndRejectsMeteora() = runBlocking {
+    val pumpMint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val meteoraMint = "9zMMvK3P111111111111111111111111111111111Met"
+    val missingMint = "3mSSing111111111111111111111111111111111Miss"
+
+    val batchJson = """
+      {
+        "code": 0,
+        "msg": "success",
+        "data": [
+          {
+            "address": "$pumpMint",
+            "symbol": "PUMPOK",
+            "name": "Pump Okay",
+            "price": "0.00005",
+            "liquidity": "32000",
+            "total_supply": "1000000000",
+            "buys_1m": 60,
+            "sells_1m": 12,
+            "price_change_percent1m": 14.5,
+            "pool": {
+              "address": "PoolPump1111111111111111111111111111111111",
+              "dex": "pump_amm",
+              "liquidity": "32000"
+            },
+            "dev": {
+              "creator_token_status": "creator_close",
+              "creator_token_balance": "0"
+            },
+            "security": {
+              "top_10_holder_rate": "0.14",
+              "burn_status": "burn"
+            }
+          },
+          {
+            "address": "$meteoraMint",
+            "symbol": "METBAD",
+            "name": "Meteora Coin",
+            "price": "0.00009",
+            "liquidity": "55000",
+            "total_supply": "1000000000",
+            "buys_1m": 80,
+            "sells_1m": 15,
+            "price_change_percent1m": 22.0,
+            "launchpad": "pump",
+            "pool": {
+              "address": "PoolMet11111111111111111111111111111111111",
+              "dex": "meteora_dlmm",
+              "liquidity": "55000"
+            },
+            "dev": {
+              "creator_token_status": "creator_close",
+              "creator_token_balance": "0"
+            },
+            "security": {
+              "top_10_holder_rate": "0.12",
+              "burn_status": "burn",
+              "renounced_mint": true,
+              "renounced_freeze_account": true
+            }
+          }
+        ]
+      }
+    """.trimIndent()
+
+    var gmgnRequests = 0
+    var requestedUrl = ""
+    val authorityCalls = mutableListOf<String>()
+
+    val client = FastRestAnalystClient(
+      customTransport = object : FastRestAnalystClient.GmgnTokenTransport {
+        override suspend fun fetchTokenInfo(
+          mint: String,
+          url: String,
+          headers: Map<String, String>
+        ): FastRestAnalystClient.HttpOutcome {
+          gmgnRequests++
+          requestedUrl = url
+          return FastRestAnalystClient.HttpOutcome(body = batchJson, httpCode = 200)
+        }
+      },
+      onChainAuthorityLookup = { m ->
+        authorityCalls += m
+        FastRestAnalystClient.OnChainAuthorityInfo(
+          isMintable = false,
+          isFreezable = false,
+          totalSupply = 1_000_000_000.0
+        )
+      }
+    )
+
+    val outcomes = client.analyzeTokensBatch(
+      listOf(
+        FastRestAnalystClient.BatchTokenRequest(mint = pumpMint, fallbackSymbol = "PUMPOK", fallbackPool = "PumpSwap"),
+        FastRestAnalystClient.BatchTokenRequest(mint = meteoraMint, fallbackSymbol = "METBAD", fallbackPool = "Pump.fun"),
+        FastRestAnalystClient.BatchTokenRequest(mint = missingMint, fallbackSymbol = "MISS", fallbackPool = "PumpSwap")
+      )
+    )
+
+    assertEquals(1, gmgnRequests)
+    assertTrue(requestedUrl.contains("mutil_window_token_info"))
+    assertEquals(3, outcomes.size)
+    assertTrue(authorityCalls.contains(pumpMint))
+
+    val pumpOutcome = outcomes[pumpMint.lowercase(java.util.Locale.US)]!!
+    assertFalse(pumpOutcome.didError)
+    assertEquals("PumpSwap", pumpOutcome.result.pool.dexName)
+    assertEquals(32_000.0, pumpOutcome.result.info.liquidity, 0.1)
+    assertEquals(14.5, pumpOutcome.result.info.priceChange1mPct ?: 0.0, 0.01)
+    assertTrue(pumpOutcome.result.security.mintAuthorityChecked)
+    assertTrue(pumpOutcome.result.security.freezeAuthorityChecked)
+
+    val metOutcome = outcomes[meteoraMint.lowercase(java.util.Locale.US)]!!
+    assertFalse(metOutcome.didError)
+    assertEquals("Meteora", metOutcome.result.pool.dexName)
+    assertEquals(55_000.0, metOutcome.result.info.liquidity, 0.1)
+    assertEquals(22.0, metOutcome.result.info.priceChange1mPct ?: 0.0, 0.01)
+
+    val missingOutcome = outcomes[missingMint.lowercase(java.util.Locale.US)]!!
+    assertTrue(missingOutcome.isEmpty200)
+    assertTrue(missingOutcome.didError)
+    assertEquals(0, missingOutcome.completedModules)
+
+    val strictConfig = AgentConfig(
+      targetPool = TargetPool.PUMPSWAP,
+      allowedPools = setOf(TargetPool.PUMPSWAP, TargetPool.PUMPFUN)
+    )
+    val pumpEval = GmgnSignalMapper.mapOutcome(
+      mint = pumpMint,
+      fallbackSymbol = "PUMPOK",
+      fallbackPool = "PumpSwap",
+      outcome = pumpOutcome,
+      config = strictConfig,
+      securityJson = pumpOutcome.rawPayloadJson,
+      infoJson = pumpOutcome.rawPayloadJson
+    )
+    assertEquals(AnalystDecision.PASS, pumpEval.decision)
+
+    val metEval = GmgnSignalMapper.mapOutcome(
+      mint = meteoraMint,
+      fallbackSymbol = "METBAD",
+      fallbackPool = "Pump.fun",
+      outcome = metOutcome,
+      config = strictConfig,
+      securityJson = metOutcome.rawPayloadJson,
+      infoJson = metOutcome.rawPayloadJson
+    )
+    assertEquals("Meteora", metEval.market.pool)
+    assertEquals(AnalystDecision.REJECTED, metEval.decision)
+    assertTrue(metEval.reasons.any { it.contains("excluded by filter", ignoreCase = true) })
+  }
+
+  @Test
+  fun analyzeTokensBatchHandles429CooldownAndMintKeyedPayloads() = runBlocking {
+    val mintA = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val mintB = "9zMMvK3P111111111111111111111111111111111Met"
+
+    // Verify mint-keyed map splitting does not cross-contaminate sibling pools
+    val mapPayload = """
+      {
+        "code": 0,
+        "msg": "success",
+        "data": {
+          "$mintA": {
+            "symbol": "AAAA",
+            "price": 0.0001,
+            "liquidity": 25000,
+            "pool": { "dex": "pump_amm", "liquidity": 25000 }
+          },
+          "$mintB": {
+            "symbol": "BBBB",
+            "price": 0.0002,
+            "liquidity": 45000,
+            "pool": { "dex": "meteora_dbc", "liquidity": 45000 }
+          }
+        }
+      }
+    """.trimIndent()
+    val split = GmgnJsonAnalystParser.extractBatchTokenPayloads(mapPayload, listOf(mintA, mintB))
+    assertEquals(2, split.size)
+    val parsedA = GmgnJsonAnalystParser.parseAndMerge(
+      TokenAnalysisResult(contractAddress = mintA),
+      "https://gmgn.ai/api/v1/mutil_window_token_info",
+      split[mintA.lowercase(java.util.Locale.US)]!!,
+      0.0
+    )
+    val parsedB = GmgnJsonAnalystParser.parseAndMerge(
+      TokenAnalysisResult(contractAddress = mintB),
+      "https://gmgn.ai/api/v1/mutil_window_token_info",
+      split[mintB.lowercase(java.util.Locale.US)]!!,
+      0.0
+    )
+    assertEquals("PumpSwap", parsedA.pool.dexName)
+    assertEquals("Meteora", parsedB.pool.dexName)
+
+    var requests = 0
+    val client429 = FastRestAnalystClient(
+      customTransport = object : FastRestAnalystClient.GmgnTokenTransport {
+        override suspend fun fetchTokenInfo(mint: String, url: String, headers: Map<String, String>): FastRestAnalystClient.HttpOutcome {
+          requests++
+          return FastRestAnalystClient.HttpOutcome(body = "Too Many Requests", httpCode = 429)
+        }
+      }
+    )
+    val out429 = client429.analyzeTokensBatch(
+      listOf(
+        FastRestAnalystClient.BatchTokenRequest(mint = mintA, fallbackSymbol = "AAAA"),
+        FastRestAnalystClient.BatchTokenRequest(mint = mintB, fallbackSymbol = "BBBB")
+      )
+    )
+    assertEquals(1, requests)
+    assertEquals(2, out429.size)
+    assertTrue(out429.values.all { it.didError && it.endpointStatuses.any { st -> st.httpStatus == 429 } })
+    assertEquals(1, client429.currentAdaptivePenaltyLevel())
+    assertTrue(client429.currentCooldownRemainingMs() in 10_000L..FastRestAnalystClient.RATE_LIMIT_429_COOLDOWN_MS)
+  }
+
+  @Test
+  fun parseSolanaMintsBatchRpcDecodesMultipleAccountsAndNullSlots() {
+    val mintA = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val mintMissing = "3mSSing111111111111111111111111111111111Miss"
+    val mintB = "9zMMvK3P111111111111111111111111111111111Met"
+    val rpcBody = """
+      {
+        "jsonrpc": "2.0",
+        "result": {
+          "context": { "slot": 123456 },
+          "value": [
+            {
+              "data": {
+                "parsed": {
+                  "info": {
+                    "mintAuthority": null,
+                    "freezeAuthority": null,
+                    "supply": "1000000000000000",
+                    "decimals": 6
+                  }
+                }
+              }
+            },
+            null,
+            {
+              "data": {
+                "parsed": {
+                  "info": {
+                    "mintAuthority": "MintAuth1111111111111111111111111111111111",
+                    "freezeAuthority": null,
+                    "supply": "500000000000",
+                    "decimals": 9
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "id": 1
+      }
+    """.trimIndent()
+
+    val decoded = FastRestAnalystClient.parseSolanaMintsBatchRpc(rpcBody, listOf(mintA, mintMissing, mintB))
+    assertEquals(2, decoded.size)
+    assertEquals(false, decoded[mintA]?.isMintable)
+    assertEquals(false, decoded[mintA]?.isFreezable)
+    assertEquals(1_000_000_000.0, decoded[mintA]?.totalSupply ?: 0.0, 0.01)
+    assertFalse(decoded.containsKey(mintMissing))
+    assertEquals(true, decoded[mintB]?.isMintable)
+    assertEquals(false, decoded[mintB]?.isFreezable)
+    assertEquals(500.0, decoded[mintB]?.totalSupply ?: 0.0, 0.01)
+  }
 }

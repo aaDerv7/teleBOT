@@ -86,6 +86,97 @@ object GmgnJsonAnalystParser {
     ): TokenAnalysisResult = parseIfNonEmpty(current, url, rawJson, previousPrice).second
 
     /**
+     * Splits a multi-token GMGN batch payload (e.g. `POST /api/v1/mutil_window_token_info`) into
+     * isolated per-mint single-token JSON strings (`{"code":0,"msg":"success","data":...}`) so
+     * sibling token nodes (`pool`, `security`, `signals`) never leak across mints during parsing.
+     */
+    fun extractBatchTokenPayloads(
+        rawJson: String,
+        targetMints: List<String>
+    ): Map<String, String> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty() || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) {
+            return emptyMap()
+        }
+        val cleanTargets = targetMints.mapNotNull { m ->
+            m.trim().takeIf { it.isNotEmpty() }
+        }
+        if (cleanTargets.isEmpty()) return emptyMap()
+        val canonicalByLower = cleanTargets.associateBy { it.lowercase(Locale.US) }
+
+        return try {
+            val rootObj = if (trimmed.startsWith("{")) JSONObject(trimmed) else null
+            val rootArr = if (trimmed.startsWith("[")) JSONArray(trimmed) else null
+            if (isEmptyOrNullParsedRoot(rootObj, rootArr)) return emptyMap()
+
+            val out = linkedMapOf<String, String>()
+
+            fun recordCandidate(obj: JSONObject, explicitKeyMint: String? = null) {
+                val candidateMints = sequenceOf(
+                    explicitKeyMint,
+                    optText(obj, listOf("token_address", "base_address", "token_mint", "mint", "address"))
+                ).mapNotNull { raw ->
+                    raw?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                }
+                val matchedMint = candidateMints
+                    .mapNotNull { canonicalByLower[it.lowercase(Locale.US)] }
+                    .firstOrNull()
+                    ?: return
+                val lowerKey = matchedMint.lowercase(Locale.US)
+                if (out.containsKey(lowerKey)) return
+
+                val wrappedData = JSONObject(obj.toString())
+                if (!wrappedData.has("address") || wrappedData.optString("address").isBlank()) {
+                    wrappedData.put("address", matchedMint)
+                }
+                val singleDoc = JSONObject().apply {
+                    put("code", 0)
+                    put("msg", "success")
+                    put("data", wrappedData)
+                }.toString()
+                out[lowerKey] = singleDoc
+            }
+
+            fun inspectArray(arr: JSONArray) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    recordCandidate(item)
+                }
+            }
+
+            if (rootArr != null) {
+                inspectArray(rootArr)
+            } else if (rootObj != null) {
+                val dataArr = rootObj.optJSONArray("data")
+                val dataObj = rootObj.optJSONObject("data")
+                when {
+                    dataArr != null -> inspectArray(dataArr)
+                    dataObj != null -> {
+                        val nestedArr = listOf("list", "tokens", "rows", "items")
+                            .firstNotNullOfOrNull { dataObj.optJSONArray(it) }
+                        if (nestedArr != null) {
+                            inspectArray(nestedArr)
+                        } else {
+                            // Either a single token object OR a map keyed by mint address
+                            recordCandidate(dataObj)
+                            val keys = dataObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val child = dataObj.optJSONObject(k) ?: continue
+                                recordCandidate(child, explicitKeyMint = k)
+                            }
+                        }
+                    }
+                    else -> recordCandidate(rootObj)
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    /**
      * Single-pass parser returning `(isEmptyOrErrorPayload, mergedResult)` so callers avoid
      * decoding the GMGN JSON payload multiple times on the hot path.
      */

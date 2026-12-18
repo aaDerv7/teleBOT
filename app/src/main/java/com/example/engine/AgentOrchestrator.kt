@@ -3,6 +3,7 @@ package com.example.engine
 import android.content.Context
 import android.view.ViewGroup
 
+import com.example.SnapshotOutcome
 import com.example.data.local.PositionEntity
 import com.example.data.local.TradeExecutionEntity
 import com.example.data.local.TradeLifecycleSnapshotEntity
@@ -169,6 +170,11 @@ internal class AnalystPriorityIntakeQueue(
     true
   }
 
+  sealed class AnalystWorkItem {
+    data class Migration(val signal: NewPairSignal) : AnalystWorkItem()
+    data class ScoutBatch(val signals: List<NewPairSignal>) : AnalystWorkItem()
+  }
+
   suspend fun receiveNext(): NewPairSignal? {
     while (true) {
       synchronized(lock) {
@@ -176,6 +182,30 @@ internal class AnalystPriorityIntakeQueue(
         if (next != null) {
           inQueueByMint.remove(next.contractAddress.trim().lowercase(Locale.US))
           return next
+        }
+      }
+      val woken = wakeupSignal.receiveCatching()
+      if (woken.isClosed) return null
+    }
+  }
+
+  suspend fun receiveNextBatch(maxScoutBatchSize: Int = 8): AnalystWorkItem? {
+    val safeBatchSize = maxScoutBatchSize.coerceAtLeast(1)
+    while (true) {
+      synchronized(lock) {
+        val migration = migrations.removeFirstOrNull()
+        if (migration != null) {
+          inQueueByMint.remove(migration.contractAddress.trim().lowercase(Locale.US))
+          return AnalystWorkItem.Migration(migration)
+        }
+        if (scoutCandidates.isNotEmpty()) {
+          val batch = ArrayList<NewPairSignal>(minOf(safeBatchSize, scoutCandidates.size))
+          while (batch.size < safeBatchSize && scoutCandidates.isNotEmpty()) {
+            val next = scoutCandidates.removeFirst()
+            inQueueByMint.remove(next.contractAddress.trim().lowercase(Locale.US))
+            batch += next
+          }
+          return AnalystWorkItem.ScoutBatch(batch)
         }
       }
       val woken = wakeupSignal.receiveCatching()
@@ -436,10 +466,10 @@ class AgentOrchestrator(
     gmgnSessionManager?.warmUp()
     fastRestAnalyst.warmUpConnections()
 
-    // Unified GMGN Analyst Worker: Semaphore(1), 1 Coin = 1 Request @ ~3 RPS with 12s hold on HTTP 429.
+    // Unified GMGN Analyst Worker: Semaphore(1), migrations 1-on-1 priority, Scout batches up to 8 via mutil_window.
     val gmgnAnalystDispatcherJob = scope.launch {
       while (isActive) {
-        val candidate = analystIntakeQueue.receiveNext() ?: break
+        val workItem = analystIntakeQueue.receiveNextBatch(FastRestAnalystClient.MAX_MUTIL_WINDOW_BATCH_SIZE) ?: break
         queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
         queuedRestCounter.set(analystIntakeQueue.scoutSize())
         refreshSnapshotStatusBanner()
@@ -454,26 +484,51 @@ class AgentOrchestrator(
           }
           if (stoppingInProgress || !_currentConfig.value.engineEnabled) return@withPermit
 
-          val isMigration = candidate.isPumpPortalMigration || candidate.migrationSignature != null
-          if (isMigration) activeGmgnCounter.incrementAndGet() else activeRestCounter.incrementAndGet()
-          activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (GMGN)"
-          refreshSnapshotStatusBanner(
-            activeSymbol = candidate.symbol,
-            progressText = "GMGN Direct (adaptive)"
-          )
           var hit429 = false
-          try {
-            hit429 = beginGmgnCandidate(candidate, _currentConfig.value)
-          } finally {
-            activeSnapshotLabels.remove(candidate.contractAddress)
-            if (isMigration) {
-              activeGmgnCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
-            } else {
-              activeRestCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+          var logMint: String? = null
+          when (workItem) {
+            is AnalystPriorityIntakeQueue.AnalystWorkItem.Migration -> {
+              val candidate = workItem.signal
+              logMint = candidate.contractAddress
+              activeGmgnCounter.incrementAndGet()
+              activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (GMGN)"
+              refreshSnapshotStatusBanner(
+                activeSymbol = candidate.symbol,
+                progressText = "GMGN Direct (migration)"
+              )
+              try {
+                hit429 = beginGmgnCandidate(candidate, _currentConfig.value)
+              } finally {
+                activeSnapshotLabels.remove(candidate.contractAddress)
+                activeGmgnCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+                queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
+                queuedRestCounter.set(analystIntakeQueue.scoutSize())
+                refreshSnapshotStatusBanner()
+              }
             }
-            queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
-            queuedRestCounter.set(analystIntakeQueue.scoutSize())
-            refreshSnapshotStatusBanner()
+            is AnalystPriorityIntakeQueue.AnalystWorkItem.ScoutBatch -> {
+              val batch = workItem.signals
+              logMint = batch.firstOrNull()?.contractAddress
+              activeRestCounter.addAndGet(batch.size)
+              batch.forEach { sig ->
+                activeSnapshotLabels[sig.contractAddress] = "${sig.symbol} (GMGN Batch)"
+              }
+              val firstSym = batch.firstOrNull()?.symbol.orEmpty()
+              val batchLabel = if (batch.size > 1) "$firstSym +${batch.size - 1}" else firstSym
+              refreshSnapshotStatusBanner(
+                activeSymbol = batchLabel,
+                progressText = "GMGN Batch (${batch.size} coins)"
+              )
+              try {
+                hit429 = beginGmgnScoutBatch(batch, _currentConfig.value)
+              } finally {
+                batch.forEach { sig -> activeSnapshotLabels.remove(sig.contractAddress) }
+                activeRestCounter.updateAndGet { (it - batch.size).coerceAtLeast(0) }
+                queuedGmgnCounter.set(analystIntakeQueue.migrationSize())
+                queuedRestCounter.set(analystIntakeQueue.scoutSize())
+                refreshSnapshotStatusBanner()
+              }
+            }
           }
           if (hit429) {
             val backoffMs = maxOf(
@@ -484,7 +539,7 @@ class AgentOrchestrator(
               AgentType.ANALYST,
               LogLevel.WARN,
               "GMGN HTTP 429 • Holding Analyst worker for ${backoffMs / 1000L}s before resuming queue",
-              candidate.contractAddress
+              logMint
             )
             delay(backoffMs)
           } else {
@@ -608,11 +663,11 @@ class AgentOrchestrator(
             }
           }
           if (submitted > 0) {
-            val paceLabel = "3 RPS"
+            val paceLabel = "batch ≤${FastRestAnalystClient.MAX_MUTIL_WINDOW_BATCH_SIZE}"
             repository.addLog(
               AgentType.SCOUT,
               LogLevel.INFO,
-              "SCOUT BULK QUEUED • +$submitted/${discovered.size} trending coins • background queue ${analystIntakeQueue.scoutSize()}/60 @ $paceLabel"
+              "SCOUT BULK QUEUED • +$submitted/${discovered.size} trending coins • background queue ${analystIntakeQueue.scoutSize()}/60 ($paceLabel)"
             )
           } else if (nowMs - lastEmptyScanLogAtMs >= EMPTY_SCOUT_LOG_INTERVAL_MS) {
             lastEmptyScanLogAtMs = nowMs
@@ -982,11 +1037,7 @@ class AgentOrchestrator(
     )
   }
 
-  /**
-   * Executes a single GMGN token analysis request (1 Coin = 1 Request).
-   * Returns `true` if GMGN returned HTTP 429 so the worker holds for 12_000ms.
-   */
-  private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig): Boolean {
+  private suspend fun validateCandidateReadyForAnalyst(candidate: NewPairSignal, config: AgentConfig): Boolean {
     if (stoppingInProgress || !config.engineEnabled) {
       recordGmgnSkipped(candidate, "Bot stopping or disabled before Analyst started")
       return false
@@ -1005,6 +1056,15 @@ class AgentOrchestrator(
       recordGmgnSkipped(candidate, "Candidate expired in queue before Analyst started")
       return false
     }
+    return true
+  }
+
+  /**
+   * Executes a single GMGN token analysis request (1 Coin = 1 Request).
+   * Returns `true` if GMGN returned HTTP 429 so the worker holds backoff.
+   */
+  private suspend fun beginGmgnCandidate(candidate: NewPairSignal, config: AgentConfig): Boolean {
+    if (!validateCandidateReadyForAnalyst(candidate, config)) return false
 
     val outcome = try {
       fastRestAnalyst.analyzeToken(
@@ -1027,6 +1087,71 @@ class AgentOrchestrator(
       return false
     }
 
+    return processAnalystOutcome(candidate, config, outcome)
+  }
+
+  /**
+   * Analyzes up to 8 Scout trending candidates in **1** GMGN `mutil_window_token_info` request
+   * alongside **1** Solana RPC `getMultipleAccounts` batch call.
+   * Returns `true` if GMGN returned HTTP 429 so the worker holds backoff.
+   */
+  private suspend fun beginGmgnScoutBatch(candidates: List<NewPairSignal>, config: AgentConfig): Boolean {
+    val readyCandidates = ArrayList<NewPairSignal>(candidates.size)
+    for (candidate in candidates) {
+      if (validateCandidateReadyForAnalyst(candidate, config)) {
+        readyCandidates += candidate
+      }
+    }
+    if (readyCandidates.isEmpty()) return false
+    if (readyCandidates.size == 1) {
+      return beginGmgnCandidate(readyCandidates.first(), config)
+    }
+
+    val outcomesByMint = try {
+      fastRestAnalyst.analyzeTokensBatch(
+        readyCandidates.map { candidate ->
+          FastRestAnalystClient.BatchTokenRequest(
+            mint = candidate.contractAddress,
+            fallbackSymbol = candidate.symbol,
+            fallbackPool = candidate.pool,
+            poolAddressHint = candidate.poolAddressHint,
+            fallbackPriceUsd = candidate.priceUsd,
+            fallbackLiquidityUsd = candidate.liquidityUsd,
+            fallbackMarketCapUsd = candidate.marketCapUsd,
+            fallbackBuysCount = candidate.buysCount,
+            fallbackSellsCount = candidate.sellsCount,
+            fallbackVolumeUsd = candidate.volumeUsd
+          )
+        }
+      )
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      for (candidate in readyCandidates) {
+        recordGmgnSkipped(candidate, "GMGN Batch Analyst error • ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}")
+      }
+      return false
+    }
+
+    var anyHit429 = false
+    for (candidate in readyCandidates) {
+      val outcome = outcomesByMint[candidate.contractAddress.trim().lowercase(Locale.US)]
+      if (outcome == null) {
+        recordGmgnSkipped(candidate, "GMGN batch result missing for token")
+        continue
+      }
+      if (processAnalystOutcome(candidate, _currentConfig.value, outcome)) {
+        anyHit429 = true
+      }
+    }
+    return anyHit429
+  }
+
+  private suspend fun processAnalystOutcome(
+    candidate: NewPairSignal,
+    config: AgentConfig,
+    outcome: SnapshotOutcome
+  ): Boolean {
     val hit429 = outcome.endpointStatuses.any { it.httpStatus == 429 }
     if (hit429) {
       recordGmgnSkipped(candidate, "GMGN HTTP 429 rate limit • worker paused 12s")
