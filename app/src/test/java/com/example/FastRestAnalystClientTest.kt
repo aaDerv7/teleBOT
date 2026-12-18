@@ -614,4 +614,156 @@ class FastRestAnalystClientTest {
     assertTrue(dangerMapped.reasons.any { it.contains("Mint authority active", ignoreCase = true) })
     assertTrue(dangerMapped.reasons.any { it.contains("Freeze authority active", ignoreCase = true) })
   }
+
+  @Test
+  fun parseSolanaMintAccountRpcDecodesAuthoritiesAndTotalSupply() {
+    val renouncedBody = """
+      {
+        "jsonrpc": "2.0",
+        "result": {
+          "context": { "slot": 123456 },
+          "value": {
+            "data": {
+              "parsed": {
+                "info": {
+                  "mintAuthority": null,
+                  "freezeAuthority": null,
+                  "supply": "1000000000000000",
+                  "decimals": 6
+                }
+              }
+            }
+          }
+        },
+        "id": 1
+      }
+    """.trimIndent()
+    val renounced = FastRestAnalystClient.parseSolanaMintAccountRpc(renouncedBody)
+    assertEquals(false, renounced?.isMintable)
+    assertEquals(false, renounced?.isFreezable)
+    assertEquals(1_000_000_000.0, renounced?.totalSupply ?: 0.0, 0.01)
+
+    val activeBody = """
+      {
+        "jsonrpc": "2.0",
+        "result": {
+          "value": {
+            "data": {
+              "parsed": {
+                "info": {
+                  "mintAuthority": "MintAuth1111111111111111111111111111111111",
+                  "freezeAuthority": "FreezeAuth11111111111111111111111111111111",
+                  "supply": "500000000000",
+                  "decimals": 9
+                }
+              }
+            }
+          }
+        },
+        "id": 1
+      }
+    """.trimIndent()
+    val active = FastRestAnalystClient.parseSolanaMintAccountRpc(activeBody)
+    assertEquals(true, active?.isMintable)
+    assertEquals(true, active?.isFreezable)
+    assertEquals(500.0, active?.totalSupply ?: 0.0, 0.01)
+
+    assertEquals(null, FastRestAnalystClient.parseSolanaMintAccountRpc("""{"error":{"code":429,"message":"Too many requests"}}"""))
+    assertEquals(null, FastRestAnalystClient.parseSolanaMintAccountRpc(""))
+    assertEquals("https://api.mainnet-beta.solana.com", FastRestAnalystClient.SOLANA_MAINNET_BETA_RPC_URL)
+    assertEquals(200L, FastRestAnalystClient.RPC_MIN_INTERVAL_MS)
+  }
+
+  @Test
+  fun parallelAuthorityLookupRunsConcurrentlyWithoutWaitingForGmgn() = runBlocking {
+    val mint = "2eqFvLZT11111111111111111111111111111VgETCH"
+    val gmgnJsonWithoutAuthority = """
+      {
+        "code": 0,
+        "msg": "success",
+        "data": {
+          "address": "$mint",
+          "symbol": "PAR",
+          "name": "Parallel Token",
+          "price": "0.00005",
+          "liquidity": "30000",
+          "total_supply": "1000000000",
+          "buys_1m": 40,
+          "sells_1m": 10,
+          "price_change_percent1m": 14.5,
+          "pool_info": {
+            "address": "PoolPar1111111111111111111111111111111111",
+            "dex_name": "pump_amm",
+            "liquidity": "30000"
+          },
+          "dev": {
+            "creator_token_status": "creator_close",
+            "creator_token_balance": "0"
+          },
+          "security": {
+            "top_10_holder_rate": 0.14,
+            "burn_status": "burn"
+          }
+        }
+      }
+    """.trimIndent()
+    var rpcStartedBeforeGmgnFinished = false
+    var gmgnFinished = false
+    val transport = object : FastRestAnalystClient.GmgnTokenTransport {
+      override suspend fun fetchTokenInfo(
+        mint: String,
+        url: String,
+        headers: Map<String, String>
+      ): FastRestAnalystClient.HttpOutcome {
+        kotlinx.coroutines.delay(50L)
+        gmgnFinished = true
+        return FastRestAnalystClient.HttpOutcome(body = gmgnJsonWithoutAuthority, httpCode = 200)
+      }
+    }
+
+    val outcome = FastRestAnalystClient(
+      customTransport = transport,
+      onChainAuthorityLookup = {
+        rpcStartedBeforeGmgnFinished = !gmgnFinished
+        FastRestAnalystClient.OnChainAuthorityInfo(isMintable = false, isFreezable = false, totalSupply = 1_000_000_000.0)
+      }
+    ).analyzeToken(mint = mint, fallbackSymbol = "PAR")
+
+    assertTrue(rpcStartedBeforeGmgnFinished)
+    assertTrue(outcome.result.security.mintAuthorityChecked)
+    assertTrue(outcome.result.security.freezeAuthorityChecked)
+    assertFalse(outcome.result.security.isMintable)
+    assertFalse(outcome.result.security.isFreezable)
+  }
+
+  @Test
+  fun adaptivePacingSlowsDownOn429AndRecoversAfterClean2xx() = runBlocking {
+    val mint = "2eqFvLZT11111111111111111111111111111VgETCH"
+    var nextCode = 429
+    val transport = object : FastRestAnalystClient.GmgnTokenTransport {
+      override suspend fun fetchTokenInfo(
+        mint: String,
+        url: String,
+        headers: Map<String, String>
+      ) = if (nextCode == 429) {
+        FastRestAnalystClient.HttpOutcome(body = "Too Many Requests", httpCode = 429)
+      } else {
+        FastRestAnalystClient.HttpOutcome(body = sampleGmgnJson(mint, symbol = "REC"), httpCode = 200)
+      }
+    }
+
+    val client = FastRestAnalystClient(customTransport = transport)
+    assertEquals(FastRestAnalystClient.MIN_PACING_DELAY_MS, client.currentMinPacingIntervalMs())
+
+    client.analyzeToken(mint = mint)
+    val slowedOnce = client.currentMinPacingIntervalMs()
+    assertEquals(FastRestAnalystClient.MIN_PACING_DELAY_MS + FastRestAnalystClient.ADAPTIVE_PENALTY_STEP_MS, slowedOnce)
+    assertTrue(client.recommendedPacingDelayMs() >= slowedOnce)
+
+    nextCode = 200
+    repeat(FastRestAnalystClient.ADAPTIVE_RECOVERY_SUCCESS_COUNT) {
+      client.analyzeToken(mint = mint)
+    }
+    assertEquals(FastRestAnalystClient.MIN_PACING_DELAY_MS, client.currentMinPacingIntervalMs())
+  }
 }

@@ -449,7 +449,7 @@ class AgentOrchestrator(
 
           val cooldownMs = fastRestAnalyst.currentCooldownRemainingMs()
           if (cooldownMs > 0L) {
-            delay(minOf(cooldownMs, FastRestAnalystClient.RATE_LIMIT_429_COOLDOWN_MS))
+            delay(cooldownMs)
           }
           if (stoppingInProgress || !_currentConfig.value.engineEnabled) return@withPermit
 
@@ -458,7 +458,7 @@ class AgentOrchestrator(
           activeSnapshotLabels[candidate.contractAddress] = "${candidate.symbol} (GMGN)"
           refreshSnapshotStatusBanner(
             activeSymbol = candidate.symbol,
-            progressText = "GMGN Direct (~3 RPS)"
+            progressText = "GMGN Direct (adaptive)"
           )
           var hit429 = false
           try {
@@ -487,7 +487,7 @@ class AgentOrchestrator(
             )
             delay(backoffMs)
           } else {
-            delay(Random.nextLong(FastRestAnalystClient.MIN_PACING_DELAY_MS, FastRestAnalystClient.MAX_PACING_DELAY_MS + 1L))
+            delay(fastRestAnalyst.recommendedPacingDelayMs())
           }
         }
       }

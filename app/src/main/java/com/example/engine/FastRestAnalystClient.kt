@@ -11,12 +11,12 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.pow
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -26,19 +26,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.pow
 
 /**
- * GMGN Direct HTTPS / Idle-WebView Analyst Client (1 Coin = 1 GMGN Request in steady state).
+ * GMGN Direct HTTPS / Idle-WebView Analyst Client (1 Coin = 1 GMGN Request in steady state)
+ * paired with parallel `api.mainnet-beta.solana.com` Mint/Freeze Authority & totalSupply lookup.
  *
- * - Runs on-chain Solana SPL / Token-2022 `getAccountInfo` (`jsonParsed`, `processed` commitment)
- *   in parallel at `t = 0ms` with the single GMGN WebView `window.fetch()` call so both
- *   Mint Authority and Freeze Authority are resolved authoritatively without extra latency or
- *   extra GMGN requests.
+ * - Runs `api.mainnet-beta.solana.com` concurrently with (or slightly ahead of) GMGN at up to
+ *   5 RPS (`200ms` spacing) with in-memory caching so authority checks add zero latency.
+ * - Makes zero Solana PublicNode RPC requests so PublicNode rate-limit quota remains 100%
+ *   dedicated to RISK monitoring.
  * - On cold start, probes `/defi/quotation/v1/tokens/sol/{mint}` and
- *   `/api/v1/mutil_window_token_info` in parallel (1 RTT) and locks [preferredLane] to the richer
+ *   `/api/v1/mutil_window_token_info` (or `token_info`) and locks [preferredLane] to the richer
  *   route so every subsequent token executes strictly 1 GMGN request.
  * - Never seeds Scout/DexScreener fallback price or liquidity before checking GMGN parsing,
  *   preventing empty/error GMGN responses from appearing as `1/2 modules` TokenInfo snapshots.
@@ -47,6 +45,7 @@ class FastRestAnalystClient(
   private val sessionManagerProvider: () -> GmgnSessionManager? = { null },
   private val customTransport: GmgnTokenTransport? = null,
   private val httpClient: OkHttpClient = defaultOkHttpClient(),
+  private val rpcHttpClient: OkHttpClient = defaultRpcOkHttpClient(),
   private val onChainAuthorityLookup: (suspend (String) -> OnChainAuthorityInfo?)? = null
 ) {
   interface GmgnTokenTransport {
@@ -99,23 +98,66 @@ class FastRestAnalystClient(
     const val GMGN_QUOTATION_TOKENS_PATH_PREFIX = "/defi/quotation/v1/tokens/sol/"
     const val GMGN_MUTIL_WINDOW_PATH = "/api/v1/mutil_window_token_info?from_app=gmgn&app_lang=en"
     const val RATE_LIMIT_429_COOLDOWN_MS = 12_000L
-    const val MIN_PACING_DELAY_MS = 220L
-    const val MAX_PACING_DELAY_MS = 330L
+    const val MIN_PACING_DELAY_MS = 380L
+    const val MAX_PACING_DELAY_MS = 520L
+    const val ADAPTIVE_PENALTY_STEP_MS = 250L
+    const val ADAPTIVE_MAX_PENALTY_LEVEL = 4
+    const val ADAPTIVE_RECOVERY_SUCCESS_COUNT = 6
+    const val SOLANA_MAINNET_BETA_RPC_URL = "https://api.mainnet-beta.solana.com"
+    const val RPC_MIN_INTERVAL_MS = 200L // 5 RPS cap for mainnet-beta authority lookups
+    const val RPC_429_COOLDOWN_MS = 10_000L
 
+    private const val RPC_MAX_COOLDOWN_MS = 30_000L
     private const val IMMUTABLE_AUTHORITY_CACHE_MS = 300_000L
     private const val ACTIVE_AUTHORITY_CACHE_MS = 20_000L
     private const val MAX_AUTHORITY_CACHE_ENTRIES = 500
     private const val TOTAL_AUTHORITY_WAIT_BUDGET_MS = 180L
     private const val MIN_RPC_TAIL_WAIT_MS = 60L
 
-    private val SOLANA_RPC_URLS = listOf(
-      "https://solana-rpc.publicnode.com"
-    )
-
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     fun tokenInfoUrl(mint: String): String = "$GMGN_TOKEN_INFO_URL_PREFIX${mint.trim()}"
     fun tokenInfoPath(mint: String): String = "$GMGN_TOKEN_INFO_PATH_PREFIX${mint.trim()}"
+
+    internal fun parseSolanaMintAccountRpc(body: String): OnChainAuthorityInfo? {
+      if (body.isBlank()) return null
+      return try {
+        val root = JSONObject(body)
+        if (root.optJSONObject("error") != null) return null
+        val value = root.optJSONObject("result")?.optJSONObject("value") ?: return null
+        val info = value.optJSONObject("data")
+          ?.optJSONObject("parsed")
+          ?.optJSONObject("info")
+          ?: return null
+
+        val mintAuthority = info.opt("mintAuthority")
+          ?.takeUnless { it === JSONObject.NULL }
+          ?.toString()
+          ?.trim()
+          ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        val freezeAuthority = info.opt("freezeAuthority")
+          ?.takeUnless { it === JSONObject.NULL }
+          ?.toString()
+          ?.trim()
+          ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+        val rawSupply = info.optString("supply", "").trim().toDoubleOrNull()
+        val decimals = info.optInt("decimals", -1)
+        val totalSupply = if (rawSupply != null && rawSupply > 0.0 && decimals in 0..18) {
+          rawSupply / 10.0.pow(decimals)
+        } else {
+          null
+        }
+
+        OnChainAuthorityInfo(
+          isMintable = mintAuthority != null,
+          isFreezable = freezeAuthority != null,
+          totalSupply = totalSupply
+        )
+      } catch (_: Exception) {
+        null
+      }
+    }
 
     private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
       .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
@@ -125,29 +167,31 @@ class FastRestAnalystClient(
       .retryOnConnectionFailure(true)
       .build()
 
-    private fun defaultRpcHttpClient(): OkHttpClient = OkHttpClient.Builder()
-      .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-      .connectTimeout(1_000, TimeUnit.MILLISECONDS)
-      .readTimeout(1_200, TimeUnit.MILLISECONDS)
-      .callTimeout(1_800, TimeUnit.MILLISECONDS)
+    private fun defaultRpcOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+      .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+      .connectTimeout(1_200, TimeUnit.MILLISECONDS)
+      .readTimeout(1_600, TimeUnit.MILLISECONDS)
+      .callTimeout(2_000, TimeUnit.MILLISECONDS)
       .retryOnConnectionFailure(true)
       .build()
   }
 
-  private val rpcHttpClient: OkHttpClient by lazy { defaultRpcHttpClient() }
-  private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private val rpcWarmStarted = AtomicBoolean(false)
-  private val rpcIndex = AtomicInteger(0)
-  private val rpcEndpointCooldownUntilMs = ConcurrentHashMap<String, Long>()
   private val authorityCache = ConcurrentHashMap<String, CachedAuthority>()
+  private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   private val inFlightMutex = Mutex()
   private val inFlightAnalyses = HashMap<String, CompletableDeferred<SnapshotOutcome>>()
   private val gmgnRequestPaceMutex = Mutex()
   @Volatile private var lastGmgnOutboundAtMs = 0L
+  private val rpcPaceMutex = Mutex()
+  @Volatile private var lastRpcOutboundAtMs = 0L
+  @Volatile private var rpcCooldownUntilMs = 0L
+  @Volatile private var rpcWarmStarted = false
 
   @Volatile private var rateLimitCooldownUntilMs = 0L
   @Volatile private var consecutive429Count = 0
+  @Volatile private var adaptivePenaltyLevel = 0
+  @Volatile private var consecutiveSuccessForRecovery = 0
   @Volatile private var preferredLane: GmgnEndpointLane = GmgnEndpointLane.QUOTATION_TOKENS
   @Volatile private var laneLocked: Boolean = false
 
@@ -157,21 +201,33 @@ class FastRestAnalystClient(
   fun currentRugCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
     currentCooldownRemainingMs(nowMs)
 
+  internal fun currentAdaptivePenaltyLevel(): Int = adaptivePenaltyLevel
+
+  fun currentMinPacingIntervalMs(): Long =
+    MIN_PACING_DELAY_MS + (adaptivePenaltyLevel * ADAPTIVE_PENALTY_STEP_MS)
+
+  fun recommendedPacingDelayMs(): Long {
+    val penaltyMs = adaptivePenaltyLevel * ADAPTIVE_PENALTY_STEP_MS
+    val minDelay = MIN_PACING_DELAY_MS + penaltyMs
+    val maxDelay = MAX_PACING_DELAY_MS + penaltyMs
+    return kotlin.random.Random.nextLong(minDelay, maxDelay + 1L)
+  }
+
   /**
-   * Pre-warms the HTTP/2 TLS socket to Solana RPC so the very first token analysis avoids a
-   * cold TLS handshake while resolving Mint/Freeze authority in parallel with GMGN.
+   * Pre-warms TLS/HTTP2 socket to `api.mainnet-beta.solana.com` once.
+   * Never touches Solana PublicNode so RISK RPC quota stays 100% isolated.
    */
   fun warmUpConnections() {
-    if (!rpcWarmStarted.compareAndSet(false, true)) return
+    if (customTransport != null || rpcWarmStarted) return
+    rpcWarmStarted = true
     warmScope.launch {
       runCatching {
-        val body = """{"jsonrpc":"2.0","id":1,"method":"getHealth"}"""
-          .toRequestBody(JSON_MEDIA_TYPE)
+        val payload = """{"jsonrpc":"2.0","id":1,"method":"getHealth"}"""
         val req = Request.Builder()
-          .url(SOLANA_RPC_URLS.first())
-          .post(body)
+          .url(SOLANA_MAINNET_BETA_RPC_URL)
+          .post(payload.toRequestBody(JSON_MEDIA_TYPE))
           .build()
-        rpcHttpClient.newCall(req).execute().close()
+        rpcHttpClient.newCall(req).execute().use { /* warm socket only */ }
       }
     }
   }
@@ -202,9 +258,10 @@ class FastRestAnalystClient(
     var rpcDeferred: Deferred<OnChainAuthorityInfo?>? = null
     try {
       val startMs = System.currentTimeMillis()
-      val useOnChainLookup = (customTransport == null || onChainAuthorityLookup != null)
+      val useOnChainLookup = (customTransport == null) || (onChainAuthorityLookup != null)
       val cachedAuthority = if (useOnChainLookup) getCachedAuthority(cleanMint, startMs) else null
       if (useOnChainLookup && cachedAuthority == null) {
+        // Launch mainnet-beta RPC immediately so it runs concurrently with (or slightly ahead of) GMGN.
         rpcDeferred = async { resolveAuthorityWithCache(cleanMint) }
       }
 
@@ -228,6 +285,8 @@ class FastRestAnalystClient(
         if (resp.httpCode == 429) {
           saw429Response = true
           consecutive429Count = (consecutive429Count + 1).coerceAtMost(3)
+          adaptivePenaltyLevel = (adaptivePenaltyLevel + 1).coerceAtMost(ADAPTIVE_MAX_PENALTY_LEVEL)
+          consecutiveSuccessForRecovery = 0
           val escalatedCooldown = (RATE_LIMIT_429_COOLDOWN_MS * consecutive429Count).coerceAtMost(36_000L)
           val cooldown = maxOf(resp.cooldownMs, escalatedCooldown)
           rateLimitCooldownUntilMs = maxOf(rateLimitCooldownUntilMs, System.currentTimeMillis() + cooldown)
@@ -260,6 +319,13 @@ class FastRestAnalystClient(
           finalResponse = resp
           finalUrl = attempt.spec.fullUrl
           mergedGmgn = nextMerged
+          if (adaptivePenaltyLevel > 0) {
+            consecutiveSuccessForRecovery++
+            if (consecutiveSuccessForRecovery >= ADAPTIVE_RECOVERY_SUCCESS_COUNT) {
+              adaptivePenaltyLevel = (adaptivePenaltyLevel - 1).coerceAtLeast(0)
+              consecutiveSuccessForRecovery = 0
+            }
+          }
         }
         return evaluateReadiness(mergedGmgn, fallbackMarketCapUsd)
       }
@@ -268,26 +334,26 @@ class FastRestAnalystClient(
         val spec = endpointSpec(GmgnEndpointLane.TOKEN_INFO, cleanMint)
         processAttempt(LaneAttempt(GmgnEndpointLane.TOKEN_INFO, spec, fetchEndpoint(spec, cleanMint)))
       } else if (!laneLocked) {
-        // Probe single fastest lane first (avoids 2-3x cold-start burst hitting GMGN HTTP 429).
+        // Probe single fastest lane first; lock immediately on any usable payload so missing
+        // supply/authority fields (filled by mainnet-beta RPC) never trigger 2-3x GMGN bursts.
         val firstSpec = endpointSpec(preferredLane, cleanMint)
-        val firstReadiness = processAttempt(
+        processAttempt(
           LaneAttempt(firstSpec.lane, firstSpec, fetchEndpoint(firstSpec, cleanMint))
         )
-        if (firstReadiness.infoReady && firstReadiness.securityReady) {
+        if (sawUsableGmgnPayload) {
           laneLocked = true
-        } else if (!saw429Response) {
-          val fallbackLanes = listOf(
+        } else if (!saw429Response && adaptivePenaltyLevel == 0) {
+          // Probe at most 1 alternate lane when the primary lane returned no usable payload.
+          val fallbackLane = listOf(
             GmgnEndpointLane.MUTIL_WINDOW,
             GmgnEndpointLane.TOKEN_INFO
-          ).filter { it != preferredLane }
-          for (lane in fallbackLanes) {
-            val spec = endpointSpec(lane, cleanMint)
-            val readiness = processAttempt(LaneAttempt(lane, spec, fetchEndpoint(spec, cleanMint)))
-            if (saw429Response) break
-            if (readiness.infoReady && readiness.securityReady) {
-              preferredLane = lane
+          ).firstOrNull { it != preferredLane }
+          if (fallbackLane != null) {
+            val spec = endpointSpec(fallbackLane, cleanMint)
+            processAttempt(LaneAttempt(fallbackLane, spec, fetchEndpoint(spec, cleanMint)))
+            if (sawUsableGmgnPayload) {
+              preferredLane = fallbackLane
               laneLocked = true
-              break
             }
           }
         }
@@ -295,26 +361,23 @@ class FastRestAnalystClient(
         // Warm steady state: strictly 1 GMGN Request to the locked lane.
         val primaryLane = preferredLane
         val primarySpec = endpointSpec(primaryLane, cleanMint)
-        val afterPrimary = processAttempt(
+        processAttempt(
           LaneAttempt(primaryLane, primarySpec, fetchEndpoint(primarySpec, cleanMint))
         )
 
-        val needFallback = !saw429Response && (!sawUsableGmgnPayload || !afterPrimary.infoReady)
-        if (needFallback) {
-          laneLocked = false
-          val remainingLanes = listOf(
+        // Never unlock or fan out on missing secondary fields — only try 1 alternate lane if
+        // GMGN returned no usable payload at all and we are not in adaptive 429 slowdown.
+        if (!saw429Response && !sawUsableGmgnPayload && adaptivePenaltyLevel == 0) {
+          val fallbackLane = listOf(
             GmgnEndpointLane.QUOTATION_TOKENS,
             GmgnEndpointLane.MUTIL_WINDOW,
             GmgnEndpointLane.TOKEN_INFO
-          ).filter { it != primaryLane }
-          for (lane in remainingLanes) {
-            val spec = endpointSpec(lane, cleanMint)
-            val readiness = processAttempt(LaneAttempt(lane, spec, fetchEndpoint(spec, cleanMint)))
-            if (saw429Response) break
-            if (readiness.infoReady && readiness.securityReady) {
-              preferredLane = lane
-              laneLocked = true
-              break
+          ).firstOrNull { it != primaryLane }
+          if (fallbackLane != null) {
+            val spec = endpointSpec(fallbackLane, cleanMint)
+            processAttempt(LaneAttempt(fallbackLane, spec, fetchEndpoint(spec, cleanMint)))
+            if (sawUsableGmgnPayload) {
+              preferredLane = fallbackLane
             }
           }
         }
@@ -481,7 +544,11 @@ class FastRestAnalystClient(
 
   private suspend fun resolveAuthorityWithCache(mint: String): OnChainAuthorityInfo? {
     val info = try {
-      onChainAuthorityLookup?.invoke(mint) ?: fetchSolanaMintAuthorityViaRpc(mint)
+      if (onChainAuthorityLookup != null) {
+        onChainAuthorityLookup.invoke(mint)
+      } else {
+        fetchSolanaMintAuthorityViaRpc(mint)
+      }
     } catch (_: Exception) {
       null
     } ?: return null
@@ -502,82 +569,67 @@ class FastRestAnalystClient(
     return info
   }
 
-  private fun fetchSolanaMintAuthorityViaRpc(mint: String): OnChainAuthorityInfo? {
-    val rpcPayload = JSONObject().apply {
+  private suspend fun paceOutboundRpcCall(): Boolean = rpcPaceMutex.withLock {
+    val now = System.currentTimeMillis()
+    if (now < rpcCooldownUntilMs) return false
+    val waitMs = ((lastRpcOutboundAtMs + RPC_MIN_INTERVAL_MS) - now).coerceAtLeast(0L)
+    if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
+    val afterWait = System.currentTimeMillis()
+    if (afterWait < rpcCooldownUntilMs) return false
+    lastRpcOutboundAtMs = afterWait
+    true
+  }
+
+  private suspend fun fetchSolanaMintAuthorityViaRpc(mint: String): OnChainAuthorityInfo? {
+    if (System.currentTimeMillis() < rpcCooldownUntilMs) return null
+    if (!paceOutboundRpcCall()) return null
+
+    val payload = JSONObject().apply {
       put("jsonrpc", "2.0")
       put("id", 1)
       put("method", "getAccountInfo")
-      put("params", JSONArray().apply {
-        put(mint)
-        put(JSONObject().apply {
-          put("encoding", "jsonParsed")
-          put("commitment", "processed")
-        })
-      })
+      put(
+        "params",
+        JSONArray()
+          .put(mint)
+          .put(
+            JSONObject()
+              .put("encoding", "jsonParsed")
+              .put("commitment", "confirmed")
+          )
+      )
     }.toString()
 
-    val startIdx = rpcIndex.getAndIncrement() and Int.MAX_VALUE
-    val now = System.currentTimeMillis()
-    for (offset in SOLANA_RPC_URLS.indices) {
-      val rpcUrl = SOLANA_RPC_URLS[(startIdx + offset) % SOLANA_RPC_URLS.size]
-      val cooldownUntil = rpcEndpointCooldownUntilMs[rpcUrl] ?: 0L
-      if (now < cooldownUntil && offset < SOLANA_RPC_URLS.lastIndex) continue
-
-      val body = try {
-        val req = Request.Builder()
-          .url(rpcUrl)
-          .post(rpcPayload.toRequestBody(JSON_MEDIA_TYPE))
-          .build()
-        rpcHttpClient.newCall(req).execute().use { resp ->
-          if (resp.code == 429) {
-            rpcEndpointCooldownUntilMs[rpcUrl] = System.currentTimeMillis() + 10_000L
-            null
-          } else if (resp.code in 200..299) {
-            resp.body?.string()
-          } else {
-            null
-          }
+    return try {
+      val req = Request.Builder()
+        .url(SOLANA_MAINNET_BETA_RPC_URL)
+        .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+        .build()
+      rpcHttpClient.newCall(req).execute().use { resp ->
+        if (resp.code == 429) {
+          val retrySec = resp.header("Retry-After")?.trim()?.toLongOrNull()
+          val cooldown = (retrySec?.times(1_000L) ?: RPC_429_COOLDOWN_MS)
+            .coerceIn(RPC_429_COOLDOWN_MS, RPC_MAX_COOLDOWN_MS)
+          rpcCooldownUntilMs = maxOf(rpcCooldownUntilMs, System.currentTimeMillis() + cooldown)
+          return null
         }
-      } catch (_: Exception) {
-        null
-      } ?: continue
-
-      val parsed = parseSolanaMintAccountRpc(body)
-      if (parsed != null) return parsed
+        if (!resp.isSuccessful) return null
+        val body = resp.body?.string().orEmpty()
+        if (body.isBlank()) return null
+        val errObj = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
+        if (errObj != null) {
+          val code = errObj.optInt("code", 0)
+          val msg = errObj.optString("message", "")
+          if (code == 429 || msg.contains("rate", ignoreCase = true) || msg.contains("limit", ignoreCase = true)) {
+            rpcCooldownUntilMs = maxOf(rpcCooldownUntilMs, System.currentTimeMillis() + RPC_429_COOLDOWN_MS)
+          }
+          return null
+        }
+        parseSolanaMintAccountRpc(body)
+      }
+    } catch (_: Exception) {
+      null
     }
-    return null
-  }
-
-  private fun parseSolanaMintAccountRpc(rawJson: String): OnChainAuthorityInfo? = try {
-    val root = JSONObject(rawJson)
-    if (root.has("error") && !root.isNull("error")) return null
-    val valueObj = root.optJSONObject("result")?.optJSONObject("value") ?: return null
-    val parsedObj = valueObj.optJSONObject("data")?.optJSONObject("parsed") ?: return null
-    if (!parsedObj.optString("type", "").equals("mint", ignoreCase = true)) return null
-    val infoObj = parsedObj.optJSONObject("info") ?: return null
-    if (infoObj.has("isInitialized") && !infoObj.optBoolean("isInitialized", true)) return null
-
-    val mintAuthActive = !infoObj.isNull("mintAuthority") &&
-      infoObj.optString("mintAuthority", "").trim().let {
-        it.isNotEmpty() && !it.equals("null", ignoreCase = true)
-      }
-    val freezeAuthActive = !infoObj.isNull("freezeAuthority") &&
-      infoObj.optString("freezeAuthority", "").trim().let {
-        it.isNotEmpty() && !it.equals("null", ignoreCase = true)
-      }
-    val supplyRaw = infoObj.optString("supply", "").trim().toDoubleOrNull()
-    val decimals = infoObj.optInt("decimals", -1)
-    val totalSupply = if (supplyRaw != null && supplyRaw > 0.0 && decimals in 0..18) {
-      supplyRaw / 10.0.pow(decimals.toDouble())
-    } else null
-
-    OnChainAuthorityInfo(
-      isMintable = mintAuthActive,
-      isFreezable = freezeAuthActive,
-      totalSupply = totalSupply
-    )
-  } catch (_: Exception) {
-    null
   }
 
   private data class GmgnReadiness(
@@ -651,7 +703,8 @@ class FastRestAnalystClient(
 
   private suspend fun paceOutboundGmgnCall() = gmgnRequestPaceMutex.withLock {
     val now = System.currentTimeMillis()
-    val waitMs = ((lastGmgnOutboundAtMs + MIN_PACING_DELAY_MS) - now).coerceAtLeast(0L)
+    val minInterval = currentMinPacingIntervalMs()
+    val waitMs = ((lastGmgnOutboundAtMs + minInterval) - now).coerceAtLeast(0L)
     if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
     lastGmgnOutboundAtMs = System.currentTimeMillis()
   }
@@ -691,6 +744,7 @@ class FastRestAnalystClient(
     if (first.httpCode == 403 || (first.httpCode in 200..299 && GmgnSessionManager.isCloudflareChallengeBody(first.body))) {
       if (sessionMgr != null) {
         sessionMgr.refreshSession(forceReload = true)
+        paceOutboundGmgnCall()
         val refreshedWebFetch = sessionMgr.fetchViaIdleWebView(spec.apiPath, spec.method, spec.jsonBody)
         if (refreshedWebFetch != null && refreshedWebFetch.httpCode > 0) {
           return HttpOutcome(
