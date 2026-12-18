@@ -109,8 +109,7 @@ class FastRestAnalystClient(
     private const val MIN_RPC_TAIL_WAIT_MS = 60L
 
     private val SOLANA_RPC_URLS = listOf(
-      "https://solana-rpc.publicnode.com",
-      "https://api.mainnet-beta.solana.com"
+      "https://solana-rpc.publicnode.com"
     )
 
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

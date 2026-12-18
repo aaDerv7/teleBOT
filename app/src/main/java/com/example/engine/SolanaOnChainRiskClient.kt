@@ -57,6 +57,7 @@ data class OnChainRiskBatchResult(
   val slot: Long? = null,
   val resolvedSolPriceUsd: Double? = null,
   val missingMints: List<String> = emptyList(),
+  val unsupportedQuoteMints: Map<String, String> = emptyMap(),
   val rateLimited: Boolean = false,
   val errorMessage: String? = null
 )
@@ -87,6 +88,7 @@ class SolanaOnChainRiskClient(
     private const val MIN_PUMPSWAP_QUOTE_SOL = 0.05
     private const val MIN_PUMPSWAP_QUOTE_USDC = 5.0
 
+    const val SYSTEM_PROGRAM_ID = "11111111111111111111111111111111"
     const val WSOL_MINT = "So11111111111111111111111111111111111111112"
     const val USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
     const val PUMP_FUN_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
@@ -148,7 +150,9 @@ class SolanaOnChainRiskClient(
     val realTokenReserves: Double,
     val realSolReserves: Double,
     val tokenTotalSupply: Double,
-    val complete: Boolean
+    val complete: Boolean,
+    val quoteMint: String? = null,
+    val quoteDecimals: Int? = null
   )
 
   internal data class DecodedPumpSwapPool(
@@ -201,6 +205,10 @@ class SolanaOnChainRiskClient(
   private val canonicalPoolPdaCache = ConcurrentHashMap<String, String>()
   private val missingCanonicalPoolMints = ConcurrentHashMap.newKeySet<String>()
   private val healthyPoolSeenByMint = ConcurrentHashMap.newKeySet<String>()
+  private val unsupportedQuoteMintByMint = ConcurrentHashMap<String, String>()
+
+  fun unsupportedQuoteMint(mint: String): String? =
+    unsupportedQuoteMintByMint[mint.trim().lowercase(Locale.US)]
 
   // Real-time WebSocket stream state
   private val wsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -294,6 +302,7 @@ class SolanaOnChainRiskClient(
       canonicalPoolPdaCache.remove(key)
       missingCanonicalPoolMints.remove(key)
       healthyPoolSeenByMint.remove(key)
+      unsupportedQuoteMintByMint.remove(key)
       mintMetaCache.remove(key)
       syncWebSocketSubscriptionsLocked()
     }
@@ -525,36 +534,19 @@ class SolanaOnChainRiskClient(
         if (decoded.complete) {
           // Curve just graduated! Next 1s reconciler or immediate Pool lookup will switch to PumpSwap vaults
           missingCanonicalPoolMints.remove(mintKey)
+          unsupportedQuoteMintByMint.remove(mintKey)
           return
         }
-        val solPrice = latestKnownSolPriceUsd
-        if (solPrice <= 0.0) return
-        val meta = mintMetaCache[mintKey]
-        val decimals = meta?.decimals ?: 6
-        val divisor = 10.0.pow(decimals.toDouble())
-        val vTokens = decoded.virtualTokenReserves / divisor
-        val vSol = decoded.virtualSolReserves / 1_000_000_000.0
-        val supply = meta?.totalSupply ?: (decoded.tokenTotalSupply / divisor)
-        if (vTokens <= 0.0 || vSol <= 0.0) return
-        val priceUsd = (vSol / vTokens) * solPrice
-        val mcUsd = if (supply > 0.0) priceUsd * supply else null
-        val liqUsd = 2.0 * vSol * solPrice
-        if (priceUsd.isFinite() && priceUsd > 0.0) {
-          _realtimeUpdates.tryEmit(
-            OnChainRiskSnapshot(
-              mint = target.canonicalMint,
-              priceUsd = priceUsd,
-              marketCapUsd = mcUsd?.takeIf { it.isFinite() && it > 0.0 },
-              liquidityUsd = liqUsd.takeIf { it.isFinite() && it > 0.0 },
-              venue = "Pump.fun",
-              sourceTag = "RPC_PUMPFUN",
-              slot = slot,
-              totalSupply = supply.takeIf { it > 0.0 },
-              poolAddress = target.address,
-              fetchedAtMillis = now
-            )
-          )
-        }
+        val snap = buildPumpFunSnapshot(
+          mint = target.canonicalMint,
+          curveAddress = target.address,
+          decodedCurve = decoded,
+          meta = mintMetaCache[mintKey],
+          solPriceUsd = latestKnownSolPriceUsd,
+          slot = slot,
+          fetchedAtMillis = now
+        ) ?: return
+        _realtimeUpdates.tryEmit(snap)
       }
       SubscribedRole.PUMPSWAP_BASE_VAULT, SubscribedRole.PUMPSWAP_QUOTE_VAULT -> {
         val amount = decodeTokenAccountAmount(bytes) ?: return
@@ -673,6 +665,7 @@ class SolanaOnChainRiskClient(
     }
 
     val snapshots = linkedMapOf<String, OnChainRiskSnapshot>()
+    val unsupportedQuotes = linkedMapOf<String, String>()
     val newlyDiscoveredVaultMints = ArrayList<String>()
 
     for (mint in validMints) {
@@ -706,44 +699,35 @@ class SolanaOnChainRiskClient(
       val curvePda = curvePdaByMintKey[mintKey]
       val curveBytes = curvePda?.let { batchRpc.accountsByAddress[it] }
       val decodedCurve = curveBytes?.let { decodePumpFunBondingCurve(it) }
-      if (decodedCurve != null && !decodedCurve.complete &&
-        decodedCurve.virtualTokenReserves > 0.0 && decodedCurve.virtualSolReserves > 0.0
-      ) {
-        val decimals = meta?.decimals ?: 6
-        val divisor = 10.0.pow(decimals.toDouble())
-        val vTokens = decodedCurve.virtualTokenReserves / divisor
-        val vSol = decodedCurve.virtualSolReserves / 1_000_000_000.0
-        val supply = meta?.totalSupply ?: (decodedCurve.tokenTotalSupply / divisor)
-        if (meta == null && supply > 0.0) {
-          mintMetaCache[mintKey] = MintChainMeta(decimals = decimals, totalSupply = supply, fromChain = false)
+      if (decodedCurve != null && !decodedCurve.complete && curvePda != null) {
+        val quoteMint = decodedCurve.quoteMint
+        if (!isSupportedBondingCurveQuote(quoteMint)) {
+          unsupportedQuoteMintByMint[mintKey] = quoteMint!!
+          unsupportedQuotes[mintKey] = quoteMint
+          continue
         }
-        if (vTokens > 0.0 && vSol > 0.0 && effectiveSolPriceUsd > 0.0) {
-          val priceUsd = (vSol / vTokens) * effectiveSolPriceUsd
-          val marketCapUsd = if (supply > 0.0) priceUsd * supply else null
-          val liquidityUsd = 2.0 * vSol * effectiveSolPriceUsd
-          if (priceUsd.isFinite() && priceUsd > 0.0) {
-            snapshots[mintKey] = OnChainRiskSnapshot(
-              mint = mint,
-              priceUsd = priceUsd,
-              marketCapUsd = marketCapUsd?.takeIf { it.isFinite() && it > 0.0 },
-              liquidityUsd = liquidityUsd.takeIf { it.isFinite() && it > 0.0 },
-              venue = "Pump.fun",
-              sourceTag = "RPC_PUMPFUN",
-              slot = latestSlot,
-              totalSupply = supply.takeIf { it > 0.0 },
-              poolAddress = curvePda,
-              fetchedAtMillis = fetchedAt
-            )
-            continue
-          }
+        unsupportedQuoteMintByMint.remove(mintKey)
+        buildPumpFunSnapshot(
+          mint = mint,
+          curveAddress = curvePda,
+          decodedCurve = decodedCurve,
+          meta = meta,
+          solPriceUsd = effectiveSolPriceUsd,
+          slot = latestSlot,
+          fetchedAtMillis = fetchedAt
+        )?.let { snap ->
+          snapshots[mintKey] = snap
         }
+        continue
+      } else if (decodedCurve != null && decodedCurve.complete) {
+        unsupportedQuoteMintByMint.remove(mintKey)
       }
 
       // Check canonical or seeded PumpSwap pool discovered in this batch
       val candidatePoolAddr = candidatePoolByMintKey[mintKey]
       val candidateBytes = candidatePoolAddr?.let { batchRpc.accountsByAddress[it] }
       val decodedPool = candidateBytes?.let { decodePumpSwapPoolAccount(it) }
-      if (decodedPool != null && candidatePoolAddr != null && decodedPool.baseMint.equals(mint, ignoreCase = true)) {
+      if (decodedPool != null && candidatePoolAddr != null && decodedPool.baseMint == mint) {
         val quoteIsUsdc = decodedPool.quoteMint == USDC_MINT
         val quoteSupported = quoteIsUsdc || decodedPool.quoteMint == WSOL_MINT
         if (quoteSupported) {
@@ -805,8 +789,73 @@ class SolanaOnChainRiskClient(
       slot = latestSlot,
       resolvedSolPriceUsd = effectiveSolPriceUsd.takeIf { it in 5.0..5_000.0 },
       missingMints = missing,
+      unsupportedQuoteMints = unsupportedQuotes,
       rateLimited = batchRpc.rateLimited,
       errorMessage = batchRpc.errorMessage
+    )
+  }
+
+  internal fun isSupportedBondingCurveQuote(quoteMint: String?): Boolean =
+    quoteMint == null || quoteMint == SYSTEM_PROGRAM_ID || quoteMint == WSOL_MINT || quoteMint == USDC_MINT
+
+  internal fun buildPumpFunSnapshot(
+    mint: String,
+    curveAddress: String,
+    decodedCurve: DecodedBondingCurve,
+    meta: MintChainMeta?,
+    solPriceUsd: Double,
+    slot: Long?,
+    fetchedAtMillis: Long
+  ): OnChainRiskSnapshot? {
+    if (decodedCurve.complete) return null
+    val mintKey = mint.trim().lowercase(Locale.US)
+    val quoteMint = decodedCurve.quoteMint
+    if (!isSupportedBondingCurveQuote(quoteMint)) {
+      unsupportedQuoteMintByMint[mintKey] = quoteMint!!
+      return null
+    }
+    unsupportedQuoteMintByMint.remove(mintKey)
+    // Require authentic on-chain Mint decimals & totalSupply so unverified seeds never skew MC.
+    if (meta == null || !meta.fromChain) return null
+    if (decodedCurve.virtualTokenReserves <= 0.0 || decodedCurve.virtualSolReserves <= 0.0) return null
+
+    val tokenDivisor = 10.0.pow(meta.decimals.toDouble())
+    val vTokens = decodedCurve.virtualTokenReserves / tokenDivisor
+    if (!vTokens.isFinite() || vTokens <= 0.0) return null
+
+    val quoteIsUsdc = quoteMint == USDC_MINT
+    val quoteDivisor = if (quoteIsUsdc) {
+      val qDec = decodedCurve.quoteDecimals?.takeIf { it in 0..18 } ?: 6
+      10.0.pow(qDec.toDouble())
+    } else {
+      1_000_000_000.0
+    }
+    val vQuote = decodedCurve.virtualSolReserves / quoteDivisor
+    if (!vQuote.isFinite() || vQuote <= 0.0) return null
+
+    val priceUsd = if (quoteIsUsdc) {
+      vQuote / vTokens
+    } else {
+      if (!solPriceUsd.isFinite() || solPriceUsd <= 0.0) return null
+      (vQuote / vTokens) * solPriceUsd
+    }
+    if (!priceUsd.isFinite() || priceUsd <= 0.0) return null
+
+    val supply = meta.totalSupply
+    val marketCapUsd = if (supply > 0.0) (priceUsd * supply).takeIf { it.isFinite() && it > 0.0 } else null
+    val liquidityUsd = (if (quoteIsUsdc) 2.0 * vQuote else 2.0 * vQuote * solPriceUsd)
+      .takeIf { it.isFinite() && it > 0.0 }
+    return OnChainRiskSnapshot(
+      mint = mint,
+      priceUsd = priceUsd,
+      marketCapUsd = marketCapUsd,
+      liquidityUsd = liquidityUsd,
+      venue = "Pump.fun",
+      sourceTag = "RPC_PUMPFUN",
+      slot = slot,
+      totalSupply = supply.takeIf { it > 0.0 },
+      poolAddress = curveAddress,
+      fetchedAtMillis = fetchedAtMillis
     )
   }
 
@@ -944,13 +993,23 @@ class SolanaOnChainRiskClient(
     val realSol = readU64LeAsDouble(data, 32)
     val totalSupply = readU64LeAsDouble(data, 40)
     val complete = (data[48].toInt() and 0xFF) != 0
+    // New 206-byte Pump.fun BondingCurve accounts include quote_mint at bytes 83..115
+    // (all zeros = native SOL) and quote_decimals at byte 147.
+    val quoteMint = if (data.size >= 115) {
+      Base58.encode(data.copyOfRange(83, 115))
+    } else null
+    val quoteDecimals = if (data.size > 147) {
+      (data[147].toInt() and 0xFF).takeIf { it in 0..18 }
+    } else null
     return DecodedBondingCurve(
       virtualTokenReserves = virtualToken,
       virtualSolReserves = virtualSol,
       realTokenReserves = realToken,
       realSolReserves = realSol,
       tokenTotalSupply = totalSupply,
-      complete = complete
+      complete = complete,
+      quoteMint = quoteMint,
+      quoteDecimals = quoteDecimals
     )
   }
 

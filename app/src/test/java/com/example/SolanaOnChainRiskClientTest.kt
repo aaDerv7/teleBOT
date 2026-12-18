@@ -360,4 +360,112 @@ class SolanaOnChainRiskClientTest {
     )
     assertEquals(null, afterEvictDust)
   }
+
+  @Test
+  fun rejectsNonSolPumpFunBondingCurvesAndRequiresVerifiedMintMeta() {
+    val normieMint = "BbpdSQ6FT3xVrC1tYugzciKzC3kHwWrD66Fnphhopump"
+    val walterQuoteMint = "Huz7Gpt3PEc3EZk1agjJ4hyFCSZssay62MLXkzJuNfKm"
+    val curveAddr = "9W79P2FpzvtB1nkjFLs4a12XptuUnwndz6zmirq3qJwL"
+
+    // 206-byte BondingCurve with custom quote_mint = WALTER (6 decimals) at bytes 83..115
+    val walterCurve = ByteBuffer.allocate(206).order(ByteOrder.LITTLE_ENDIAN)
+    walterCurve.putLong(0x60acd86037f8b717L)
+    walterCurve.putLong(706_612_607_608_023L) // virtualTokenReserves
+    walterCurve.putLong(10_753_336_787_121L)  // virtualQuoteReserves (10.75M WALTER, NOT SOL!)
+    walterCurve.putLong(426_712_607_608_023L)
+    walterCurve.putLong(3_671_842_521_465L)
+    walterCurve.putLong(1_000_000_000_000_000L)
+    walterCurve.put(0.toByte()) // complete = false
+    System.arraycopy(Base58.decode(walterQuoteMint), 0, walterCurve.array(), 83, 32)
+    walterCurve.put(147, 6.toByte())
+
+    val decodedWalter = client.decodePumpFunBondingCurve(walterCurve.array())
+    assertNotNull(decodedWalter)
+    assertEquals(walterQuoteMint, decodedWalter!!.quoteMint)
+    assertEquals(6, decodedWalter.quoteDecimals)
+    assertFalse(client.isSupportedBondingCurveQuote(decodedWalter.quoteMint))
+
+    val verifiedMeta = SolanaOnChainRiskClient.MintChainMeta(decimals = 6, totalSupply = 1_000_000_000.0, fromChain = true)
+    assertEquals(
+      null,
+      client.buildPumpFunSnapshot(
+        mint = normieMint,
+        curveAddress = curveAddr,
+        decodedCurve = decodedWalter,
+        meta = verifiedMeta,
+        solPriceUsd = 57.35,
+        slot = 483_090_375L,
+        fetchedAtMillis = 1_000L
+      )
+    )
+    assertEquals(walterQuoteMint, client.unsupportedQuoteMint(normieMint))
+
+    // 206-byte native SOL curve has all-zero bytes (System Program) at bytes 83..115
+    val solCurve = ByteBuffer.allocate(206).order(ByteOrder.LITTLE_ENDIAN)
+    solCurve.putLong(0x60acd86037f8b717L)
+    solCurve.putLong(1_000_000_000_000_000L)
+    solCurve.putLong(50_000_000_000L) // 50 SOL
+    solCurve.putLong(793_100_000_000_000L)
+    solCurve.putLong(20_000_000_000L)
+    solCurve.putLong(1_000_000_000_000_000L)
+    solCurve.put(0.toByte())
+    val decodedSol = client.decodePumpFunBondingCurve(solCurve.array())!!
+    assertEquals(SolanaOnChainRiskClient.SYSTEM_PROGRAM_ID, decodedSol.quoteMint)
+    assertTrue(client.isSupportedBondingCurveQuote(decodedSol.quoteMint))
+
+    // Unverified metadata (fromChain = false) must NOT price BondingCurve
+    val unverifiedMeta = SolanaOnChainRiskClient.MintChainMeta(decimals = 6, totalSupply = 1_000_000_000.0, fromChain = false)
+    assertEquals(
+      null,
+      client.buildPumpFunSnapshot(
+        mint = "SolCurveMint1111111111111111111111111111111",
+        curveAddress = curveAddr,
+        decodedCurve = decodedSol,
+        meta = unverifiedMeta,
+        solPriceUsd = 150.0,
+        slot = 483_090_376L,
+        fetchedAtMillis = 2_000L
+      )
+    )
+
+    val validSolSnap = client.buildPumpFunSnapshot(
+      mint = "SolCurveMint1111111111111111111111111111111",
+      curveAddress = curveAddr,
+      decodedCurve = decodedSol,
+      meta = verifiedMeta,
+      solPriceUsd = 150.0,
+      slot = 483_090_376L,
+      fetchedAtMillis = 2_000L
+    )
+    assertNotNull(validSolSnap)
+    assertEquals(0.0000075, validSolSnap!!.priceUsd, 1e-10)
+    assertEquals(7_500.0, validSolSnap.marketCapUsd!!, 1.0)
+    assertEquals(15_000.0, validSolSnap.liquidityUsd!!, 1.0)
+
+    // USDC-quoted 206-byte curve must NOT multiply by solPriceUsd
+    val usdcCurve = ByteBuffer.allocate(206).order(ByteOrder.LITTLE_ENDIAN)
+    usdcCurve.putLong(0x60acd86037f8b717L)
+    usdcCurve.putLong(1_000_000_000_000_000L) // 1B tokens @ 6 dec
+    usdcCurve.putLong(10_000_000_000L)        // 10,000 USDC @ 6 dec
+    usdcCurve.putLong(793_100_000_000_000L)
+    usdcCurve.putLong(2_000_000_000L)
+    usdcCurve.putLong(1_000_000_000_000_000L)
+    usdcCurve.put(0.toByte())
+    System.arraycopy(Base58.decode(SolanaOnChainRiskClient.USDC_MINT), 0, usdcCurve.array(), 83, 32)
+    usdcCurve.put(147, 6.toByte())
+    val decodedUsdc = client.decodePumpFunBondingCurve(usdcCurve.array())!!
+    val validUsdcSnap = client.buildPumpFunSnapshot(
+      mint = "UsdcCurveMint111111111111111111111111111111",
+      curveAddress = curveAddr,
+      decodedCurve = decodedUsdc,
+      meta = verifiedMeta,
+      solPriceUsd = 150.0,
+      slot = 483_090_377L,
+      fetchedAtMillis = 3_000L
+    )
+    assertNotNull(validUsdcSnap)
+    assertEquals(0.00001, validUsdcSnap!!.priceUsd, 1e-10)
+    assertEquals(10_000.0, validUsdcSnap.marketCapUsd!!, 1.0)
+    assertEquals(20_000.0, validUsdcSnap.liquidityUsd!!, 1.0)
+  }
 }

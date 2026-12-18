@@ -268,7 +268,7 @@ object GmgnJsonAnalystParser {
             else obj.optString(k, "").trim().takeIf { it.length >= 25 && !it.equals("null", true) }
         }
         if (found.isEmpty()) return true
-        return found.any { it.equals(targetMint, ignoreCase = true) }
+        return found.any { it == targetMint }
     }
 
     private fun selectTokenInfoObjects(

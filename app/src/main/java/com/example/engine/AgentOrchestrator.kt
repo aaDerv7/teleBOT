@@ -60,6 +60,7 @@ private data class JupiterRiskMarketData(
 )
 
 private data class ReentryRiskWatch(
+  val canonicalMint: String,
   val symbol: String,
   val pool: String,
   val totalSupply: Double?,
@@ -1815,7 +1816,20 @@ class AgentOrchestrator(
           pool = report.pool,
           totalSupply = report.totalSupply,
           timeoutMillis = 1_350L
-        ) ?: return report to true
+        )
+        if (watchData == null) {
+          val unsupportedQuote = onChainRiskClient.unsupportedQuoteMint(report.mint)
+          if (unsupportedQuote != null) {
+            repository.addLog(
+              AgentType.SNIPER,
+              LogLevel.WARN,
+              "FIRST ENTRY BLOCKED • ${report.symbol} • Pump.fun curve uses non-SOL/USDC quote (${unsupportedQuote.take(6)}...)",
+              report.mint
+            )
+            return report to false
+          }
+          return report to true
+        }
         sourceTag = watchData.sourceTag
         JupiterRiskSnapshot(
           mint = report.mint,
@@ -1844,7 +1858,19 @@ class AgentOrchestrator(
         syncLiveSolPrice(solPrice, config)
       }
 
-      val rpcSnap = batch.snapshots[report.mint.lowercase(Locale.US)] ?: return report to true
+      val mintKey = report.mint.lowercase(Locale.US)
+      val unsupportedQuote = batch.unsupportedQuoteMints[mintKey]
+      if (unsupportedQuote != null) {
+        repository.addLog(
+          AgentType.SNIPER,
+          LogLevel.WARN,
+          "FIRST ENTRY BLOCKED • ${report.symbol} • Pump.fun curve uses non-SOL/USDC quote (${unsupportedQuote.take(6)}...)",
+          report.mint
+        )
+        return report to false
+      }
+
+      val rpcSnap = batch.snapshots[mintKey] ?: return report to true
       sourceTag = rpcSnap.sourceTag
       verifiedSupply = rpcSnap.totalSupply?.takeIf { it.isFinite() && it > 0.0 }
       if (verifiedSupply != null) {
@@ -1949,6 +1975,7 @@ class AgentOrchestrator(
     val nowMs = System.currentTimeMillis()
     val created = CompletableDeferred<JupiterRiskMarketData?>()
     val newWatch = ReentryRiskWatch(
+      canonicalMint = mint,
       symbol = symbol,
       pool = pool,
       totalSupply = totalSupply,
@@ -3213,7 +3240,7 @@ class AgentOrchestrator(
     // remaining slots serve queued re-entry watches; exited positions leave the batch on SELL.
     val prioritizedMints = riskMintPool.syncPool(
       activeMints = openByMint.map { it.contractAddress },
-      watchMints = watchEntries.map { it.key }
+      watchMints = watchEntries.map { it.value.canonicalMint }
     )
     if (prioritizedMints.isEmpty()) {
       if (nowAtStart - lastSolPriceSyncAtMs >= SOL_PRICE_REFRESH_INTERVAL_MS) {
@@ -3343,11 +3370,20 @@ class AgentOrchestrator(
         if (reportMissingAsUnavailable) {
           positionsForMint.forEach { pos ->
             exitConfirmationTracker.resetOnInvalidQuote(pos.id)
-            logThrottledRiskWarning(
-              key = pos.contractAddress,
-              nowMillis = now,
-              message = "RISK DATA UNAVAILABLE • ${pos.symbol} • no valid PublicNode RPC quote in batch (${riskMintPool.totalPooledSize()}/${SolanaOnChainRiskClient.MAX_MINTS_PER_BATCH})"
-            )
+            val unsupportedQuote = onChainRiskClient.unsupportedQuoteMint(pos.contractAddress)
+            if (unsupportedQuote != null) {
+              logThrottledRiskWarning(
+                key = pos.contractAddress,
+                nowMillis = now,
+                message = "RISK UNSUPPORTED QUOTE • ${pos.symbol} • Pump.fun curve uses non-SOL/USDC quote (${unsupportedQuote.take(6)}...)"
+              )
+            } else {
+              logThrottledRiskWarning(
+                key = pos.contractAddress,
+                nowMillis = now,
+                message = "RISK DATA UNAVAILABLE • ${pos.symbol} • no valid PublicNode RPC quote in batch (${riskMintPool.totalPooledSize()}/${SolanaOnChainRiskClient.MAX_MINTS_PER_BATCH})"
+              )
+            }
           }
         }
         continue
@@ -4216,7 +4252,7 @@ class AgentOrchestrator(
       val mintKey = position.contractAddress.lowercase(Locale.US)
       val watchNowMs = System.currentTimeMillis()
       val marketRefresh = CompletableDeferred<JupiterRiskMarketData?>()
-      val newWatch = ReentryRiskWatch(position.symbol, position.pool, resolvedSupply, watchNowMs, marketRefresh)
+      val newWatch = ReentryRiskWatch(position.contractAddress, position.symbol, position.pool, resolvedSupply, watchNowMs, marketRefresh)
       val activeWatch = reentryRiskWatchlist.compute(mintKey) { _, existing ->
         if (existing != null && existing.deferred.isActive && (watchNowMs - existing.queuedAtMillis) <= 15_000L) {
           existing
