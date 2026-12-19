@@ -87,6 +87,7 @@ class SolanaOnChainRiskClient(
     private const val MAX_KEYS_PER_RPC_BATCH = 95
     private const val DEFAULT_429_COOLDOWN_MS = 3_000L
     private const val DISCOVERY_VAULT_DELAY_MS = 120L
+    private const val INTER_CHUNK_DELAY_MS = 120L
     private const val WS_RECONNECT_DELAY_MS = 3_000L
     private const val MIN_PUMPSWAP_QUOTE_SOL = 0.05
     private const val MIN_PUMPSWAP_QUOTE_USDC = 5.0
@@ -585,7 +586,7 @@ class SolanaOnChainRiskClient(
       }
       SubscribedRole.PUMPSWAP_BASE_VAULT, SubscribedRole.PUMPSWAP_QUOTE_VAULT -> {
         val amount = decodeTokenAccountAmount(bytes) ?: return
-        vaultReadingsByAddress[target.address] = VaultReading(amount = amount, slot = slot, updatedAtMs = now)
+        recordVaultReadingIfNewer(target.address, amount, slot, now)
         val pair = pumpSwapPoolCache[mintKey] ?: return
         val baseReading = vaultReadingsByAddress[pair.baseVault] ?: return
         val quoteReading = vaultReadingsByAddress[pair.quoteVault] ?: return
@@ -604,6 +605,16 @@ class SolanaOnChainRiskClient(
           confirmed = false
         ) ?: return
         _realtimeUpdates.tryEmit(snap)
+      }
+    }
+  }
+
+  private fun recordVaultReadingIfNewer(address: String, amount: Double, slot: Long, updatedAtMs: Long) {
+    vaultReadingsByAddress.compute(address) { _, existing ->
+      if (existing == null || (slot > 0L && slot >= existing.slot) || (existing.slot == 0L && slot == 0L)) {
+        VaultReading(amount = amount, slot = slot, updatedAtMs = updatedAtMs)
+      } else {
+        existing
       }
     }
   }
@@ -726,8 +737,8 @@ class SolanaOnChainRiskClient(
           ?.let { decodeTokenAccountAmount(it.data) }
         if (baseRaw != null && quoteRaw != null) {
           val slotNow = latestSlot ?: 0L
-          vaultReadingsByAddress[cachedVaults.baseVault] = VaultReading(baseRaw, slotNow, fetchedAt)
-          vaultReadingsByAddress[cachedVaults.quoteVault] = VaultReading(quoteRaw, slotNow, fetchedAt)
+          recordVaultReadingIfNewer(cachedVaults.baseVault, baseRaw, slotNow, fetchedAt)
+          recordVaultReadingIfNewer(cachedVaults.quoteVault, quoteRaw, slotNow, fetchedAt)
           buildPumpSwapSnapshot(
             mint = mint,
             pool = cachedVaults,
@@ -893,8 +904,8 @@ class SolanaOnChainRiskClient(
           val winningPair = bestPair ?: continue
           pumpSwapPoolCache[mintKey] = winningPair
           val slotNow = latestSlot ?: 0L
-          vaultReadingsByAddress[winningPair.baseVault] = VaultReading(bestBaseRaw, slotNow, vaultFetchedAt)
-          vaultReadingsByAddress[winningPair.quoteVault] = VaultReading(bestQuoteRaw, slotNow, vaultFetchedAt)
+          recordVaultReadingIfNewer(winningPair.baseVault, bestBaseRaw, slotNow, vaultFetchedAt)
+          recordVaultReadingIfNewer(winningPair.quoteVault, bestQuoteRaw, slotNow, vaultFetchedAt)
           buildPumpSwapSnapshot(
             mint = mint,
             pool = winningPair,
@@ -1212,7 +1223,9 @@ class SolanaOnChainRiskClient(
     var lastError: String? = null
     var rateLimited = false
 
-    for (chunk in addresses.chunked(MAX_KEYS_PER_RPC_BATCH)) {
+    for ((index, chunk) in addresses.chunked(MAX_KEYS_PER_RPC_BATCH).withIndex()) {
+      if (rateLimited) break
+      if (index > 0) delay(INTER_CHUNK_DELAY_MS)
       val payload = JSONObject().apply {
         put("jsonrpc", "2.0")
         put("id", 1)
@@ -1229,7 +1242,10 @@ class SolanaOnChainRiskClient(
       val rawBody = postJsonRpc(payload)
       if (rawBody == null) {
         lastError = lastHttpError ?: "Solana PublicNode RPC unavailable"
-        if (lastError.contains("429")) rateLimited = true
+        if (lastError.contains("429")) {
+          rateLimited = true
+          break
+        }
         continue
       }
       val parsed = parseMultipleAccountsResponse(rawBody, chunk)
@@ -1237,6 +1253,7 @@ class SolanaOnChainRiskClient(
       if (parsed.errorMessage != null) lastError = parsed.errorMessage
       if (parsed.slot != null) maxSlot = maxOf(maxSlot ?: 0L, parsed.slot)
       merged.putAll(parsed.accountsByAddress)
+      if (parsed.rateLimited) break
     }
 
     return RpcResult(

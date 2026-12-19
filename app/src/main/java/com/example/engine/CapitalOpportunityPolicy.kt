@@ -66,9 +66,9 @@ object CapitalOpportunityPolicy {
     // Dead/stuck flat coins (< 0.5% move while PnL <= 2%) get prioritized for capital rotation.
     val stagnationPenalty = if (pnlPct <= 2.0) {
       when {
-        stagnantDurationMillis >= 10_000L -> 50.0
-        stagnantDurationMillis >= 8_000L -> 40.0
-        stagnantDurationMillis >= 5_000L -> 25.0
+        stagnantDurationMillis >= 15_000L -> 50.0
+        stagnantDurationMillis >= 12_000L -> 40.0
+        stagnantDurationMillis >= 10_000L -> 25.0
         else -> 0.0
       }
     } else 0.0

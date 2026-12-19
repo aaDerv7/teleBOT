@@ -42,9 +42,9 @@ object DynamicExitPolicy {
   private const val NEAR_TP_STALL_FAST_MS = 15_000L
   private const val NEAR_TP_STALL_DEFAULT_MS = 20_000L
   private const val PROFIT_STALL_TRAIL_MS = 25_000L
-  private const val DEAD_TAPE_FAST_MS = 5_000L
-  private const val DEAD_TAPE_ADAPTIVE_MS = 8_000L
-  private const val DEAD_TAPE_DEFAULT_MS = 10_000L
+  private const val DEAD_TAPE_FAST_MS = 10_000L
+  private const val DEAD_TAPE_ADAPTIVE_MS = 12_000L
+  private const val DEAD_TAPE_DEFAULT_MS = 15_000L
   private const val EXTREME_DUMP_MULTIPLIER = 1.35
   private const val ADAPTIVE_STRESSED_BREAKEVEN_MFE_PCT = 15.0
 
@@ -157,7 +157,7 @@ object DynamicExitPolicy {
     }
 
     // Dead-Tape exit: if a flat/losing coin has essentially zero meaningful price movement
-    // (< 0.5%) for 5-10s straight and flat/weak momentum (<= 1.0%), cut/sell immediately
+    // (< 0.5%) for 10-15s straight and flat/weak momentum (<= 1.0%), cut/sell immediately
     // to free capital instead of leaving it stuck waiting for a rug or 5m expiry.
     val deadTapeThresholdMs = deadTapeThresholdMillis(selectedProfile)
     if (stagnantDurationMillis >= deadTapeThresholdMs &&

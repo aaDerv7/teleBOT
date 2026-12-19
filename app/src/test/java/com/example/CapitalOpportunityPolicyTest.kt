@@ -97,19 +97,9 @@ class CapitalOpportunityPolicyTest {
       volatilityPct = 0.0,
       liquidityChangePct = 0.0,
       maxFavorableExcursionPct = 0.0,
-      holdDurationMillis = 3_000L,
+      holdDurationMillis = 8_000L,
       cumulativeSoldPct = 0.0,
-      stagnantDurationMillis = 3_000L
-    )!!
-    val stuck5s = CapitalOpportunityPolicy.scoreHeldPosition(
-      pnlPct = 0.0,
-      momentumPct = 0.0,
-      volatilityPct = 0.0,
-      liquidityChangePct = 0.0,
-      maxFavorableExcursionPct = 0.0,
-      holdDurationMillis = 5_000L,
-      cumulativeSoldPct = 0.0,
-      stagnantDurationMillis = 5_000L
+      stagnantDurationMillis = 8_000L
     )!!
     val stuck10s = CapitalOpportunityPolicy.scoreHeldPosition(
       pnlPct = 0.0,
@@ -121,19 +111,29 @@ class CapitalOpportunityPolicyTest {
       cumulativeSoldPct = 0.0,
       stagnantDurationMillis = 10_000L
     )!!
+    val stuck15s = CapitalOpportunityPolicy.scoreHeldPosition(
+      pnlPct = 0.0,
+      momentumPct = 0.0,
+      volatilityPct = 0.0,
+      liquidityChangePct = 0.0,
+      maxFavorableExcursionPct = 0.0,
+      holdDurationMillis = 15_000L,
+      cumulativeSoldPct = 0.0,
+      stagnantDurationMillis = 15_000L
+    )!!
     val profitableRunner = CapitalOpportunityPolicy.scoreHeldPosition(
       pnlPct = 61.95,
       momentumPct = 0.0,
       volatilityPct = 5.0,
       liquidityChangePct = 0.0,
       maxFavorableExcursionPct = 61.95,
-      holdDurationMillis = 15_000L,
+      holdDurationMillis = 20_000L,
       cumulativeSoldPct = 0.0,
-      stagnantDurationMillis = 15_000L
+      stagnantDurationMillis = 20_000L
     )!!
 
-    assertTrue(stuck5s < freshFlat - 20.0)
-    assertTrue(stuck10s < stuck5s - 20.0)
+    assertTrue(stuck10s < freshFlat - 20.0)
+    assertTrue(stuck15s < stuck10s - 20.0)
     assertTrue(profitableRunner > 60.0)
   }
 }

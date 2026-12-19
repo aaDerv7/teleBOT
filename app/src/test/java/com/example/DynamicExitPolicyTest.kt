@@ -532,17 +532,17 @@ class DynamicExitPolicyTest {
   }
 
   @Test fun deadTapeExitMatchesProfileWindowsAndLocksTimeStop() {
-    assertEquals(5_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.FAST_SCALP))
-    assertEquals(8_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.ADAPTIVE))
-    assertEquals(10_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.MOMENTUM))
-    assertEquals(10_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.TREND_RIDE))
+    assertEquals(10_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.FAST_SCALP))
+    assertEquals(12_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.ADAPTIVE))
+    assertEquals(15_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.MOMENTUM))
+    assertEquals(15_000L, DynamicExitPolicy.deadTapeThresholdMillis(HarvestProfile.TREND_RIDE))
 
     val beforeAdaptive = DynamicExitPolicy.evaluate(
       pnlPct = 0.0, drawdownFromPeakPct = 0.0, peakAboveEntry = true, liquidityCollapsed = false,
       stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
       takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
       momentumPct = 0.0, volatilityPct = 1.0, liquidityDropPct = 0.0,
-      holdDurationMillis = 7_000L, stagnantDurationMillis = 7_000L, exitProfile = HarvestProfile.ADAPTIVE
+      holdDurationMillis = 11_000L, stagnantDurationMillis = 11_000L, exitProfile = HarvestProfile.ADAPTIVE
     )
     assertNull(beforeAdaptive)
 
@@ -551,38 +551,38 @@ class DynamicExitPolicyTest {
       stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
       takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
       momentumPct = -0.2, volatilityPct = 0.5, liquidityDropPct = 0.0,
-      holdDurationMillis = 5_000L, stagnantDurationMillis = 5_000L, exitProfile = HarvestProfile.FAST_SCALP
+      holdDurationMillis = 10_000L, stagnantDurationMillis = 10_000L, exitProfile = HarvestProfile.FAST_SCALP
     )
     assertEquals(DynamicExitTrigger.TIME_STOP, fastDeadTape?.trigger)
     assertEquals(100, fastDeadTape?.sellPercent)
     assertEquals("DEAD_TAPE", fastDeadTape?.detailReason)
 
-    // Small positive noise (+0.5%) must still exit stagnant coins at 8s under ADAPTIVE
+    // Small positive noise (+0.5%) must still exit stagnant coins at 12s under ADAPTIVE
     val adaptiveDeadTape = DynamicExitPolicy.evaluate(
       pnlPct = 1.5, drawdownFromPeakPct = 0.2, peakAboveEntry = true, liquidityCollapsed = false,
       stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
       takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
       momentumPct = 0.5, volatilityPct = 0.5, liquidityDropPct = 0.0,
-      holdDurationMillis = 8_000L, stagnantDurationMillis = 8_000L, exitProfile = HarvestProfile.ADAPTIVE
+      holdDurationMillis = 12_000L, stagnantDurationMillis = 12_000L, exitProfile = HarvestProfile.ADAPTIVE
     )
     assertEquals(DynamicExitTrigger.TIME_STOP, adaptiveDeadTape?.trigger)
     assertEquals("DEAD_TAPE", adaptiveDeadTape?.detailReason)
 
-    val momentumBefore10s = DynamicExitPolicy.evaluate(
+    val momentumBefore15s = DynamicExitPolicy.evaluate(
       pnlPct = 0.0, drawdownFromPeakPct = 0.0, peakAboveEntry = true, liquidityCollapsed = false,
       stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
       takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
       momentumPct = 0.0, volatilityPct = 0.5, liquidityDropPct = 0.0,
-      holdDurationMillis = 9_000L, stagnantDurationMillis = 9_000L, exitProfile = HarvestProfile.MOMENTUM
+      holdDurationMillis = 14_000L, stagnantDurationMillis = 14_000L, exitProfile = HarvestProfile.MOMENTUM
     )
-    assertNull(momentumBefore10s)
+    assertNull(momentumBefore15s)
 
     val trendDeadTape = DynamicExitPolicy.evaluate(
       pnlPct = -1.0, drawdownFromPeakPct = 1.0, peakAboveEntry = true, liquidityCollapsed = false,
       stopLossPct = 30.0, maxDrawdownPct = 50.0, trailingStopPct = 25.0, takeProfitPct = 100.0,
       takeProfitAlreadyTaken = false, configuredTakeProfitSellPct = 50.0,
       momentumPct = -1.0, volatilityPct = 0.5, liquidityDropPct = 0.0,
-      holdDurationMillis = 10_000L, stagnantDurationMillis = 10_000L, exitProfile = HarvestProfile.TREND_RIDE
+      holdDurationMillis = 15_000L, stagnantDurationMillis = 15_000L, exitProfile = HarvestProfile.TREND_RIDE
     )
     assertEquals(DynamicExitTrigger.TIME_STOP, trendDeadTape?.trigger)
     assertEquals("DEAD_TAPE", trendDeadTape?.detailReason)

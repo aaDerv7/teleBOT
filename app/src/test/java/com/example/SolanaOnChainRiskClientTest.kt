@@ -5,6 +5,7 @@ import com.example.engine.SolanaOnChainRiskClient
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -808,5 +809,124 @@ class SolanaOnChainRiskClientTest {
     // Evicting the mint clears the Mayhem cache flag
     client.evictMint(mayhemMint)
     assertFalse(client.isMayhemModeMint(mayhemMint))
+  }
+
+  @Test
+  fun olderConfirmedHttpSlotDoesNotOverwriteNewerWsVaultReading() = runBlocking {
+    val mint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val poolAddr = "9W79P2FpzvtB1nkjFLs4a12XptuUnwndz6zmirq3qJwL"
+    val baseVault = Base58.encode(ByteArray(32) { 21 })
+    val quoteVault = Base58.encode(ByteArray(32) { 22 })
+
+    fun encodeVault(amountRaw: Long): ByteArray =
+      ByteBuffer.allocate(165).order(ByteOrder.LITTLE_ENDIAN).apply {
+        position(64)
+        putLong(amountRaw)
+      }.array()
+
+    fun encodeVaultB64(amountRaw: Long): String = Base64.getEncoder().encodeToString(encodeVault(amountRaw))
+
+    val baseB64AtOldSlot = encodeVaultB64(100_000_000_000_000L) // 100M tokens
+    val quoteB64AtOldSlot = encodeVaultB64(50_000_000_000L)      // 50 SOL
+
+    val fakeHttp = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        val reqBody = org.json.JSONObject(
+          okio.Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+        )
+        val keys = reqBody.getJSONArray("params").getJSONArray(0)
+        val values = org.json.JSONArray()
+        for (i in 0 until keys.length()) {
+          val k = keys.getString(i)
+          val item = when (k) {
+            baseVault -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.TOKEN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(baseB64AtOldSlot).put("base64"))
+            }
+            quoteVault -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.TOKEN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(quoteB64AtOldSlot).put("base64"))
+            }
+            else -> org.json.JSONObject.NULL
+          }
+          values.put(item)
+        }
+        val respJson = org.json.JSONObject().apply {
+          put("jsonrpc", "2.0")
+          put("id", 1)
+          put("result", org.json.JSONObject().apply {
+            // Older confirmed HTTP slot (999) arrives right between WS baseVault(1000) & quoteVault(1000)
+            put("context", org.json.JSONObject().put("slot", 999L))
+            put("value", values)
+          })
+        }.toString()
+        okhttp3.Response.Builder()
+          .request(chain.request())
+          .protocol(okhttp3.Protocol.HTTP_1_1)
+          .code(200)
+          .message("OK")
+          .body(respJson.toResponseBody(null))
+          .build()
+      }
+      .build()
+
+    val raceClient = SolanaOnChainRiskClient(
+      http = fakeHttp,
+      base64Decoder = { raw -> Base64.getDecoder().decode(raw) }
+    )
+    raceClient.seedSolPriceUsd(100.0)
+    raceClient.seedVerifiedMintMetaForTest(mint, decimals = 6, totalSupply = 1_000_000_000.0)
+    raceClient.seedPumpSwapPoolForTest(mint, poolAddr, baseVault, quoteVault, quoteIsUsdc = false)
+    raceClient.registerSubscriptionForTest(1L, baseVault, mint, SolanaOnChainRiskClient.SubscribedRole.PUMPSWAP_BASE_VAULT)
+    raceClient.registerSubscriptionForTest(2L, quoteVault, mint, SolanaOnChainRiskClient.SubscribedRole.PUMPSWAP_QUOTE_VAULT)
+
+    val emitted = mutableListOf<OnChainRiskSnapshot>()
+    val collector = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+      raceClient.realtimeUpdates.collect { emitted += it }
+    }
+
+    // Step 1: WS delivers baseVault at slot 1000 (100M tokens)
+    raceClient.processAccountNotification(subId = 1L, slot = 1000L, bytes = encodeVault(100_000_000_000_000L))
+    assertTrue(emitted.isEmpty())
+
+    // Step 2: HTTP reconciler finishes with older slot 999 — must NOT downgrade baseVault from 1000 -> 999
+    val batch = raceClient.fetchMarketsBatch(mints = listOf(mint), knownSolPriceUsd = 100.0, includeSolPrice = false)
+    assertEquals(999L, batch.snapshots[mint.lowercase()]?.slot)
+
+    // Step 3: WS delivers matching quoteVault at slot 1000 (60 SOL) -> MUST match slot 1000 & emit!
+    raceClient.processAccountNotification(subId = 2L, slot = 1000L, bytes = encodeVault(60_000_000_000L))
+    collector.cancel()
+
+    assertEquals(1, emitted.size)
+    assertEquals(1000L, emitted.first().slot)
+    assertEquals(60_000.0, emitted.first().marketCapUsd!!, 5.0)
+  }
+
+  @Test
+  fun chunkedBatchStopsImmediatelyOnHttp429() = runBlocking {
+    val mints = (1..30).map { i ->
+      Base58.encode(ByteArray(32) { idx -> if (idx == 0) i.toByte() else (idx + 7).toByte() })
+    }
+    var httpCalls = 0
+    val rateLimitedHttp = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        httpCalls++
+        okhttp3.Response.Builder()
+          .request(chain.request())
+          .protocol(okhttp3.Protocol.HTTP_1_1)
+          .code(429)
+          .message("Too Many Requests")
+          .body("{\"error\":{\"code\":429,\"message\":\"rate limit\"}}".toResponseBody(null))
+          .build()
+      }
+      .build()
+
+    val chunkClient = SolanaOnChainRiskClient(
+      http = rateLimitedHttp,
+      base64Decoder = { raw -> Base64.getDecoder().decode(raw) }
+    )
+    val result = chunkClient.fetchMarketsBatch(mints = mints, knownSolPriceUsd = 100.0, includeSolPrice = true)
+    assertTrue(result.rateLimited)
+    assertEquals(1, httpCalls)
   }
 }
