@@ -567,4 +567,246 @@ class SolanaOnChainRiskClientTest {
     assertTrue("Meteora-owned account must NEVER produce a PumpSwap snapshot", batch.snapshots.isEmpty())
     assertTrue(batch.missingMints.contains(mint))
   }
+
+  @Test
+  fun usesConfirmedCommitmentAndPrefersDeepCanonicalPumpSwapPoolOverSkewedSeededSidePool() = runBlocking {
+    val mint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val canonicalPool = client.deriveCanonicalPumpSwapPoolPda(mint)!!
+    val skewedSeededPool = "9W79P2FpzvtB1nkjFLs4a12XptuUnwndz6zmirq3qJwL"
+    val curvePda = client.deriveBondingCurvePda(mint)!!
+
+    val canonBaseVault = Base58.encode(ByteArray(32) { 10 })
+    val canonQuoteVault = Base58.encode(ByteArray(32) { 11 })
+    val sideBaseVault = Base58.encode(ByteArray(32) { 12 })
+    val sideQuoteVault = Base58.encode(ByteArray(32) { 13 })
+
+    val mintBuf = ByteBuffer.allocate(82).order(ByteOrder.LITTLE_ENDIAN).apply {
+      position(36)
+      putLong(1_000_000_000_000_000L) // 1B @ 6 decimals
+      put(6.toByte())
+    }
+    val completedCurveBuf = ByteBuffer.allocate(49).order(ByteOrder.LITTLE_ENDIAN).apply {
+      putLong(0x60acd86037f8b717L)
+      putLong(1_000_000_000_000_000L)
+      putLong(50_000_000_000L)
+      putLong(0L)
+      putLong(0L)
+      putLong(1_000_000_000_000_000L)
+      put(1.toByte()) // graduated
+    }
+
+    fun encodePool(baseVault: String, quoteVault: String): String {
+      val buf = ByteArray(211)
+      System.arraycopy(Base58.decode(mint), 0, buf, 43, 32)
+      System.arraycopy(Base58.decode(SolanaOnChainRiskClient.WSOL_MINT), 0, buf, 75, 32)
+      System.arraycopy(Base58.decode(baseVault), 0, buf, 139, 32)
+      System.arraycopy(Base58.decode(quoteVault), 0, buf, 171, 32)
+      return Base64.getEncoder().encodeToString(buf)
+    }
+
+    fun encodeVault(amountRaw: Long): String {
+      val buf = ByteBuffer.allocate(165).order(ByteOrder.LITTLE_ENDIAN).apply {
+        position(64)
+        putLong(amountRaw)
+      }
+      return Base64.getEncoder().encodeToString(buf.array())
+    }
+
+    val mintB64 = Base64.getEncoder().encodeToString(mintBuf.array())
+    val curveB64 = Base64.getEncoder().encodeToString(completedCurveBuf.array())
+    val canonPoolB64 = encodePool(canonBaseVault, canonQuoteVault)
+    val sidePoolB64 = encodePool(sideBaseVault, sideQuoteVault)
+
+    // Canonical pool: 100M tokens + 50 SOL @ $150 = $75,000 MC ($15,000 liq)
+    val canonBaseB64 = encodeVault(100_000_000_000_000L)
+    val canonQuoteB64 = encodeVault(50_000_000_000L)
+    // Skewed side pool: 20,000 tokens + 0.1 SOL @ $150 -> $750,000 fake MC (10x) on $30 liq
+    val sideBaseB64 = encodeVault(20_000_000_000L)
+    val sideQuoteB64 = encodeVault(100_000_000L)
+
+    val observedCommitments = mutableListOf<String>()
+    val fakeRpcHttp = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        val reqBody = org.json.JSONObject(
+          okio.Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+        )
+        val params = reqBody.getJSONArray("params")
+        observedCommitments += params.getJSONObject(1).getString("commitment")
+        val keys = params.getJSONArray(0)
+        val valueArr = org.json.JSONArray()
+        for (i in 0 until keys.length()) {
+          val k = keys.getString(i)
+          val item = when (k) {
+            mint -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.TOKEN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(mintB64).put("base64"))
+            }
+            curvePda -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.PUMP_FUN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(curveB64).put("base64"))
+            }
+            canonicalPool -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.PUMP_AMM_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(canonPoolB64).put("base64"))
+            }
+            skewedSeededPool -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.PUMP_AMM_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(sidePoolB64).put("base64"))
+            }
+            canonBaseVault -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.TOKEN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(canonBaseB64).put("base64"))
+            }
+            canonQuoteVault -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.TOKEN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(canonQuoteB64).put("base64"))
+            }
+            sideBaseVault -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.TOKEN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(sideBaseB64).put("base64"))
+            }
+            sideQuoteVault -> org.json.JSONObject().apply {
+              put("owner", SolanaOnChainRiskClient.TOKEN_PROGRAM_ID)
+              put("data", org.json.JSONArray().put(sideQuoteB64).put("base64"))
+            }
+            else -> org.json.JSONObject.NULL
+          }
+          valueArr.put(item)
+        }
+        val respJson = org.json.JSONObject().apply {
+          put("jsonrpc", "2.0")
+          put("id", 1)
+          put("result", org.json.JSONObject().apply {
+            put("context", org.json.JSONObject().put("slot", 500_000_200L))
+            put("value", valueArr)
+          })
+        }.toString()
+        okhttp3.Response.Builder()
+          .request(chain.request())
+          .protocol(okhttp3.Protocol.HTTP_1_1)
+          .code(200)
+          .message("OK")
+          .body(okhttp3.ResponseBody.create(null, respJson))
+          .build()
+      }
+      .build()
+
+    val rpcClient = SolanaOnChainRiskClient(
+      http = fakeRpcHttp,
+      base64Decoder = { raw -> Base64.getDecoder().decode(raw) }
+    )
+    // Analyst/GMGN seeds the skewed shallow side pool; client must STILL discover & choose canonical deep pool
+    rpcClient.seedPumpSwapPoolAddress(mint, skewedSeededPool)
+
+    val batch = rpcClient.fetchMarketsBatch(
+      mints = listOf(mint),
+      knownSolPriceUsd = 150.0,
+      includeSolPrice = false
+    )
+
+    assertTrue(observedCommitments.isNotEmpty())
+    assertTrue(observedCommitments.all { it == "confirmed" })
+    val snap = batch.snapshots[mint.lowercase()]
+    assertNotNull(snap)
+    assertEquals(canonicalPool, snap!!.poolAddress)
+    assertEquals(75_000.0, snap.marketCapUsd!!, 5.0)
+    assertEquals(15_000.0, snap.liquidityUsd!!, 5.0)
+  }
+
+  @Test
+  fun normalizesPumpFunMayhemMode2BSupplyToUniversal1BBasisAndPreservesNonMayhem2B() {
+    val mayhemMint = "MayhemMint111111111111111111111111111111111"
+    val regularMint = "RegularMint11111111111111111111111111111111"
+    val curveAddr = "Curve11111111111111111111111111111111111111"
+
+    // Build a 166-byte Pump.fun BondingCurve account with is_mayhem_mode = true at byte 81
+    val mayhemBytes = ByteArray(166)
+    val mayhemBuf = java.nio.ByteBuffer.wrap(mayhemBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    mayhemBuf.putLong(8, 1_000_000_000_000_000L) // 1B virtual tokens (6 dec)
+    mayhemBuf.putLong(16, 35_000_000_000L) // 35 SOL virtual quote (9 dec)
+    mayhemBuf.putLong(24, 800_000_000_000_000L)
+    mayhemBuf.putLong(32, 5_000_000_000L)
+    mayhemBuf.putLong(40, 2_000_000_000_000_000L) // 2B Mayhem total supply
+    mayhemBytes[48] = 0 // active curve
+    mayhemBytes[81] = 1 // is_mayhem_mode = true
+
+    val decodedMayhem = client.decodePumpFunBondingCurve(mayhemBytes)
+    assertNotNull(decodedMayhem)
+    assertTrue(decodedMayhem!!.isMayhemMode)
+
+    // Non-Mayhem 49-byte legacy curve must decode isMayhemMode = false
+    val legacyBytes = ByteArray(49)
+    val legacyBuf = java.nio.ByteBuffer.wrap(legacyBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    legacyBuf.putLong(8, 1_000_000_000_000_000L)
+    legacyBuf.putLong(16, 35_000_000_000L)
+    legacyBuf.putLong(40, 2_000_000_000_000_000L)
+    val decodedLegacy = client.decodePumpFunBondingCurve(legacyBytes)
+    assertNotNull(decodedLegacy)
+    assertFalse(decodedLegacy!!.isMayhemMode)
+
+    val chainMeta2B = SolanaOnChainRiskClient.MintChainMeta(
+      decimals = 6,
+      totalSupply = 2_000_000_000.0,
+      fromChain = true
+    )
+
+    // Mayhem Mode token: SOL = $58.58 -> priceUsd = 35 / 1B * 58.58 = $2.0503e-6
+    // Universal-chart MC MUST be ~$2,050.30 (1B basis), NOT $4,100.60 (2B raw)!
+    val mayhemSnap = client.buildPumpFunSnapshot(
+      mint = mayhemMint,
+      curveAddress = curveAddr,
+      decodedCurve = decodedMayhem,
+      meta = chainMeta2B,
+      solPriceUsd = 58.58,
+      slot = 483_310_956L,
+      fetchedAtMillis = 1_000L,
+      confirmed = true
+    )
+    assertNotNull(mayhemSnap)
+    assertTrue(client.isMayhemModeMint(mayhemMint))
+    assertEquals(1_000_000_000.0, mayhemSnap!!.totalSupply!!, 1.0)
+    assertEquals(2_050.30, mayhemSnap.marketCapUsd!!, 1.0)
+
+    // Graduated Mayhem Mode token on PumpSwap keeps 1B basis automatically
+    val mayhemPool = SolanaOnChainRiskClient.PumpSwapVaultPair(
+      poolAddress = "PoolMayhem111111111111111111111111111111111",
+      baseVault = "BaseMayhem111111111111111111111111111111111",
+      quoteVault = "QuoteMayhem11111111111111111111111111111111",
+      quoteIsUsdc = false
+    )
+    val mayhemSwapSnap = client.buildPumpSwapSnapshot(
+      mint = mayhemMint,
+      pool = mayhemPool,
+      baseRaw = 1_000_000_000_000_000.0,
+      quoteRaw = 35_000_000_000.0,
+      meta = chainMeta2B,
+      solPriceUsd = 58.58,
+      slot = 483_310_960L,
+      fetchedAtMillis = 2_000L,
+      confirmed = true
+    )
+    assertNotNull(mayhemSwapSnap)
+    assertEquals(1_000_000_000.0, mayhemSwapSnap!!.totalSupply!!, 1.0)
+    assertEquals(2_050.30, mayhemSwapSnap.marketCapUsd!!, 1.0)
+
+    // Non-Mayhem token with real 2B supply keeps its authentic 2B MC untouched
+    val regularSnap = client.buildPumpFunSnapshot(
+      mint = regularMint,
+      curveAddress = curveAddr,
+      decodedCurve = decodedLegacy,
+      meta = chainMeta2B,
+      solPriceUsd = 58.58,
+      slot = 483_310_956L,
+      fetchedAtMillis = 1_000L,
+      confirmed = true
+    )
+    assertNotNull(regularSnap)
+    assertFalse(client.isMayhemModeMint(regularMint))
+    assertEquals(2_000_000_000.0, regularSnap!!.totalSupply!!, 1.0)
+    assertEquals(4_100.60, regularSnap.marketCapUsd!!, 1.0)
+
+    // Evicting the mint clears the Mayhem cache flag
+    client.evictMint(mayhemMint)
+    assertFalse(client.isMayhemModeMint(mayhemMint))
+  }
 }

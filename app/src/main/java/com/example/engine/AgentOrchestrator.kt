@@ -53,6 +53,8 @@ private data class JupiterRiskMarketData(
   val marketCapUsd: Double,
   val priceUsd: Double?,
   val pool: String,
+  val totalSupply: Double? = null,
+  val totalSupplyFromChain: Boolean = false,
   val blockId: Long? = null,
   val quoteCreatedAtMillis: Long? = null,
   val fetchedAtMillis: Long = System.currentTimeMillis(),
@@ -1686,7 +1688,12 @@ class AgentOrchestrator(
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
         positionPriceActivityById[opened.id] = PositionPriceActivity(entryMc, System.currentTimeMillis())
-        riskMintPool.enrollActivePosition(opened.contractAddress, entrySupply, baselineMarketCapUsd = entryMc)
+        riskMintPool.enrollActivePosition(
+          opened.contractAddress,
+          entrySupply,
+          baselineMarketCapUsd = entryMc,
+          supplyFromChain = riskMintPool.hasOnChainTotalSupply(opened.contractAddress)
+        )
         report.liquidityUsd?.let { riskMintPool.seedEntryLiquidityBaseline(opened.contractAddress, it) }
         onChainRiskClient.seedSolPriceUsd(effectiveConfig.solPriceUsd)
         onChainRiskClient.seedTotalSupply(opened.contractAddress, entrySupply)
@@ -1868,7 +1875,7 @@ class AgentOrchestrator(
       ) {
         val derived = settlement.effectivePriceSolPerToken * effectiveConfig.solPriceUsd * entrySupply
         if (derived.isFinite() && derived > 0.0 &&
-          (preTradeEntryMc == null || (derived / preTradeEntryMc) in 0.65..1.35)
+          (preTradeEntryMc == null || (derived / preTradeEntryMc) in 0.90..1.25)
         ) derived else null
       } else null
       val entryMc = settledEntryMc ?: preTradeEntryMc ?: return
@@ -1883,7 +1890,12 @@ class AgentOrchestrator(
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
         positionPriceActivityById[opened.id] = PositionPriceActivity(entryMc, System.currentTimeMillis())
-        riskMintPool.enrollActivePosition(opened.contractAddress, entrySupply, baselineMarketCapUsd = entryMc)
+        riskMintPool.enrollActivePosition(
+          opened.contractAddress,
+          entrySupply,
+          baselineMarketCapUsd = entryMc,
+          supplyFromChain = riskMintPool.hasOnChainTotalSupply(opened.contractAddress)
+        )
         report.liquidityUsd?.let { riskMintPool.seedEntryLiquidityBaseline(opened.contractAddress, it) }
         onChainRiskClient.seedSolPriceUsd(effectiveConfig.solPriceUsd)
         onChainRiskClient.seedTotalSupply(opened.contractAddress, entrySupply)
@@ -1952,13 +1964,22 @@ class AgentOrchestrator(
       com.example.domain.model.TargetPool.RAYDIUM !in activeConfig.effectiveAllowedPools()
     var sourceTag = "RPC_ONCHAIN"
     var verifiedSupply: Double? = null
+    var verifiedSupplyFromChain = false
     var verifiedPool: String = report.pool
     val snap: JupiterRiskSnapshot = if (riskMintPool.activeSize() > 0) {
       // RISK is already polling PublicNode RPC every 1,000ms (1 RPS) for open positions.
       // Piggyback inside the very next RISK batch via reentryRiskWatchlist instead of
       // firing a competing request that doubles interval or triggers rate limits.
       val existing = riskMintPool.lastSnapshot(report.mint)
-      if (existing != null && System.currentTimeMillis() - existing.fetchedAtMillis <= 1_500L) {
+      val existingChainSupply = if (riskMintPool.hasOnChainTotalSupply(report.mint)) {
+        riskMintPool.getCachedTotalSupply(report.mint)?.takeIf { it.isFinite() && it > 0.0 }
+      } else null
+      if (existing != null &&
+        existingChainSupply != null &&
+        System.currentTimeMillis() - existing.fetchedAtMillis <= 1_500L
+      ) {
+        verifiedSupply = existingChainSupply
+        verifiedSupplyFromChain = true
         JupiterRiskSnapshot(
           mint = report.mint,
           priceUsd = existing.priceUsd,
@@ -1976,7 +1997,7 @@ class AgentOrchestrator(
           symbol = report.symbol,
           pool = report.pool,
           totalSupply = report.totalSupply,
-          timeoutMillis = 1_350L
+          timeoutMillis = 2_600L
         )
         if (watchData == null || watchData.cleanRpcMiss) {
           val unsupportedQuote = onChainRiskClient.unsupportedQuoteMint(report.mint)
@@ -2012,6 +2033,12 @@ class AgentOrchestrator(
           return report to false
         }
         verifiedPool = onChainVenue
+        verifiedSupply = watchData.totalSupply?.takeIf { it.isFinite() && it > 0.0 }
+          ?: riskMintPool.getCachedTotalSupply(report.mint)?.takeIf { it.isFinite() && it > 0.0 }
+        verifiedSupplyFromChain = watchData.totalSupplyFromChain || riskMintPool.hasOnChainTotalSupply(report.mint)
+        if (verifiedSupply != null) {
+          riskMintPool.cacheTotalSupply(report.mint, verifiedSupply, fromChain = verifiedSupplyFromChain)
+        }
         JupiterRiskSnapshot(
           mint = report.mint,
           priceUsd = watchData.priceUsd ?: return report to true,
@@ -2019,7 +2046,8 @@ class AgentOrchestrator(
           blockId = watchData.blockId,
           priceChange24hPct = null,
           quoteCreatedAtMillis = watchData.quoteCreatedAtMillis,
-          fetchedAtMillis = watchData.fetchedAtMillis
+          fetchedAtMillis = watchData.fetchedAtMillis,
+          isConfirmed = true
         )
       }
     } else {
@@ -2076,8 +2104,9 @@ class AgentOrchestrator(
       }
       verifiedPool = onChainVenue
       verifiedSupply = rpcSnap.totalSupply?.takeIf { it.isFinite() && it > 0.0 }
+      verifiedSupplyFromChain = verifiedSupply != null
       if (verifiedSupply != null) {
-        riskMintPool.cacheTotalSupply(rpcSnap.mint, verifiedSupply)
+        riskMintPool.cacheTotalSupply(rpcSnap.mint, verifiedSupply, fromChain = true)
       }
       JupiterRiskSnapshot(
         mint = rpcSnap.mint,
@@ -2086,7 +2115,8 @@ class AgentOrchestrator(
         blockId = rpcSnap.slot,
         priceChange24hPct = null,
         quoteCreatedAtMillis = rpcSnap.fetchedAtMillis,
-        fetchedAtMillis = rpcSnap.fetchedAtMillis
+        fetchedAtMillis = rpcSnap.fetchedAtMillis,
+        isConfirmed = rpcSnap.confirmed
       )
     }
     val baselineLiquidity = report.liquidityUsd?.takeIf { it.isFinite() && it > 0.0 }
@@ -2117,7 +2147,8 @@ class AgentOrchestrator(
       mint = report.mint,
       explicitSupply = verifiedSupply ?: report.totalSupply,
       knownMarketCapUsd = baselineMc,
-      knownPriceUsd = null
+      knownPriceUsd = null,
+      fromChain = verifiedSupplyFromChain
     )
     val liveMc = if (supply != null && supply > 0.0) {
       (snap.priceUsd * supply).takeIf { it.isFinite() && it > 0.0 }
@@ -2164,6 +2195,7 @@ class AgentOrchestrator(
       pool = verifiedPool,
       marketCapUsd = resolvedMc ?: report.marketCapUsd,
       liquidityUsd = liveLiquidity,
+      totalSupply = verifiedSupply ?: supply ?: report.totalSupply,
       checkedAtMillis = snap.fetchedAtMillis
     ) to true
   }
@@ -2949,7 +2981,7 @@ class AgentOrchestrator(
     if (harvestEnabled && soldTokenAmount == null && (meta.sellPercent >= 100 || meta.reason == "PANIC_SELL")) {
       val chainRemaining = lightningClient.getTokenBalance(walletAddress, position.contractAddress)
       if (chainRemaining != null && remainingTokenAmount != null && remainingTokenAmount > 0.0) {
-        val dust = maxOf(position.initialTokenAmount!! * 1e-6, 1e-9)
+        val dust = maxOf(position.initialTokenAmount * 1e-6, 1e-9)
         soldTokenAmount = if (chainRemaining <= dust) {
           remainingTokenAmount
         } else {
@@ -3014,7 +3046,7 @@ class AgentOrchestrator(
     val sellMarketCapUsd = poolSnapshot?.marketCapUsd ?: sellMarket?.marketCapUsd ?: position.currentMarketCapUsd
     val sellSnapshotLiquidity = poolSnapshot?.liquidityUsd ?: sellMarket?.liquidityUsd
     val harvestAfter = if (harvestEnabled) DynamicHarvestPolicy.reconcile(
-      position.initialTokenAmount!!, position.confirmedSoldTokenAmount, soldTokenAmount!!
+      position.initialTokenAmount, position.confirmedSoldTokenAmount, soldTokenAmount!!
     ) else null
     val harvestSoldAfter = harvestAfter?.first
     val harvestRemainingAfter = harvestAfter?.second
@@ -3244,10 +3276,16 @@ class AgentOrchestrator(
     mint: String,
     explicitSupply: Double? = null,
     knownMarketCapUsd: Double? = null,
-    knownPriceUsd: Double? = null
+    knownPriceUsd: Double? = null,
+    fromChain: Boolean = false
   ): Double? {
+    if (!fromChain && riskMintPool.hasOnChainTotalSupply(mint)) {
+      riskMintPool.getCachedTotalSupply(mint)?.takeIf { it.isFinite() && it > 0.0 }?.let {
+        return it
+      }
+    }
     explicitSupply?.takeIf { it.isFinite() && it > 0.0 }?.let {
-      riskMintPool.cacheTotalSupply(mint, it)
+      riskMintPool.cacheTotalSupply(mint, it, fromChain = fromChain)
       return it
     }
     riskMintPool.getCachedTotalSupply(mint)?.takeIf { it.isFinite() && it > 0.0 }?.let {
@@ -3258,7 +3296,7 @@ class AgentOrchestrator(
     ) {
       val derived = knownMarketCapUsd / knownPriceUsd
       if (derived.isFinite() && derived > 0.0) {
-        riskMintPool.cacheTotalSupply(mint, derived)
+        riskMintPool.cacheTotalSupply(mint, derived, fromChain = false)
         return derived
       }
     }
@@ -3498,7 +3536,7 @@ class AgentOrchestrator(
 
     onChainBatch.snapshots.forEach { (mintKey, rpcSnap) ->
       onChainByMint[mintKey] = rpcSnap
-      riskMintPool.cacheTotalSupply(rpcSnap.mint, rpcSnap.totalSupply)
+      riskMintPool.cacheTotalSupply(rpcSnap.mint, rpcSnap.totalSupply, fromChain = true)
       phase1Snapshots[mintKey] = JupiterRiskSnapshot(
         mint = rpcSnap.mint,
         priceUsd = rpcSnap.priceUsd,
@@ -3506,7 +3544,8 @@ class AgentOrchestrator(
         blockId = rpcSnap.slot,
         priceChange24hPct = null,
         quoteCreatedAtMillis = rpcSnap.fetchedAtMillis,
-        fetchedAtMillis = rpcSnap.fetchedAtMillis
+        fetchedAtMillis = rpcSnap.fetchedAtMillis,
+        isConfirmed = rpcSnap.confirmed
       )
     }
     if (phase1Snapshots.isEmpty() && onChainBatch.errorMessage != null) {
@@ -3681,6 +3720,8 @@ class AgentOrchestrator(
           marketCapUsd = alreadyAccepted.marketCapUsd,
           priceUsd = alreadyAccepted.priceUsd,
           pool = watch.pool,
+          totalSupply = onChainMeta?.totalSupply ?: riskMintPool.getCachedTotalSupply(mint),
+          totalSupplyFromChain = onChainMeta?.totalSupply != null || riskMintPool.hasOnChainTotalSupply(mint),
           blockId = alreadyAccepted.blockId,
           quoteCreatedAtMillis = alreadyAccepted.quoteCreatedAtMillis,
           fetchedAtMillis = alreadyAccepted.fetchedAtMillis,
@@ -3718,6 +3759,8 @@ class AgentOrchestrator(
         marketCapUsd = acceptedQuote.marketCapUsd,
         priceUsd = acceptedQuote.priceUsd,
         pool = watch.pool,
+        totalSupply = onChainMeta?.totalSupply ?: supply ?: riskMintPool.getCachedTotalSupply(mint),
+        totalSupplyFromChain = onChainMeta?.totalSupply != null || riskMintPool.hasOnChainTotalSupply(mint),
         blockId = acceptedQuote.blockId ?: rawSnapshot.blockId,
         quoteCreatedAtMillis = acceptedQuote.quoteCreatedAtMillis ?: rawSnapshot.quoteCreatedAtMillis,
         fetchedAtMillis = acceptedQuote.fetchedAtMillis,
@@ -3741,7 +3784,8 @@ class AgentOrchestrator(
 
           riskEvalMutexForMint(mintKey).withLock {
             val evalNow = System.currentTimeMillis()
-            if (shouldSkipSameSlotEcho(mintKey, cachedQuote.blockId, evalNow)) return@withLock
+            val isConfirmedSnapshot = rawSnapshot?.isConfirmed == true
+            if (!isConfirmedSnapshot && shouldSkipSameSlotEcho(mintKey, cachedQuote.blockId, evalNow)) return@withLock
             lastRiskEvalByMint[mintKey] = evalNow to cachedQuote.blockId
             val reportedLiquidityForCollapse = rawSnapshot?.liquidityUsd ?: 0.0
             val liquidityHistory = riskMintPool.recordLiquiditySample(
@@ -3840,7 +3884,7 @@ class AgentOrchestrator(
     val mintKey = rpcSnap.mint.lowercase(Locale.US)
     val config = _currentConfig.value
     val isPaper = !config.isLiveMode
-    riskMintPool.cacheTotalSupply(rpcSnap.mint, rpcSnap.totalSupply)
+    riskMintPool.cacheTotalSupply(rpcSnap.mint, rpcSnap.totalSupply, fromChain = true)
 
     val jupCompatibleSnap = JupiterRiskSnapshot(
       mint = rpcSnap.mint,
@@ -3849,7 +3893,8 @@ class AgentOrchestrator(
       blockId = rpcSnap.slot,
       priceChange24hPct = null,
       quoteCreatedAtMillis = rpcSnap.fetchedAtMillis,
-      fetchedAtMillis = rpcSnap.fetchedAtMillis
+      fetchedAtMillis = rpcSnap.fetchedAtMillis,
+      isConfirmed = rpcSnap.confirmed
     )
 
     riskEvalMutexForMint(mintKey).withLock {
@@ -3859,7 +3904,6 @@ class AgentOrchestrator(
 
       val now = System.currentTimeMillis()
       val (prevAt, prevSlot) = lastRiskEvalByMint[mintKey] ?: (0L to null)
-      if (rpcSnap.slot != null && prevSlot != null && rpcSnap.slot < prevSlot) return@withLock
       if (rpcSnap.slot != null && prevSlot != null && rpcSnap.slot == prevSlot && now - prevAt < 250L) return@withLock
 
       val firstPos = openSameMint.first()
@@ -4388,9 +4432,9 @@ class AgentOrchestrator(
 
       val anchorMarketCap = sellAnchor.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }
       val anchorLiquidity = sellAnchor.liquidityUsd?.takeIf { it.isFinite() && it > 0.0 }
-      val currentMarketCapUsd = if (hasFreshLedgerTick) latestTick?.marketCapUsd?.takeIf { it > 0.0 }
+      val currentMarketCapUsd = if (hasFreshLedgerTick) latestTick.marketCapUsd.takeIf { it > 0.0 }
         else anchorMarketCap ?: latestTick?.marketCapUsd?.takeIf { it > 0.0 }
-      val currentLiquidityUsd = if (hasFreshLedgerTick) latestTick?.liquidityUsd?.takeIf { it > 0.0 }
+      val currentLiquidityUsd = if (hasFreshLedgerTick) latestTick.liquidityUsd.takeIf { it > 0.0 }
         else anchorLiquidity ?: latestTick?.liquidityUsd?.takeIf { it > 0.0 }
       if (currentMarketCapUsd == null || currentLiquidityUsd == null) {
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
@@ -4659,6 +4703,7 @@ class AgentOrchestrator(
       report.mint)
     return report.copy(
       liquidityUsd = market.liquidityUsd, marketCapUsd = market.marketCapUsd,
+      totalSupply = market.totalSupply ?: report.totalSupply,
       momentumPct = features.momentumPct, volatilityPct = features.volatilityPct,
       liquidityChangePct = features.liquidityChangePct, marketRegime = features.regime.name,
       probabilityProfit = probability.probabilityProfit, probabilityLoss = probability.probabilityLoss,

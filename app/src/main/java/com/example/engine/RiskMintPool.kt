@@ -36,15 +36,18 @@ class RiskMintPool(
   private data class PendingMcSpike(
     val marketCapUsd: Double,
     val blockId: Long?,
-    val fetchedAtMillis: Long
+    val fetchedAtMillis: Long,
+    val isConfirmed: Boolean
   )
 
   private val activePool = linkedMapOf<String, String>() // lowercase mint -> canonical mint
   private val watchPool = linkedMapOf<String, String>()  // lowercase mint -> canonical mint
   private val totalSupplyByMint = linkedMapOf<String, Double>()
+  private val totalSupplyFromChainByMint = linkedMapOf<String, Boolean>()
   private val baselineMarketCapByMint = linkedMapOf<String, Double>()
   private val lastQuoteByMint = linkedMapOf<String, CachedRiskQuote>()
   private val lastBlockIdByMint = linkedMapOf<String, Long>()
+  private val lastConfirmedBlockIdByMint = linkedMapOf<String, Long>()
   private val pendingSpikeByMint = linkedMapOf<String, PendingMcSpike>()
   // Tracks per-source reported liquidity per mint so switching sources or GMGN entry
   // liquidity never skews LiquidityAwareExitEngine's collapse baseline.
@@ -56,13 +59,19 @@ class RiskMintPool(
   fun enrollActivePosition(
     mint: String,
     totalSupply: Double? = null,
-    baselineMarketCapUsd: Double? = null
+    baselineMarketCapUsd: Double? = null,
+    supplyFromChain: Boolean = false
   ) {
     val clean = mint.trim()
     if (clean.isEmpty()) return
     val key = clean.lowercase(Locale.US)
     if (totalSupply != null && totalSupply.isFinite() && totalSupply > 0.0) {
-      totalSupplyByMint[key] = totalSupply
+      if (supplyFromChain || totalSupplyFromChainByMint[key] != true) {
+        totalSupplyByMint[key] = totalSupply
+        if (supplyFromChain) {
+          totalSupplyFromChainByMint[key] = true
+        }
+      }
     }
     if (baselineMarketCapUsd != null && baselineMarketCapUsd.isFinite() && baselineMarketCapUsd > 0.0) {
       baselineMarketCapByMint[key] = baselineMarketCapUsd
@@ -186,11 +195,21 @@ class RiskMintPool(
   fun totalPooledSize(): Int = (activePool.size + watchPool.size).coerceAtMost(maxPoolSize)
 
   @Synchronized
-  fun cacheTotalSupply(mint: String, totalSupply: Double?) {
+  fun cacheTotalSupply(mint: String, totalSupply: Double?, fromChain: Boolean = false) {
     if (totalSupply == null || !totalSupply.isFinite() || totalSupply <= 0.0) return
     val key = mint.trim().lowercase(Locale.US)
-    if (key.isNotEmpty()) totalSupplyByMint[key] = totalSupply
+    if (key.isEmpty()) return
+    if (fromChain || totalSupplyFromChainByMint[key] != true) {
+      totalSupplyByMint[key] = totalSupply
+      if (fromChain) {
+        totalSupplyFromChainByMint[key] = true
+      }
+    }
   }
+
+  @Synchronized
+  fun hasOnChainTotalSupply(mint: String): Boolean =
+    totalSupplyFromChainByMint[mint.trim().lowercase(Locale.US)] == true
 
   @Synchronized
   fun getCachedTotalSupply(mint: String): Double? =
@@ -203,8 +222,18 @@ class RiskMintPool(
   ): Pair<RiskPoolAcceptStatus, CachedRiskQuote?> {
     val key = snapshot.mint.trim().lowercase(Locale.US)
     val previousBlockId = lastBlockIdByMint[key]
-    if (snapshot.blockId != null && previousBlockId != null && snapshot.blockId < previousBlockId) {
-      return RiskPoolAcceptStatus.STALE_BLOCK_REJECTED to lastQuoteByMint[key]
+    val previousConfirmedBlockId = lastConfirmedBlockIdByMint[key]
+    if (snapshot.blockId != null) {
+      if (snapshot.isConfirmed) {
+        if (previousConfirmedBlockId != null && snapshot.blockId < previousConfirmedBlockId) {
+          return RiskPoolAcceptStatus.STALE_BLOCK_REJECTED to lastQuoteByMint[key]
+        }
+      } else {
+        val floorBlock = maxOf(previousBlockId ?: Long.MIN_VALUE, previousConfirmedBlockId ?: Long.MIN_VALUE)
+        if (floorBlock != Long.MIN_VALUE && snapshot.blockId < floorBlock) {
+          return RiskPoolAcceptStatus.STALE_BLOCK_REJECTED to lastQuoteByMint[key]
+        }
+      }
     }
 
     val previousQuote = lastQuoteByMint[key]
@@ -213,20 +242,45 @@ class RiskMintPool(
       resolvedMarketCapUsd > referenceMc * SPIKE_JUMP_MULTIPLIER
     ) {
       val pending = pendingSpikeByMint[key]
+      if (!snapshot.isConfirmed) {
+        // Processed WebSocket frames may never self-confirm an upward MC spike (guards microforks).
+        // Record the candidate spike so a subsequent confirmed HTTP snapshot can confirm it promptly.
+        if (pending == null ||
+          !pending.isConfirmed ||
+          (snapshot.fetchedAtMillis - pending.fetchedAtMillis) > SPIKE_MAX_AGE_MS
+        ) {
+          if (pending == null || !pending.isConfirmed) {
+            pendingSpikeByMint[key] = PendingMcSpike(
+              marketCapUsd = resolvedMarketCapUsd,
+              blockId = snapshot.blockId,
+              fetchedAtMillis = snapshot.fetchedAtMillis,
+              isConfirmed = false
+            )
+          }
+        }
+        return RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING to previousQuote
+      }
+
       if (pending == null || (snapshot.fetchedAtMillis - pending.fetchedAtMillis) > SPIKE_MAX_AGE_MS) {
         pendingSpikeByMint[key] = PendingMcSpike(
           marketCapUsd = resolvedMarketCapUsd,
           blockId = snapshot.blockId,
-          fetchedAtMillis = snapshot.fetchedAtMillis
+          fetchedAtMillis = snapshot.fetchedAtMillis,
+          isConfirmed = true
         )
         return RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING to previousQuote
       }
-      val isDistinctObservation = if (snapshot.blockId != null && pending.blockId != null) {
+
+      val isConfirmedFollowUp = if (!pending.isConfirmed) {
+        // An unconfirmed WS spike is immediately verified once a confirmed RPC snapshot agrees
+        // at the same or newer slot.
+        snapshot.blockId == null || pending.blockId == null || snapshot.blockId >= pending.blockId
+      } else if (snapshot.blockId != null && pending.blockId != null) {
         snapshot.blockId > pending.blockId
       } else {
         (snapshot.fetchedAtMillis - pending.fetchedAtMillis) >= MIN_NULL_BLOCK_CONFIRM_DELAY_MS
       }
-      if (!isDistinctObservation) {
+      if (!isConfirmedFollowUp) {
         return RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING to previousQuote
       }
       val confirmFloor = minOf(pending.marketCapUsd * SPIKE_CONFIRM_HOLD_RATIO, referenceMc * SPIKE_JUMP_MULTIPLIER)
@@ -234,18 +288,24 @@ class RiskMintPool(
         pendingSpikeByMint[key] = PendingMcSpike(
           marketCapUsd = resolvedMarketCapUsd,
           blockId = snapshot.blockId,
-          fetchedAtMillis = snapshot.fetchedAtMillis
+          fetchedAtMillis = snapshot.fetchedAtMillis,
+          isConfirmed = true
         )
         return RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING to previousQuote
       }
-      // Confirmed across a distinct slot/observation; clear pending spike and accept below.
+      // Confirmed across cluster confirmation / distinct slot; clear pending spike and accept below.
       pendingSpikeByMint.remove(key)
     } else {
       pendingSpikeByMint.remove(key)
     }
 
     if (snapshot.blockId != null) {
-      lastBlockIdByMint[key] = snapshot.blockId
+      if (snapshot.isConfirmed) {
+        lastConfirmedBlockIdByMint[key] = maxOf(previousConfirmedBlockId ?: snapshot.blockId, snapshot.blockId)
+        lastBlockIdByMint[key] = maxOf(previousBlockId ?: snapshot.blockId, snapshot.blockId)
+      } else {
+        lastBlockIdByMint[key] = maxOf(previousBlockId ?: snapshot.blockId, snapshot.blockId)
+      }
     }
     val quote = CachedRiskQuote(
       mint = snapshot.mint,

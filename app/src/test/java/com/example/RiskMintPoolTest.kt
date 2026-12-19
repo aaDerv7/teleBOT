@@ -232,4 +232,72 @@ class RiskMintPoolTest {
     assertEquals(RiskPoolAcceptStatus.ACCEPTED, crashStatus)
     assertEquals(700.0, crashQuote!!.marketCapUsd, 0.01)
   }
+
+  @Test
+  fun protectsVerifiedOnChainTotalSupplyAgainstUnverifiedOverwrites() {
+    val pool = RiskMintPool()
+    val mint = "MintSupplyGuard1"
+
+    // Unverified GMGN supply (500M) can be seeded initially
+    pool.cacheTotalSupply(mint, 500_000_000.0, fromChain = false)
+    assertFalse(pool.hasOnChainTotalSupply(mint))
+    assertEquals(500_000_000.0, pool.getCachedTotalSupply(mint)!!, 1.0)
+
+    // Authentic on-chain Mint supply (1B) upgrades it
+    pool.cacheTotalSupply(mint, 1_000_000_000.0, fromChain = true)
+    assertTrue(pool.hasOnChainTotalSupply(mint))
+    assertEquals(1_000_000_000.0, pool.getCachedTotalSupply(mint)!!, 1.0)
+
+    // Subsequent unverified GMGN/position seeds (500M) must NEVER overwrite 1B
+    pool.cacheTotalSupply(mint, 500_000_000.0, fromChain = false)
+    pool.enrollActivePosition(mint, totalSupply = 500_000_000.0, baselineMarketCapUsd = 2_000.0, supplyFromChain = false)
+    assertEquals(1_000_000_000.0, pool.getCachedTotalSupply(mint)!!, 1.0)
+    assertTrue(pool.hasOnChainTotalSupply(mint))
+  }
+
+  @Test
+  fun processedWsSpikeCannotSelfConfirmAndLaggingConfirmedHttpReconcilesWithoutStaleLockout() {
+    val pool = RiskMintPool()
+    val mint = "MintHybridWs1"
+    pool.enrollActivePosition(mint, totalSupply = 1_000_000_000.0, baselineMarketCapUsd = 1_800.0)
+
+    // Initial confirmed baseline at slot 3000
+    val base = JupiterRiskSnapshot(mint, 0.0000018, 12_000.0, 3000L, null, 1_000L, 1_000L, isConfirmed = true)
+    assertEquals(RiskPoolAcceptStatus.ACCEPTED, pool.acceptQuote(base, 1_800.0).first)
+
+    // Processed WS microfork spikes to $2,700 across two consecutive processed slots (3005, 3006)
+    val wsSpike1 = JupiterRiskSnapshot(mint, 0.0000027, 12_000.0, 3005L, null, 1_400L, 1_400L, isConfirmed = false)
+    val wsSpike2 = JupiterRiskSnapshot(mint, 0.00000275, 12_000.0, 3006L, null, 1_800L, 1_800L, isConfirmed = false)
+    assertEquals(RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING, pool.acceptQuote(wsSpike1, 2_700.0).first)
+    assertEquals(RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING, pool.acceptQuote(wsSpike2, 2_750.0).first)
+    assertEquals(1_800.0, pool.lastSnapshot(mint)!!.marketCapUsd, 0.01)
+
+    // Lagging confirmed HTTP snapshot at slot 3004 (behind WS 3006, ahead of confirmed 3000)
+    // must NOT be dropped as STALE_BLOCK_REJECTED and must keep ticking normally
+    val httpReal = JupiterRiskSnapshot(mint, 0.00000185, 12_000.0, 3004L, null, 2_000L, 2_000L, isConfirmed = true)
+    val (httpStatus, httpCached) = pool.acceptQuote(httpReal, 1_850.0)
+    assertEquals(RiskPoolAcceptStatus.ACCEPTED, httpStatus)
+    assertEquals(1_850.0, httpCached!!.marketCapUsd, 0.01)
+    assertEquals(1_850.0, pool.lastSnapshot(mint)!!.marketCapUsd, 0.01)
+  }
+
+  @Test
+  fun confirmedHttpSnapshotImmediatelyConfirmsRealProcessedWsSpike() {
+    val pool = RiskMintPool()
+    val mint = "MintHybridConfirm1"
+    pool.enrollActivePosition(mint, totalSupply = 1_000_000_000.0, baselineMarketCapUsd = 1_800.0)
+
+    val base = JupiterRiskSnapshot(mint, 0.0000018, 12_000.0, 4000L, null, 1_000L, 1_000L, isConfirmed = true)
+    assertEquals(RiskPoolAcceptStatus.ACCEPTED, pool.acceptQuote(base, 1_800.0).first)
+
+    // Real breakout hits processed WS first at slot 4002 -> held pending confirmation
+    val wsBreak = JupiterRiskSnapshot(mint, 0.0000027, 14_000.0, 4002L, null, 1_400L, 1_400L, isConfirmed = false)
+    assertEquals(RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING, pool.acceptQuote(wsBreak, 2_700.0).first)
+
+    // Confirmed HTTP reconciler arrives on the same slot 4002 agreeing with breakout -> ACCEPTED immediately
+    val httpConfirm = JupiterRiskSnapshot(mint, 0.00000268, 14_000.0, 4002L, null, 1_900L, 1_900L, isConfirmed = true)
+    val (status, cached) = pool.acceptQuote(httpConfirm, 2_680.0)
+    assertEquals(RiskPoolAcceptStatus.ACCEPTED, status)
+    assertEquals(2_680.0, cached!!.marketCapUsd, 0.01)
+  }
 }
