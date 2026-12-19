@@ -575,4 +575,159 @@ class GmgnSignalMapperTest {
     assertEquals("SKIP", mapped.signalAction)
     assertTrue(mapped.reasons.any { it.contains("excluded by filter", ignoreCase = true) })
   }
+
+  @Test
+  fun lowTotalTransactionCountIsRejected() {
+    val base = completeCleanResult()
+    val quiet = base.copy(
+      info = base.info.copy(buysCount = 6, sellsCount = 5)
+    )
+    val outcome = SnapshotOutcome(
+      mint = quiet.contractAddress,
+      result = quiet,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 150L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = completeStatuses(quiet.contractAddress)
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = quiet.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig()
+    )
+
+    assertEquals(AnalystDecision.REJECTED, mapped.decision)
+    assertEquals("SKIP", mapped.signalAction)
+    assertTrue(mapped.reasons.any { it.contains("Low tx activity", ignoreCase = true) })
+  }
+
+  @Test
+  fun lowBuyCountIsRejectedEvenWhenTotalTxMeetsMinimum() {
+    val base = completeCleanResult()
+    val sellHeavy = base.copy(
+      info = base.info.copy(buysCount = 4, sellsCount = 10)
+    )
+    val outcome = SnapshotOutcome(
+      mint = sellHeavy.contractAddress,
+      result = sellHeavy,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 150L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = completeStatuses(sellHeavy.contractAddress)
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = sellHeavy.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig()
+    )
+
+    assertEquals(AnalystDecision.REJECTED, mapped.decision)
+    assertEquals("SKIP", mapped.signalAction)
+    assertTrue(mapped.reasons.any { it.contains("Low buy activity", ignoreCase = true) })
+  }
+
+  @Test
+  fun zeroBuyTokenCannotBypassViaFastScalp() {
+    val base = completeCleanResult().copy(
+      snapshotStatus = SnapshotStatus.TIMEOUT_PARTIAL
+    )
+    val dead = base.copy(
+      info = base.info.copy(buysCount = 0, sellsCount = 0)
+    )
+    val outcome = SnapshotOutcome(
+      mint = dead.contractAddress,
+      result = dead,
+      isTimeout = true,
+      didError = false,
+      elapsedMs = 250L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = completeStatuses(dead.contractAddress)
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = dead.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig(fastScalpEnabled = true)
+    )
+
+    assertEquals(AnalystDecision.REJECTED, mapped.decision)
+    assertEquals("SKIP", mapped.signalAction)
+    assertTrue(mapped.reasons.any { it.contains("Low tx activity", ignoreCase = true) })
+    assertTrue(mapped.reasons.any { it.contains("Low buy activity", ignoreCase = true) })
+  }
+
+  @Test
+  fun flatTapeWithLowVolumeAndTinyMoveIsRejected() {
+    val base = completeCleanResult(priceChange1mPct = 0.2)
+    val flat = base.copy(
+      info = base.info.copy(buysCount = 7, sellsCount = 5, volume24h = 120.0)
+    )
+    val outcome = SnapshotOutcome(
+      mint = flat.contractAddress,
+      result = flat,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 150L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = completeStatuses(flat.contractAddress)
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = flat.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig()
+    )
+
+    assertEquals(AnalystDecision.REJECTED, mapped.decision)
+    assertEquals("SKIP", mapped.signalAction)
+    assertTrue(mapped.reasons.any { it.contains("Flat tape", ignoreCase = true) })
+  }
+
+  @Test
+  fun boundaryActiveTokenWith12TxAnd5PlusBuysPasses() {
+    val base = completeCleanResult(priceChange1mPct = 3.5)
+    val boundary = base.copy(
+      info = base.info.copy(buysCount = 7, sellsCount = 5, volume24h = 200.0)
+    )
+    val outcome = SnapshotOutcome(
+      mint = boundary.contractAddress,
+      result = boundary,
+      isTimeout = false,
+      didError = false,
+      elapsedMs = 150L,
+      completedModules = 2,
+      totalModules = 2,
+      endpointStatuses = completeStatuses(boundary.contractAddress)
+    )
+
+    val mapped = GmgnSignalMapper.mapOutcome(
+      mint = boundary.contractAddress,
+      fallbackSymbol = "PEPE",
+      fallbackPool = "PumpSwap",
+      outcome = outcome,
+      config = AgentConfig()
+    )
+
+    assertEquals(AnalystDecision.PASS, mapped.decision)
+    assertEquals("BUY", mapped.signalAction)
+    assertFalse(mapped.reasons.any { it.contains("Low tx activity", ignoreCase = true) })
+    assertFalse(mapped.reasons.any { it.contains("Low buy activity", ignoreCase = true) })
+    assertFalse(mapped.reasons.any { it.contains("Flat tape", ignoreCase = true) })
+  }
 }

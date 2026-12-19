@@ -123,4 +123,45 @@ class PanicSellReentryLockTest {
     )
     assertTrue(reentryAttempt.isSuccess)
   }
+
+  @Test
+  fun `time stop and breakeven stop permanently block re-entry`() = runBlocking {
+    val timeStopMint = "TimeStopMint1111111111111111111111111111111"
+    val openedTs = repository.openPosition(
+      contractAddress = timeStopMint, symbol = "TSTOP", pool = "Pump.fun",
+      entryMarketCapUsd = 5_000.0, investedSol = 0.01, isPaper = true,
+      solPriceUsd = 100.0, maxEntriesPerMint = 3, maxExposurePerMintSol = 1.0, principalSol = 0.01
+    ).getOrThrow()
+    repository.closePosition(
+      positionId = openedTs.id, exitPnlPct = -1.0, exitPnlSol = -0.0001,
+      sellFraction = 1.0, reason = "TIME_STOP", solPriceUsd = 100.0
+    )
+    assertTrue(repository.hasTerminalExitForMint(timeStopMint, isPaper = true))
+    assertTrue(
+      repository.openPosition(
+        contractAddress = timeStopMint, symbol = "TSTOP", pool = "Pump.fun",
+        entryMarketCapUsd = 5_100.0, investedSol = 0.01, isPaper = true,
+        solPriceUsd = 100.0, maxEntriesPerMint = 3, maxExposurePerMintSol = 1.0, principalSol = 0.01
+      ).isFailure
+    )
+
+    val beMint = "BreakevenMint111111111111111111111111111111"
+    val openedBe = repository.openPosition(
+      contractAddress = beMint, symbol = "BESTOP", pool = "PumpSwap",
+      entryMarketCapUsd = 10_000.0, investedSol = 0.01, isPaper = true,
+      solPriceUsd = 100.0, maxEntriesPerMint = 3, maxExposurePerMintSol = 1.0, principalSol = 0.01
+    ).getOrThrow()
+    repository.closePosition(
+      positionId = openedBe.id, exitPnlPct = 0.5, exitPnlSol = 0.00005,
+      sellFraction = 1.0, reason = "BREAKEVEN_STOP", solPriceUsd = 100.0
+    )
+    assertTrue(repository.hasTerminalExitForMint(beMint, isPaper = true))
+    assertTrue(
+      repository.openPosition(
+        contractAddress = beMint, symbol = "BESTOP", pool = "PumpSwap",
+        entryMarketCapUsd = 10_200.0, investedSol = 0.01, isPaper = true,
+        solPriceUsd = 100.0, maxEntriesPerMint = 3, maxExposurePerMintSol = 1.0, principalSol = 0.01
+      ).isFailure
+    )
+  }
 }

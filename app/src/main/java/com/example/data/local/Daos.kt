@@ -36,7 +36,7 @@ interface PositionDao {
   @Query("SELECT * FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper ORDER BY openedAtMillis DESC, id DESC LIMIT 1")
   suspend fun getLatestByContract(ca: String, isPaper: Boolean): PositionEntity?
 
-  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND UPPER(COALESCE(closeReason, '')) IN ('SL', 'STOP_LOSS', 'MAX_DRAWDOWN', 'LIQUIDITY_COLLAPSE', 'PANIC_SELL', 'BOT_STOP')")
+  @Query("SELECT COUNT(*) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND UPPER(COALESCE(closeReason, '')) IN ('SL', 'STOP_LOSS', 'MAX_DRAWDOWN', 'LIQUIDITY_COLLAPSE', 'TIME_STOP', 'BREAKEVEN_STOP', 'PANIC_SELL', 'BOT_STOP')")
   suspend fun countTerminalExitByContract(ca: String, isPaper: Boolean): Int
 
   @Query("SELECT COALESCE(SUM(principalSol), 0) FROM positions WHERE contractAddress = :ca AND isPaper = :isPaper AND status != 'CLOSED'")

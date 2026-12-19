@@ -37,6 +37,10 @@ data class GmgnMappedEvaluation(
  */
 object GmgnSignalMapper {
   const val MAX_FIRST_ENTRY_DUMP_PCT = -12.0
+  const val MIN_ENTRY_TOTAL_TX = 12
+  const val MIN_ENTRY_BUYS = 5
+  const val MIN_ENTRY_ABS_CHANGE_1M_PCT = 1.0
+  const val MIN_ENTRY_VOLUME_USD = 500.0
 
   fun mapOutcome(
     mint: String,
@@ -77,7 +81,9 @@ object GmgnSignalMapper {
     val fastInfoSecurityReady = config.fastScalpEnabled &&
       !isEmpty200 &&
       infoReady && securityReady && !outcome.didError &&
-      (result.info.buysCount > result.info.sellsCount || result.info.buysCount == 0)
+      result.info.buysCount > result.info.sellsCount &&
+      result.info.buysCount >= MIN_ENTRY_BUYS &&
+      (result.info.buysCount + result.info.sellsCount) >= MIN_ENTRY_TOTAL_TX
 
     val secJsonLower = securityJson.lowercase(Locale.US).ifBlank { payloadJson }
     val infoJsonLower = infoJson.lowercase(Locale.US).ifBlank { payloadJson }
@@ -285,6 +291,18 @@ object GmgnSignalMapper {
         reasons += "1m change ${formatPct(effectiveMomentumPct)}% <= ${formatPct(MAX_FIRST_ENTRY_DUMP_PCT)}% (active dump)"
       }
       val totalOrderCount = market.buysCount + market.sellsCount
+      if (totalOrderCount < MIN_ENTRY_TOTAL_TX) {
+        reasons += "Low tx activity ($totalOrderCount tx < min $MIN_ENTRY_TOTAL_TX)"
+      }
+      if (market.buysCount < MIN_ENTRY_BUYS) {
+        reasons += "Low buy activity (${market.buysCount} buys < min $MIN_ENTRY_BUYS)"
+      }
+      val hasActiveMove = (effectiveMomentumPct != null && kotlin.math.abs(effectiveMomentumPct) >= MIN_ENTRY_ABS_CHANGE_1M_PCT) ||
+        (features.volatilityPct.isFinite() && features.volatilityPct >= MIN_ENTRY_ABS_CHANGE_1M_PCT)
+      val hasActiveVolume = market.volume24hUsd.isFinite() && market.volume24hUsd >= MIN_ENTRY_VOLUME_USD
+      if (!hasActiveMove && !hasActiveVolume) {
+        reasons += "Flat tape (vol $${formatCompact(market.volume24hUsd)} < $${formatCompact(MIN_ENTRY_VOLUME_USD)} & move < ${formatPct(MIN_ENTRY_ABS_CHANGE_1M_PCT)}%)"
+      }
       if (totalOrderCount >= 20 &&
         market.buysCount * 2 < market.sellsCount &&
         (effectiveMomentumPct ?: 0.0) <= 0.0

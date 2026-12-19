@@ -929,4 +929,44 @@ class SolanaOnChainRiskClientTest {
     assertTrue(result.rateLimited)
     assertEquals(1, httpCalls)
   }
+
+  @Test
+  fun staleAheadOfChainWsVaultSlotHealsAfterAgeThreshold() {
+    val mint = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    val poolAddr = "9W79P2FpzvtB1nkjFLs4a12XptuUnwndz6zmirq3qJwL"
+    val baseVault = Base58.encode(ByteArray(32) { 31 })
+    val quoteVault = Base58.encode(ByteArray(32) { 32 })
+
+    fun encodeVault(amountRaw: Long): ByteArray =
+      ByteBuffer.allocate(165).order(ByteOrder.LITTLE_ENDIAN).apply {
+        position(64)
+        putLong(amountRaw)
+      }.array()
+
+    val healClient = SolanaOnChainRiskClient(base64Decoder = { raw -> Base64.getDecoder().decode(raw) })
+    healClient.seedSolPriceUsd(100.0)
+    healClient.seedVerifiedMintMetaForTest(mint, decimals = 6, totalSupply = 1_000_000_000.0)
+    healClient.seedPumpSwapPoolForTest(mint, poolAddr, baseVault, quoteVault, quoteIsUsdc = false)
+    healClient.registerSubscriptionForTest(1L, baseVault, mint, SolanaOnChainRiskClient.SubscribedRole.PUMPSWAP_BASE_VAULT)
+    healClient.registerSubscriptionForTest(2L, quoteVault, mint, SolanaOnChainRiskClient.SubscribedRole.PUMPSWAP_QUOTE_VAULT)
+
+    val now = System.currentTimeMillis()
+    // Simulate a stray rolled-back WS reading at slot 2000 from 3 seconds ago
+    healClient.recordVaultReadingIfNewer(baseVault, 100_000_000_000_000.0, slot = 2000L, updatedAtMs = now - 3_000L)
+    // Fresh confirmed slot 1998 arriving > 2.5s later MUST heal baseVault back to 1998
+    healClient.recordVaultReadingIfNewer(baseVault, 100_000_000_000_000.0, slot = 1998L, updatedAtMs = now)
+
+    val emitted = mutableListOf<OnChainRiskSnapshot>()
+    runBlocking {
+      val collector = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+        healClient.realtimeUpdates.collect { emitted += it }
+      }
+      healClient.processAccountNotification(subId = 2L, slot = 1998L, bytes = encodeVault(55_000_000_000L))
+      collector.cancel()
+    }
+
+    assertEquals(1, emitted.size)
+    assertEquals(1998L, emitted.first().slot)
+    assertEquals(55_000.0, emitted.first().marketCapUsd!!, 5.0)
+  }
 }

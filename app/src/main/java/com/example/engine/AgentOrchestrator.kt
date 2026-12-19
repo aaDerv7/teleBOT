@@ -318,6 +318,7 @@ class AgentOrchestrator(
   private val _marketIntelligence = MutableStateFlow(MarketIntelligenceSummary())
   val marketIntelligence: StateFlow<MarketIntelligenceSummary> = _marketIntelligence.asStateFlow()
   private val pendingLiveSells = ConcurrentHashMap.newKeySet<Long>()
+  private val unconfirmedLiveBuyMintKeys = ConcurrentHashMap.newKeySet<String>()
   private val reconcilingPendingSellIds = ConcurrentHashMap.newKeySet<Long>()
   private val pendingLiveSellMeta = ConcurrentHashMap<Long, PendingLiveSellMeta>()
   private val capitalRotationLiveSettlements = ConcurrentHashMap<Long, Pair<Double, Double>>()
@@ -878,6 +879,7 @@ class AgentOrchestrator(
 
   private suspend fun isMintBlockedFromEntry(mint: String, isPaper: Boolean): Boolean =
     mintModeKey(mint, isPaper) in panicSoldMintKeys ||
+      mintModeKey(mint, isPaper) in unconfirmedLiveBuyMintKeys ||
       repository.hasTerminalExitForMint(mint, isPaper)
 
   suspend fun panicSell(position: PositionEntity) {
@@ -1441,7 +1443,7 @@ class AgentOrchestrator(
     reentryAnchorMarketCapUsd: Double? = null,
     reentryAnchorLiquidityUsd: Double? = null
   ) {
-    val mintMutex = mintEntryMutexes.computeIfAbsent(report.mint) { Mutex() }
+    val mintMutex = mintEntryMutexes.computeIfAbsent(report.mint.trim().lowercase(Locale.US)) { Mutex() }
     mintMutex.withLock {
       triggerSniperLocked(
         initialReport = report,
@@ -1851,8 +1853,9 @@ class AgentOrchestrator(
         // The transaction may have landed despite a confirmation timeout. Keep its
         // reservation for this process session rather than risk double-spending.
         releaseReservation = false
+        unconfirmedLiveBuyMintKeys.add(mintModeKey(report.mint, isPaper = false))
         repository.addLog(AgentType.SNIPER, LogLevel.WARN,
-          "BUY confirmation timeout; funds remain reserved until app restart/reconciliation • ${signature.take(10)}…",
+          "BUY confirmation timeout; funds remain reserved and mint locked against duplicate BUY until restart • ${signature.take(10)}…",
           report.mint)
         return
       }
@@ -3624,7 +3627,7 @@ class AgentOrchestrator(
     reportMissingAsUnavailable: Boolean
   ) {
     val now = System.currentTimeMillis()
-    val maxSnapshotAgeMs = 5_000L
+    val maxSnapshotAgeMs = 8_000L
     val acceptedByMint = linkedMapOf<String, CachedRiskQuote>()
     val positionsByMint = targetPositions.groupBy { it.contractAddress.lowercase(Locale.US) }
 

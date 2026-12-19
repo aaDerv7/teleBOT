@@ -88,6 +88,8 @@ class SolanaOnChainRiskClient(
     private const val DEFAULT_429_COOLDOWN_MS = 3_000L
     private const val DISCOVERY_VAULT_DELAY_MS = 120L
     private const val INTER_CHUNK_DELAY_MS = 120L
+    private const val MISSING_CANONICAL_POOL_RETRY_MS = 10_000L
+    private const val VAULT_SLOT_HEAL_AGE_MS = 2_500L
     private const val WS_RECONNECT_DELAY_MS = 3_000L
     private const val MIN_PUMPSWAP_QUOTE_SOL = 0.05
     private const val MIN_PUMPSWAP_QUOTE_USDC = 5.0
@@ -218,7 +220,7 @@ class SolanaOnChainRiskClient(
   private val seededPoolAddressByMint = ConcurrentHashMap<String, String>()
   private val bondingCurvePdaCache = ConcurrentHashMap<String, String>()
   private val canonicalPoolPdaCache = ConcurrentHashMap<String, String>()
-  private val missingCanonicalPoolMints = ConcurrentHashMap.newKeySet<String>()
+  private val missingCanonicalPoolRetryAfterMs = ConcurrentHashMap<String, Long>()
   private val healthyPoolSeenByMint = ConcurrentHashMap.newKeySet<String>()
   private val mayhemModeByMint = ConcurrentHashMap.newKeySet<String>()
   private val unsupportedQuoteMintByMint = ConcurrentHashMap<String, String>()
@@ -253,6 +255,7 @@ class SolanaOnChainRiskClient(
 
   private val wsLock = Any()
   @Volatile private var wsRunning = false
+  @Volatile private var wsOpen = false
   @Volatile private var webSocket: WebSocket? = null
   private var wsReconnectJob: Job? = null
   private var wsGeneration = 0L
@@ -279,6 +282,7 @@ class SolanaOnChainRiskClient(
   fun stopRealtimeStream() {
     synchronized(wsLock) {
       wsRunning = false
+      wsOpen = false
       wsGeneration++
       wsReconnectJob?.cancel()
       wsReconnectJob = null
@@ -317,7 +321,7 @@ class SolanaOnChainRiskClient(
     if (runCatching { Base58.decode(cleanPool).size == 32 }.getOrDefault(false)) {
       val key = cleanMint.lowercase(Locale.US)
       seededPoolAddressByMint[key] = cleanPool
-      missingCanonicalPoolMints.remove(key)
+      missingCanonicalPoolRetryAfterMs.remove(key)
     }
   }
 
@@ -333,7 +337,7 @@ class SolanaOnChainRiskClient(
       seededPoolAddressByMint.remove(key)
       bondingCurvePdaCache.remove(key)
       canonicalPoolPdaCache.remove(key)
-      missingCanonicalPoolMints.remove(key)
+      missingCanonicalPoolRetryAfterMs.remove(key)
       healthyPoolSeenByMint.remove(key)
       mayhemModeByMint.remove(key)
       unsupportedQuoteMintByMint.remove(key)
@@ -370,11 +374,13 @@ class SolanaOnChainRiskClient(
             return
           }
           this@SolanaOnChainRiskClient.webSocket = webSocket
+          wsOpen = true
           wsReconnectJob?.cancel()
           wsReconnectJob = null
           pendingReqIdToTarget.clear()
           activeSubIdToTarget.clear()
           addressToSubId.clear()
+          desiredTargetsByAddress.clear()
         }
         syncWebSocketSubscriptions()
       }
@@ -395,10 +401,14 @@ class SolanaOnChainRiskClient(
 
   private fun scheduleWsReconnect(failedSocket: WebSocket, attempt: Long) {
     synchronized(wsLock) {
-      if (webSocket === failedSocket) webSocket = null
+      if (webSocket === failedSocket) {
+        webSocket = null
+        wsOpen = false
+      }
       pendingReqIdToTarget.clear()
       activeSubIdToTarget.clear()
       addressToSubId.clear()
+      desiredTargetsByAddress.clear()
       if (!wsRunning || attempt != wsGeneration || wsReconnectJob?.isActive == true) return
       wsReconnectJob = wsScope.launch {
         delay(WS_RECONNECT_DELAY_MS)
@@ -419,6 +429,7 @@ class SolanaOnChainRiskClient(
 
   private fun syncWebSocketSubscriptionsLocked() {
     val ws = webSocket ?: return
+    if (!wsOpen) return
     val nowMs = System.currentTimeMillis()
     pendingReqIdToTarget.entries.removeIf { (_, pending) -> nowMs - pending.sentAtMs > 4_000L }
 
@@ -568,7 +579,7 @@ class SolanaOnChainRiskClient(
         if (decoded.isMayhemMode) mayhemModeByMint.add(mintKey)
         if (decoded.complete) {
           // Curve just graduated! Next 1s reconciler or immediate Pool lookup will switch to PumpSwap vaults
-          missingCanonicalPoolMints.remove(mintKey)
+          missingCanonicalPoolRetryAfterMs.remove(mintKey)
           unsupportedQuoteMintByMint.remove(mintKey)
           return
         }
@@ -609,9 +620,13 @@ class SolanaOnChainRiskClient(
     }
   }
 
-  private fun recordVaultReadingIfNewer(address: String, amount: Double, slot: Long, updatedAtMs: Long) {
+  internal fun recordVaultReadingIfNewer(address: String, amount: Double, slot: Long, updatedAtMs: Long) {
     vaultReadingsByAddress.compute(address) { _, existing ->
-      if (existing == null || (slot > 0L && slot >= existing.slot) || (existing.slot == 0L && slot == 0L)) {
+      val isFresh = existing == null ||
+        (slot > 0L && slot >= existing.slot) ||
+        (existing.slot == 0L && slot == 0L) ||
+        (slot > 0L && (updatedAtMs - existing.updatedAtMs) > VAULT_SLOT_HEAL_AGE_MS)
+      if (isFresh) {
         VaultReading(amount = amount, slot = slot, updatedAtMs = updatedAtMs)
       } else {
         existing
@@ -670,7 +685,9 @@ class SolanaOnChainRiskClient(
           curvePdaByMintKey[mintKey] = curvePda
           keysToFetch += curvePda
         }
-        val canonicalPool = if (!missingCanonicalPoolMints.contains(mintKey)) deriveCanonicalPumpSwapPoolPda(mint) else null
+        val nowMs = System.currentTimeMillis()
+        val retryAfter = missingCanonicalPoolRetryAfterMs[mintKey] ?: 0L
+        val canonicalPool = if (nowMs >= retryAfter) deriveCanonicalPumpSwapPoolPda(mint) else null
         val seededPool = seededPoolAddressByMint[mintKey]
         if (!canonicalPool.isNullOrBlank()) {
           canonicalPoolByMintKey[mintKey] = canonicalPool
@@ -825,7 +842,7 @@ class SolanaOnChainRiskClient(
         batchRpc.accountsByAddress[canonicalAddr] == null &&
         seededAddr == null
       ) {
-        missingCanonicalPoolMints.add(mintKey)
+        missingCanonicalPoolRetryAfterMs[mintKey] = System.currentTimeMillis() + MISSING_CANONICAL_POOL_RETRY_MS
       }
     }
 
