@@ -182,4 +182,54 @@ class RiskMintPoolTest {
     pool.removeOnExit("MintBaseline1", stillOpenOnSameMint = false)
     assertEquals(0.0, pool.entryLiquidityBaseline("MintBaseline1"), 0.0001)
   }
+
+  @Test
+  fun holdsUnconfirmedSingleTickMcSpikeAndRejectsSameSlotSelfConfirmation() {
+    val pool = RiskMintPool()
+    pool.enrollActivePosition("MintSpike1", totalSupply = 1_000_000_000.0, baselineMarketCapUsd = 1_800.0)
+
+    // Baseline quote at slot 1000 ($1,800 MC)
+    val baseSnap = JupiterRiskSnapshot("MintSpike1", 0.0000018, 12_000.0, 1000L, null, 1_000L, 1_000L)
+    assertEquals(RiskPoolAcceptStatus.ACCEPTED, pool.acceptQuote(baseSnap, 1_800.0).first)
+
+    // Single-slot spike to $2,700 (+50%) at slot 1001 -> must NOT latch Peak MC yet
+    val spikeSnap = JupiterRiskSnapshot("MintSpike1", 0.0000027, 12_000.0, 1001L, null, 1_400L, 1_400L)
+    val (s1, q1) = pool.acceptQuote(spikeSnap, 2_700.0)
+    assertEquals(RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING, s1)
+    assertEquals(1_800.0, q1!!.marketCapUsd, 0.01)
+    assertEquals(1_800.0, pool.lastSnapshot("MintSpike1")!!.marketCapUsd, 0.01)
+
+    // Same-slot echo at slot 1001 must NOT self-confirm
+    val sameSlotEcho = JupiterRiskSnapshot("MintSpike1", 0.0000027, 12_000.0, 1001L, null, 1_500L, 1_500L)
+    assertEquals(RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING, pool.acceptQuote(sameSlotEcho, 2_700.0).first)
+
+    // Next slot reverts back to normal ($1,820) -> phantom $2,700 spike discarded cleanly
+    val revertSnap = JupiterRiskSnapshot("MintSpike1", 0.00000182, 12_000.0, 1002L, null, 1_800L, 1_800L)
+    val (s2, q2) = pool.acceptQuote(revertSnap, 1_820.0)
+    assertEquals(RiskPoolAcceptStatus.ACCEPTED, s2)
+    assertEquals(1_820.0, q2!!.marketCapUsd, 0.01)
+  }
+
+  @Test
+  fun confirmsGenuineMultiSlotBreakoutAndAcceptsCrashesImmediately() {
+    val pool = RiskMintPool()
+    pool.enrollActivePosition("MintBreak1", totalSupply = 1_000_000_000.0)
+    pool.seedBaselineMarketCapIfAbsent("MintBreak1", 1_800.0)
+
+    // Even on first tick after restart (no prior cached quote), seedBaseline protects against 1-tick 2.7k spike
+    val tick1Spike = JupiterRiskSnapshot("MintBreak1", 0.0000027, 14_000.0, 2001L, null, 1_000L, 1_000L)
+    assertEquals(RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING, pool.acceptQuote(tick1Spike, 2_700.0).first)
+
+    // Confirmed on next slot (2002) holding >= 80% of spike ($2,650) -> ACCEPTED immediately
+    val tick2Confirm = JupiterRiskSnapshot("MintBreak1", 0.00000265, 14_000.0, 2002L, null, 1_400L, 1_400L)
+    val (confirmStatus, confirmQuote) = pool.acceptQuote(tick2Confirm, 2_650.0)
+    assertEquals(RiskPoolAcceptStatus.ACCEPTED, confirmStatus)
+    assertEquals(2_650.0, confirmQuote!!.marketCapUsd, 0.01)
+
+    // Sudden crash ($2,650 -> $700) must NEVER be delayed by upward spike guard
+    val crashSnap = JupiterRiskSnapshot("MintBreak1", 0.0000007, 4_000.0, 2003L, null, 1_800L, 1_800L)
+    val (crashStatus, crashQuote) = pool.acceptQuote(crashSnap, 700.0)
+    assertEquals(RiskPoolAcceptStatus.ACCEPTED, crashStatus)
+    assertEquals(700.0, crashQuote!!.marketCapUsd, 0.01)
+  }
 }

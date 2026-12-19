@@ -1686,7 +1686,7 @@ class AgentOrchestrator(
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
         positionPriceActivityById[opened.id] = PositionPriceActivity(entryMc, System.currentTimeMillis())
-        riskMintPool.enrollActivePosition(opened.contractAddress, entrySupply)
+        riskMintPool.enrollActivePosition(opened.contractAddress, entrySupply, baselineMarketCapUsd = entryMc)
         report.liquidityUsd?.let { riskMintPool.seedEntryLiquidityBaseline(opened.contractAddress, it) }
         onChainRiskClient.seedSolPriceUsd(effectiveConfig.solPriceUsd)
         onChainRiskClient.seedTotalSupply(opened.contractAddress, entrySupply)
@@ -1868,7 +1868,7 @@ class AgentOrchestrator(
       ) {
         val derived = settlement.effectivePriceSolPerToken * effectiveConfig.solPriceUsd * entrySupply
         if (derived.isFinite() && derived > 0.0 &&
-          (preTradeEntryMc == null || (derived / preTradeEntryMc) in 0.1..10.0)
+          (preTradeEntryMc == null || (derived / preTradeEntryMc) in 0.65..1.35)
         ) derived else null
       } else null
       val entryMc = settledEntryMc ?: preTradeEntryMc ?: return
@@ -1883,7 +1883,7 @@ class AgentOrchestrator(
       if (openResult.isSuccess) {
         val opened = openResult.getOrNull()!!
         positionPriceActivityById[opened.id] = PositionPriceActivity(entryMc, System.currentTimeMillis())
-        riskMintPool.enrollActivePosition(opened.contractAddress, entrySupply)
+        riskMintPool.enrollActivePosition(opened.contractAddress, entrySupply, baselineMarketCapUsd = entryMc)
         report.liquidityUsd?.let { riskMintPool.seedEntryLiquidityBaseline(opened.contractAddress, it) }
         onChainRiskClient.seedSolPriceUsd(effectiveConfig.solPriceUsd)
         onChainRiskClient.seedTotalSupply(opened.contractAddress, entrySupply)
@@ -3435,6 +3435,7 @@ class AgentOrchestrator(
     val activePositions = allActive.filter { it.status == "OPEN" }
     activePositions.forEach { pos ->
       riskMintPool.cacheTotalSupply(pos.contractAddress, pos.totalSupply)
+      riskMintPool.seedBaselineMarketCapIfAbsent(pos.contractAddress, pos.entryMarketCapUsd)
     }
     val openByMint = activePositions.distinctBy { it.contractAddress.lowercase() }
     val watchEntries = reentryRiskWatchlist.entries.filter { it.value.deferred.isActive }
@@ -3639,7 +3640,17 @@ class AgentOrchestrator(
         continue
       }
       val (acceptStatus, cachedQuote) = riskMintPool.acceptQuote(rawSnapshot, computedMarketCapUsd)
-      if (acceptStatus == RiskPoolAcceptStatus.STALE_BLOCK_REJECTED || cachedQuote == null) {
+      if (acceptStatus == RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING) {
+        positionsForMint.forEach { pos ->
+          logThrottledRiskWarning(
+            key = "${pos.contractAddress}_mc_spike",
+            nowMillis = now,
+            message = "RISK SPIKE GUARD • ${pos.symbol} • unconfirmed MC spike (${formatCompact(computedMarketCapUsd)}) awaiting 2nd slot confirmation"
+          )
+        }
+        continue
+      }
+      if (acceptStatus != RiskPoolAcceptStatus.ACCEPTED || cachedQuote == null) {
         positionsForMint.forEach { pos ->
           exitConfirmationTracker.resetOnInvalidQuote(pos.id)
           logThrottledRiskWarning(
@@ -3857,7 +3868,7 @@ class AgentOrchestrator(
         ?: return@withLock
 
       val (acceptStatus, cachedQuote) = riskMintPool.acceptQuote(jupCompatibleSnap, computedMc)
-      if (acceptStatus == RiskPoolAcceptStatus.STALE_BLOCK_REJECTED || cachedQuote == null) return@withLock
+      if (acceptStatus != RiskPoolAcceptStatus.ACCEPTED || cachedQuote == null) return@withLock
 
       lastRiskEvalByMint[mintKey] = now to cachedQuote.blockId
       _status.value = _status.value.copy(

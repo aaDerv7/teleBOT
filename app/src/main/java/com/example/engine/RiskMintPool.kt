@@ -14,7 +14,8 @@ data class CachedRiskQuote(
 
 enum class RiskPoolAcceptStatus {
   ACCEPTED,
-  STALE_BLOCK_REJECTED
+  STALE_BLOCK_REJECTED,
+  SPIKE_CONFIRMATION_PENDING
 }
 
 /**
@@ -25,11 +26,26 @@ enum class RiskPoolAcceptStatus {
 class RiskMintPool(
   private val maxPoolSize: Int = SolanaOnChainRiskClient.MAX_MINTS_PER_BATCH
 ) {
+  companion object {
+    const val SPIKE_JUMP_MULTIPLIER = 1.25
+    const val SPIKE_CONFIRM_HOLD_RATIO = 0.80
+    const val SPIKE_MAX_AGE_MS = 10_000L
+    const val MIN_NULL_BLOCK_CONFIRM_DELAY_MS = 350L
+  }
+
+  private data class PendingMcSpike(
+    val marketCapUsd: Double,
+    val blockId: Long?,
+    val fetchedAtMillis: Long
+  )
+
   private val activePool = linkedMapOf<String, String>() // lowercase mint -> canonical mint
   private val watchPool = linkedMapOf<String, String>()  // lowercase mint -> canonical mint
   private val totalSupplyByMint = linkedMapOf<String, Double>()
+  private val baselineMarketCapByMint = linkedMapOf<String, Double>()
   private val lastQuoteByMint = linkedMapOf<String, CachedRiskQuote>()
   private val lastBlockIdByMint = linkedMapOf<String, Long>()
+  private val pendingSpikeByMint = linkedMapOf<String, PendingMcSpike>()
   // Tracks per-source reported liquidity per mint so switching sources or GMGN entry
   // liquidity never skews LiquidityAwareExitEngine's collapse baseline.
   private val jupiterLiquiditySeriesByMint = linkedMapOf<String, MutableList<Double>>()
@@ -37,18 +53,36 @@ class RiskMintPool(
   private val entryLiquidityBaselineByMint = linkedMapOf<String, Double>()
 
   @Synchronized
-  fun enrollActivePosition(mint: String, totalSupply: Double? = null) {
+  fun enrollActivePosition(
+    mint: String,
+    totalSupply: Double? = null,
+    baselineMarketCapUsd: Double? = null
+  ) {
     val clean = mint.trim()
     if (clean.isEmpty()) return
     val key = clean.lowercase(Locale.US)
     if (totalSupply != null && totalSupply.isFinite() && totalSupply > 0.0) {
       totalSupplyByMint[key] = totalSupply
     }
+    if (baselineMarketCapUsd != null && baselineMarketCapUsd.isFinite() && baselineMarketCapUsd > 0.0) {
+      baselineMarketCapByMint[key] = baselineMarketCapUsd
+      pendingSpikeByMint.remove(key)
+    }
     watchPool.remove(key)
     if (!activePool.containsKey(key) && activePool.size < maxPoolSize) {
       activePool[key] = clean
     } else if (activePool.containsKey(key)) {
       activePool[key] = clean
+    }
+  }
+
+  @Synchronized
+  fun seedBaselineMarketCapIfAbsent(mint: String, baselineMarketCapUsd: Double?) {
+    if (baselineMarketCapUsd == null || !baselineMarketCapUsd.isFinite() || baselineMarketCapUsd <= 0.0) return
+    val key = mint.trim().lowercase(Locale.US)
+    if (key.isEmpty()) return
+    if (!baselineMarketCapByMint.containsKey(key)) {
+      baselineMarketCapByMint[key] = baselineMarketCapUsd
     }
   }
 
@@ -92,6 +126,8 @@ class RiskMintPool(
     jupiterLiquiditySeriesByMint.remove(key)
     lastLiquiditySourceByMint.remove(key)
     entryLiquidityBaselineByMint.remove(key)
+    baselineMarketCapByMint.remove(key)
+    pendingSpikeByMint.remove(key)
     // Intentionally keep lastQuoteByMint[key], totalSupplyByMint[key], and lastBlockIdByMint[key]
     // so closed position snapshots and re-entry calculations can use the last confirmed snapshot.
   }
@@ -170,10 +206,47 @@ class RiskMintPool(
     if (snapshot.blockId != null && previousBlockId != null && snapshot.blockId < previousBlockId) {
       return RiskPoolAcceptStatus.STALE_BLOCK_REJECTED to lastQuoteByMint[key]
     }
+
+    val previousQuote = lastQuoteByMint[key]
+    val referenceMc = previousQuote?.marketCapUsd ?: baselineMarketCapByMint[key]
+    if (referenceMc != null && referenceMc.isFinite() && referenceMc > 0.0 &&
+      resolvedMarketCapUsd > referenceMc * SPIKE_JUMP_MULTIPLIER
+    ) {
+      val pending = pendingSpikeByMint[key]
+      if (pending == null || (snapshot.fetchedAtMillis - pending.fetchedAtMillis) > SPIKE_MAX_AGE_MS) {
+        pendingSpikeByMint[key] = PendingMcSpike(
+          marketCapUsd = resolvedMarketCapUsd,
+          blockId = snapshot.blockId,
+          fetchedAtMillis = snapshot.fetchedAtMillis
+        )
+        return RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING to previousQuote
+      }
+      val isDistinctObservation = if (snapshot.blockId != null && pending.blockId != null) {
+        snapshot.blockId > pending.blockId
+      } else {
+        (snapshot.fetchedAtMillis - pending.fetchedAtMillis) >= MIN_NULL_BLOCK_CONFIRM_DELAY_MS
+      }
+      if (!isDistinctObservation) {
+        return RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING to previousQuote
+      }
+      val confirmFloor = minOf(pending.marketCapUsd * SPIKE_CONFIRM_HOLD_RATIO, referenceMc * SPIKE_JUMP_MULTIPLIER)
+      if (resolvedMarketCapUsd < confirmFloor) {
+        pendingSpikeByMint[key] = PendingMcSpike(
+          marketCapUsd = resolvedMarketCapUsd,
+          blockId = snapshot.blockId,
+          fetchedAtMillis = snapshot.fetchedAtMillis
+        )
+        return RiskPoolAcceptStatus.SPIKE_CONFIRMATION_PENDING to previousQuote
+      }
+      // Confirmed across a distinct slot/observation; clear pending spike and accept below.
+      pendingSpikeByMint.remove(key)
+    } else {
+      pendingSpikeByMint.remove(key)
+    }
+
     if (snapshot.blockId != null) {
       lastBlockIdByMint[key] = snapshot.blockId
     }
-    val previousQuote = lastQuoteByMint[key]
     val quote = CachedRiskQuote(
       mint = snapshot.mint,
       priceUsd = snapshot.priceUsd,
