@@ -1867,22 +1867,23 @@ class AgentOrchestrator(
       val buyMarket = repository.getMarketTicks(report.mint, 1).lastOrNull()
       val preTradeEntryMc = report.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }
       val entrySupply = resolveTotalSupply(report.mint, report.totalSupply, preTradeEntryMc, buyMarket?.priceUsd)
-      val settledEntryMc = if (
-        settlement?.effectivePriceSolPerToken != null &&
-        settlement.effectivePriceSolPerToken.isFinite() && settlement.effectivePriceSolPerToken > 0.0 &&
-        effectiveConfig.solPriceUsd.isFinite() && effectiveConfig.solPriceUsd > 0.0 &&
-        entrySupply != null && entrySupply.isFinite() && entrySupply > 0.0
-      ) {
-        val derived = settlement.effectivePriceSolPerToken * effectiveConfig.solPriceUsd * entrySupply
-        if (derived.isFinite() && derived > 0.0 &&
-          (preTradeEntryMc == null || (derived / preTradeEntryMc) in 0.90..1.25)
-        ) derived else null
-      } else null
-      val entryMc = settledEntryMc ?: preTradeEntryMc ?: return
+      // Anchor Entry MC & initial Peak MC directly to the verified on-chain PublicNode spot MC
+      // (same source as RISK and universal charts like DexScreener/Axiom/Birdeye/Jupiter/GMGN).
+      // Never derive Entry MC / Peak MC from walletDelta÷tokenDelta because swap fees, PumpPortal
+      // fees, slippage, or a stale SOL/USD snapshot inflate it and create fake initial drawdowns.
+      // Real wallet cost stays in investedSol so PnL SOL, MAE, and Stop Loss remain 100% honest.
+      val freshOnChainSpotMc = riskMintPool.lastSnapshot(report.mint)
+        ?.takeIf {
+          System.currentTimeMillis() - it.fetchedAtMillis in 0L..15_000L &&
+            it.marketCapUsd.isFinite() && it.marketCapUsd > 0.0
+        }
+        ?.marketCapUsd
+      val entryMc = freshOnChainSpotMc ?: preTradeEntryMc ?: return
+      val effectivePrincipalSol = actualSpendSol?.let { minOf(allocation.entrySizeSol, it) } ?: allocation.entrySizeSol
       val openResult = repository.openPosition(
         report.mint, report.symbol, pool, entryMc, recordedCostSol, false,
         effectiveConfig.solPriceUsd, report.tokenName, report.imageUrl, effectiveConfig.maxEntriesPerMint,
-        exposureLimit, allocation.entrySizeSol,
+        exposureLimit, effectivePrincipalSol,
         recoveryApproved = recoveryApproved,
         predictionId = report.predictionId,
         totalSupply = entrySupply
